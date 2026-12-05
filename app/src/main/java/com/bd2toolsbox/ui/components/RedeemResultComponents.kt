@@ -1,6 +1,5 @@
 package com.bd2toolsbox.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -51,14 +49,14 @@ fun RedeemAccountResultRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val description = result.describe()
-    Surface(
+    LiquidGlassCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .semantics { contentDescription = "兑换结果：$description" },
         shape = RoundedCornerShape(16.dp),
-        color = scheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f))
+        elevation = GlassElevation.Subtle,
+        tint = scheme.secondaryContainer.copy(alpha = 0.23f)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

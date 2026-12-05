@@ -2,7 +2,6 @@ package com.bd2toolsbox.ui.screens
 
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,8 +11,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
@@ -25,6 +26,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -39,6 +41,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.data.model.ModCategory
 import com.bd2toolsbox.data.model.ModInfo
@@ -50,15 +53,22 @@ import com.bd2toolsbox.feature.mods.BundleGroup
 import com.bd2toolsbox.feature.mods.CharacterGroup
 import com.bd2toolsbox.feature.mods.ModListProjection
 import com.bd2toolsbox.ui.components.CharacterAvatar
+import com.bd2toolsbox.ui.components.GlassElevation
+import com.bd2toolsbox.ui.components.LiquidGlassCard
+import com.bd2toolsbox.ui.components.LiquidGlassDropdownMenu
+import com.bd2toolsbox.ui.components.LiquidGlassIconButton
+import com.bd2toolsbox.ui.components.LiquidGlassPill
 import com.bd2toolsbox.ui.components.ModActionButtons
 import com.bd2toolsbox.ui.components.SkinThumbnail
 import com.bd2toolsbox.ui.components.StatusBadge
 import com.bd2toolsbox.ui.components.StatusTone
+import com.bd2toolsbox.ui.components.liquidGlass
 import com.valentinilk.shimmer.shimmer
 import kotlinx.coroutines.launch
 
-private val ModListCardShape = RoundedCornerShape(16.dp)
-private val ModThumbnailShape = RoundedCornerShape(12.dp)
+private val ModListCardShape = RoundedCornerShape(20.dp)
+private val ModThumbnailShape = RoundedCornerShape(13.dp)
+private val ModDialogShape = RoundedCornerShape(24.dp)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -158,7 +168,6 @@ fun ModScreen(
     }
 
     Scaffold(
-        // 卡片保留不透明底色，让壁纸只从卡片之外的留白显露。
         containerColor = Color.Transparent,
         // snackbar 供两处用：异常数新增提醒（LaunchedEffect）、删除源文件失败提示
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -181,7 +190,11 @@ fun ModScreen(
                         )
                     },
                     text = { Text(if (allConverted) "直接装入" else "转换所选") },
-                    shape = CircleShape
+                    modifier = Modifier.liquidGlass(CircleShape, GlassElevation.Floating, active = true),
+                    shape = CircleShape,
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)
                 )
             }
         }
@@ -230,16 +243,18 @@ fun ModScreen(
                         // KNOWN，但渲染在只读的未识别区，同样不算分母。
                         // 待更新的产物也是 KNOWN、也渲染在只读区（更新即治愈），
                         // 同样挡在分母外，否则全选态永远到不了。
-                        val allModsCount = modsList.count {
-                            it.resolutionState == ResolutionState.KNOWN &&
+                        val selectableMods = remember(modsList) {
+                            modsList.filter {
+                                it.resolutionState == ResolutionState.KNOWN &&
                                     it.defect == null &&
                                     it.outdatedCurrentHash == null &&
                                     !isUnknownCharacter(it.character)
+                            }
                         }
-                        val selectedModsCount = selectedMods.size
+                        val selectedModsCount = selectableMods.count { it.uri in selectedMods }
                         val selectAllState = when {
                             selectedModsCount == 0 -> ToggleableState.Off
-                            selectedModsCount == allModsCount && allModsCount > 0 -> ToggleableState.On
+                            selectedModsCount == selectableMods.size -> ToggleableState.On
                             selectedModsCount > 0 -> ToggleableState.Indeterminate
                             else -> ToggleableState.Off
                         }
@@ -249,6 +264,7 @@ fun ModScreen(
                             current = stateFilter,
                             onSelect = { events.onSetStateFilter(it) },
                             selectAllState = selectAllState,
+                            selectAllEnabled = selectableMods.isNotEmpty(),
                             onSelectAll = { events.onToggleSelectAll() }
                         )
 
@@ -260,7 +276,9 @@ fun ModScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 16.dp, top = 6.dp),
+                                    .padding(start = 16.dp, end = 16.dp, top = 6.dp)
+                                    .liquidGlass(elevation = GlassElevation.Subtle)
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -326,13 +344,12 @@ fun ModScreen(
                                                 // 攒着只是占地方 —— 留一个整批删源文件的入口，
                                                 // 省得几十条一个个点。删除范围=当前区里看得见的
                                                 // 这些（区头计数就是这个数）。
-                                                TextButton(
+                                                LiquidGlassPill(
                                                     onClick = { showDeleteAllAbnormal = true },
                                                     enabled = !isDeletingAbnormal,
-                                                    colors = ButtonDefaults.textButtonColors(
-                                                        contentColor = MaterialTheme.colorScheme.error
-                                                    ),
-                                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                                    tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)
                                                 ) {
                                                     Text(
                                                         if (isDeletingAbnormal) "删除中…" else "全部删除",
@@ -369,13 +386,12 @@ fun ModScreen(
                                             expanded = outdatedExpanded,
                                             onClick = { outdatedExpanded = !outdatedExpanded },
                                             trailing = {
-                                                TextButton(
+                                                LiquidGlassPill(
                                                     onClick = { events.onUpdateAllOutdated() },
                                                     enabled = !isUpdatingOutdated,
-                                                    colors = ButtonDefaults.textButtonColors(
-                                                        contentColor = MaterialTheme.colorScheme.tertiary
-                                                    ),
-                                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                                    tint = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.68f),
+                                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)
                                                 ) {
                                                     Text(
                                                         "一键更新",
@@ -503,7 +519,10 @@ fun ModScreen(
         if (isSourceRoot) {
             AlertDialog(
                 onDismissRequest = { pendingDeleteMod = null },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.liquidGlass(ModDialogShape, GlassElevation.Sheet),
+                shape = ModDialogShape,
+                containerColor = Color.Transparent,
+                tonalElevation = 0.dp,
                 icon = {
                     Icon(
                         Icons.Default.FolderOff,
@@ -520,7 +539,7 @@ fun ModScreen(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = { pendingDeleteMod = null }) {
+                    LiquidGlassPill(onClick = { pendingDeleteMod = null }) {
                         Text("知道了")
                     }
                 }
@@ -529,9 +548,10 @@ fun ModScreen(
         }
         AlertDialog(
             onDismissRequest = { pendingDeleteMod = null },
-            // M3 1.2.1 的 AlertDialog 默认底色取自 colorScheme.surface，壁纸模式下
-            // 那是透明的（见 Theme 的 transparentBackground），这里显式给不透明的
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.liquidGlass(ModDialogShape, GlassElevation.Sheet),
+            shape = ModDialogShape,
+            containerColor = Color.Transparent,
+            tonalElevation = 0.dp,
             icon = {
                 Icon(
                     Icons.Default.DeleteForever,
@@ -548,7 +568,7 @@ fun ModScreen(
                 )
             },
             confirmButton = {
-                Button(
+                LiquidGlassPill(
                     onClick = {
                         val target = mod
                         pendingDeleteMod = null
@@ -559,15 +579,14 @@ fun ModScreen(
                             scope.launch { snackbarHostState.showSnackbar(msg) }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error
-                    )
+                    tint = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
                 ) {
                     Text("删除")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteMod = null }) {
+                LiquidGlassPill(onClick = { pendingDeleteMod = null }) {
                     Text("取消")
                 }
             }
@@ -584,7 +603,10 @@ fun ModScreen(
         val narrowed = searchQuery.isNotEmpty() || stateFilter != null
         AlertDialog(
             onDismissRequest = { showDeleteAllAbnormal = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.liquidGlass(ModDialogShape, GlassElevation.Sheet),
+            shape = ModDialogShape,
+            containerColor = Color.Transparent,
+            tonalElevation = 0.dp,
             icon = {
                 Icon(
                     Icons.Default.DeleteSweep,
@@ -605,20 +627,19 @@ fun ModScreen(
                 )
             },
             confirmButton = {
-                Button(
+                LiquidGlassPill(
                     onClick = {
                         showDeleteAllAbnormal = false
                         events.onDeleteAbnormalMods(targets)
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error
-                    )
+                    tint = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
                 ) {
                     Text("全部删除")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteAllAbnormal = false }) {
+                LiquidGlassPill(onClick = { showDeleteAllAbnormal = false }) {
                     Text("取消")
                 }
             }
@@ -629,8 +650,7 @@ fun ModScreen(
 /**
  * 状态筛选。上百个 mod 时，「当前生效的是哪些」比「一共有哪些」更常被问到。
  *
- * 只显示实际存在的状态，且计数取自未过滤的全量列表 —— 否则选中某个筛选后其余计数会
- * 全变 0，看起来像 mod 消失了。
+ * 装入状态的计数取自未过滤的全量列表，选择一项时其余计数保持可见。
  *
  * 三态全选框也并进这一行（第一个元素，在 chip 之前）：它原先独占列表顶上一整行，
  * 只为放一颗勾选框太占地方，而它和筛选 chip 管的是同一件事 —— 这份列表选哪些。
@@ -642,6 +662,7 @@ private fun StateFilterRow(
     current: ModInstallState?,
     onSelect: (ModInstallState?) -> Unit,
     selectAllState: ToggleableState,
+    selectAllEnabled: Boolean,
     onSelectAll: () -> Unit
 ) {
     if (allMods.isEmpty()) return
@@ -649,42 +670,52 @@ private fun StateFilterRow(
     val counts = remember(allMods) {
         allMods.groupingBy { it.installState }.eachCount()
     }
-    val candidates = listOf(
-        ModInstallState.INSTALLED to "生效中",
-        ModInstallState.STALE to "需重新应用",
+    val primaryFilters = listOf(
+        ModInstallState.INSTALLED to "已装入",
+        ModInstallState.NOT_INSTALLED to "未装入",
+        ModInstallState.STALE to "旧版本"
+    )
+    val extraFilters = listOf(
         ModInstallState.MODIFIED_BY_OTHER to "被其他工具修改",
-        ModInstallState.NOT_INSTALLED to "未装",
         ModInstallState.UNVERIFIED to "未校验",
-    ).filter { (counts[it.first] ?: 0) > 0 }
+    ).filter { (state, _) -> (counts[state] ?: 0) > 0 || current == state }
 
-    // 只有一种状态时筛选没有意义 —— 但只收掉 chip，全选框照留：全选跟筛选不是一回事，
-    // 「mod 全是未装」这种常见场景下 chip 没什么可筛的，用户照样需要一次勾满。
-    val showChips = candidates.size >= 2
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    LiquidGlassCard(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        elevation = GlassElevation.Sheet
     ) {
-        TriStateCheckbox(
-            state = selectAllState,
-            onClick = onSelectAll,
-            modifier = Modifier.semantics { contentDescription = "全选" }
-        )
-        if (showChips) {
-            StateFilterChip(
-                label = "全部 ${allMods.size}",
-                selected = current == null,
-                onClick = { onSelect(null) }
-            )
-            candidates.forEach { (state, label) ->
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .triStateToggleable(
+                        state = selectAllState, enabled = selectAllEnabled,
+                        role = Role.Checkbox, onClick = onSelectAll
+                    )
+                    .semantics { contentDescription = "全选" }
+                    .padding(vertical = 4.dp)
+                    .liquidGlass(CircleShape, GlassElevation.Subtle, active = selectAllState != ToggleableState.Off)
+                    .padding(start = 9.dp, end = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TriStateCheckbox(state = selectAllState, onClick = null, enabled = selectAllEnabled)
+                Text(
+                    "全选",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (!selectAllEnabled) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified
+                )
+            }
+            val filters = primaryFilters + (null to "全部") + extraFilters
+            filters.forEach { (state, label) ->
                 StateFilterChip(
-                    label = "$label ${counts[state]}",
+                    label = "$label ${if (state == null) allMods.size else counts[state] ?: 0}",
                     selected = current == state,
-                    onClick = { onSelect(state) }
+                    onClick = { onSelect(state.takeUnless { current == state }) }
                 )
             }
         }
@@ -693,82 +724,27 @@ private fun StateFilterRow(
 
 @Composable
 private fun StateFilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-        shape = CircleShape,
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = colors.surfaceContainer,
-            labelColor = colors.onSurfaceVariant,
-            selectedContainerColor = colors.primaryContainer,
-            selectedLabelColor = colors.onPrimaryContainer
-        ),
-        border = null
-    )
+    LiquidGlassPill(selected = selected, onClick = onClick) {
+        Text(label, style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+    }
 }
 
 @Composable
 fun NoFilterResultsScreen() {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(Icons.Default.FilterAltOff, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.secondary)
-        Spacer(modifier = Modifier.height(24.dp))
-        Text("该状态下没有 mod", style = MaterialTheme.typography.headlineSmall)
-    }
+    ModEmptyPane(Icons.Default.FilterAltOff, "该状态下没有 mod", "试试其他状态，或切回「全部」。")
 }
 
 @Composable
 fun NoSearchResultsScreen(query: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(Icons.Default.SearchOff, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.secondary)
-        Spacer(modifier = Modifier.height(24.dp))
-        Text("无结果", style = MaterialTheme.typography.headlineSmall)
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            "没有名称、角色或皮肤包含「$query」的 mod。",
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+    ModEmptyPane(Icons.Default.SearchOff, "无结果", "没有名称、角色或皮肤包含「$query」的 mod。")
 }
 
 @Composable
 fun WelcomeScreen(onSelectFolder: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
-        Spacer(modifier = Modifier.height(24.dp))
-        Text("欢迎使用！", style = MaterialTheme.typography.headlineMedium)
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            "首先，请选择你存放 Brown Dust 2 mod 的文件夹",
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(32.dp))
-        Button(onClick = onSelectFolder) {
+    ModEmptyPane(Icons.Default.Folder, "欢迎使用！", "选择存放 Brown Dust 2 Mod 的文件夹，子文件夹也会自动扫描。") {
+        LiquidGlassPill(active = true, onClick = onSelectFolder) {
             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
             Text("选择 mod 文件夹")
         }
     }
@@ -776,53 +752,52 @@ fun WelcomeScreen(onSelectFolder: () -> Unit) {
 
 @Composable
 fun EmptyModsScreen(kind: ModKind?) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            when (kind) {
-                ModKind.CONVERTED_BUNDLE -> Icons.Default.PhoneAndroid
-                ModKind.PC_SOURCE -> Icons.Default.Computer
-                null -> Icons.Default.FolderOpen
-            },
-            contentDescription = null,
-            modifier = Modifier.size(64.dp),
-            tint = MaterialTheme.colorScheme.secondary
+    when (kind) {
+        ModKind.CONVERTED_BUNDLE -> ModEmptyPane(
+            Icons.Default.PhoneAndroid, "还没有已转换的 mod",
+            "把含 Shared/<bundle>/<hash>/__data 的目录放进 Mod 文件夹。已转换的 Mod 可以直接装入游戏。"
         )
-        Spacer(modifier = Modifier.height(24.dp))
-        Text(
-            when (kind) {
-                ModKind.CONVERTED_BUNDLE -> "还没有已转换的 mod"
-                ModKind.PC_SOURCE -> "还没有 PC 版 mod"
-                null -> "还没有任何 mod"
-            },
-            style = MaterialTheme.typography.headlineSmall
+        ModKind.PC_SOURCE -> ModEmptyPane(
+            Icons.Default.Computer, "还没有 PC 版 mod",
+            "添加含 .skel（或 .json）、.atlas、.png 的文件夹或 .zip 包。文件名需全小写，装入前需转换。"
         )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            if (kind == null) {
-                "两种 mod 都能放进同一个文件夹，会自动归到各角色下。PC 版源文件是每个 mod 一个" +
-                    "文件夹（含 .skel 或 .json、.atlas、.png，.zip 也行）；已转换产物是 " +
-                    "Shared/<bundle>/<hash>/__data 那种结构。子文件夹会自动往下找，选合集总目录也可以。"
-            } else if (kind == ModKind.CONVERTED_BUNDLE) {
-                "这一页收的是已经转换好的安卓 mod —— 也就是 Shared/<bundle>/<hash>/__data 那种结构，" +
-                    "勾选后可直接装入游戏、不需要再转换。\n\n" +
-                    "把这样的 Shared 文件夹放进 mod 目录即可。\n\n" +
-                    "如果你手上是 PC 版 mod（.skel/.atlas/.png 散文件），请切到「PC」页。"
-            } else {
-                "这一页收的是 PC 版 mod 源文件，装之前需要先转换成安卓格式。\n\n" +
-                    "每个 mod 一个文件夹，里面含 .skel（或 .json）、.atlas、.png；" +
-                    ".zip 也可以。子文件夹会自动往下找，所以选合集总目录也行。\n\n" +
-                    "注意：mod 内的文件名必须全小写。"
-            },
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        null -> ModEmptyPane(
+            Icons.Default.FolderOpen, "还没有任何 mod",
+            "PC 源文件（目录或 .zip 包）和 Shared 格式的安卓 Mod 可以放在同一目录，应用会扫描并按角色整理。"
         )
+    }
+}
+
+@Composable
+private fun ModEmptyPane(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    action: (@Composable () -> Unit)? = null
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.widthIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+            LiquidGlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                tint = colors.secondaryContainer.copy(alpha = 0.3f)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    ModIconTile(icon, colors.primaryContainer, colors.onPrimaryContainer, size = 64.dp)
+                    Text(title, style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Text(
+                        description, color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center
+                    )
+                    action?.invoke()
+                }
+            }
+        }
     }
 }
 
@@ -845,10 +820,11 @@ private fun CollapsibleSectionHeader(
     onClick: () -> Unit,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    Surface(
+    LiquidGlassCard(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         shape = ModListCardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+        tint = iconContainer.copy(alpha = if (expanded) 0.42f else 0.23f),
+        elevation = GlassElevation.Subtle
     ) {
         Row(
             modifier = Modifier
@@ -881,27 +857,32 @@ private fun CollapsibleSectionHeader(
 }
 
 @Composable
-private fun ModIconTile(icon: ImageVector, containerColor: Color, contentColor: Color) {
-    Box(
-        modifier = Modifier
-            .size(40.dp)
-            .background(containerColor, ModThumbnailShape),
-        contentAlignment = Alignment.Center
+private fun ModIconTile(
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    size: Dp = 40.dp
+) {
+    LiquidGlassCard(
+        modifier = Modifier.size(size),
+        shape = RoundedCornerShape(size * 0.31f),
+        tint = containerColor,
+        contentColor = contentColor,
+        elevation = GlassElevation.Subtle
     ) {
-        Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = null, modifier = Modifier.align(Alignment.Center).size(size * 0.5f))
     }
 }
 
 @Composable
 private fun AlertDetailCard(content: @Composable () -> Unit) {
-    Surface(
+    LiquidGlassCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 24.dp, end = 16.dp),
         shape = ModListCardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        content = content
-    )
+        elevation = GlassElevation.Subtle
+    ) { content() }
 }
 
 /**
@@ -946,11 +927,14 @@ private fun AbnormalModRow(mod: ModInfo, onDelete: () -> Unit) {
                 }
             }
             Spacer(Modifier.width(8.dp))
-            IconButton(onClick = onDelete) {
+            LiquidGlassIconButton(
+                onClick = onDelete,
+                tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                contentColor = MaterialTheme.colorScheme.onErrorContainer
+            ) {
                 Icon(
                     Icons.Default.Delete,
                     contentDescription = "删除源文件",
-                    tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -989,7 +973,7 @@ private fun OutdatedModRow(mod: ModInfo, updating: Boolean, onUpdate: () -> Unit
                 )
             }
             Spacer(Modifier.width(8.dp))
-            TextButton(onClick = onUpdate, enabled = !updating) {
+            LiquidGlassPill(onClick = onUpdate, enabled = !updating) {
                 Text("更新", style = MaterialTheme.typography.labelMedium)
             }
         }
@@ -1045,14 +1029,15 @@ fun ModCard(
     val colors = MaterialTheme.colorScheme
     val errorReason = modInfo.errorReason
 
-    Surface(
+    LiquidGlassCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
         shape = ModListCardShape,
-        color = if (isSelected) colors.primaryContainer else colors.surfaceContainerLow,
-        contentColor = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
-        border = BorderStroke(1.dp, if (isSelected) colors.primary else colors.outlineVariant)
+        active = isSelected,
+        tint = if (!isSelected && modInfo.installState == ModInstallState.INSTALLED) {
+            colors.tertiaryContainer.copy(alpha = 0.27f)
+        } else Color.Unspecified
     ) {
         Column(
             modifier = Modifier
@@ -1126,11 +1111,14 @@ fun ModCard(
                     InstallStateBadge(modInfo.installState)
                 }
                 if (onRemove != null) {
-                    IconButton(onClick = onRemove) {
+                    LiquidGlassIconButton(
+                        onClick = onRemove,
+                        tint = colors.errorContainer.copy(alpha = 0.66f),
+                        contentColor = colors.onErrorContainer
+                    ) {
                         Icon(
                             Icons.Default.RemoveCircleOutline,
                             contentDescription = "移除此 mod",
-                            tint = colors.error,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1155,31 +1143,24 @@ private fun ModKindChip(modInfo: ModInfo, onPreview: () -> Unit) {
     val converted = modInfo.kind == ModKind.CONVERTED_BUNDLE
     val colors = MaterialTheme.colorScheme
     // 已转换产物的类别徽章保留预览入口；PC 源徽章仍不触发选中。
-    AssistChip(
-        onClick = { if (converted) onPreview() },
-        label = {
-            Text(
-                text = if (converted) "已转换" else modInfo.type.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        leadingIcon = {
-            Icon(
-                imageVector = typeIconOf(modInfo.type),
-                contentDescription = modInfo.type,
-                modifier = Modifier.size(14.dp)
-            )
-        },
-        shape = CircleShape,
-        colors = AssistChipDefaults.assistChipColors(
-            containerColor = colors.secondaryContainer,
-            labelColor = colors.onSecondaryContainer,
-            leadingIconContentColor = colors.onSecondaryContainer
-        ),
-        border = null
-    )
+    LiquidGlassPill(
+        onClick = onPreview.takeIf { converted },
+        tint = colors.secondaryContainer,
+        contentColor = colors.onSecondaryContainer,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        Icon(
+            imageVector = typeIconOf(modInfo.type),
+            contentDescription = if (converted) modInfo.type else null,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = if (converted) "已转换" else modInfo.type.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }
 
 /** 副标题：角色 - 皮肤；产物带体积。 */
@@ -1212,13 +1193,9 @@ private fun ModCardMenu(
     onHide: (() -> Unit)?,
     onDeleteFolder: (() -> Unit)?
 ) {
-    DropdownMenu(
+    LiquidGlassDropdownMenu(
         expanded = expanded,
-        onDismissRequest = onDismiss,
-        modifier = Modifier.background(
-            MaterialTheme.colorScheme.surfaceContainerLow,
-            MaterialTheme.shapes.extraSmall
-        )
+        onDismissRequest = onDismiss
     ) {
         DropdownMenuItem(
             text = { Text("预览") },
@@ -1304,13 +1281,13 @@ fun ShimmerLoadingScreen() {
 @Composable
 fun ShimmerModCard() {
     val placeholder = MaterialTheme.colorScheme.surfaceVariant
-    Surface(
+    LiquidGlassCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .shimmer(),
         shape = ModListCardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+        elevation = GlassElevation.Subtle
     ) {
         Row(
             modifier = Modifier.padding(16.dp),
@@ -1366,13 +1343,14 @@ fun ShimmerModCard() {
  * [com.bd2toolsbox.feature.mods.ModListProjection]。
  */
 
-/** 一级标题：角色名 + 条目数。会吸顶，所以要不透明背景。 */
+/** 一级标题：角色名 + 条目数。吸顶时用更厚的玻璃，避免下方文字透过。 */
 @Composable
 private fun CharacterHeader(group: CharacterGroup) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        color = colors.surfaceContainerHigh,
+    LiquidGlassCard(
+        tint = colors.primaryContainer.copy(alpha = 0.32f),
         shape = ModListCardShape,
+        elevation = GlassElevation.Sheet,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
     ) {
         Row(
@@ -1392,14 +1370,13 @@ private fun CharacterHeader(group: CharacterGroup) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Text(
-                text = "${group.total} 项",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier
-                    .background(colors.surfaceVariant, CircleShape)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            )
+            LiquidGlassPill(
+                tint = colors.secondaryContainer,
+                contentColor = colors.onSecondaryContainer,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("${group.total} 项", style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }
@@ -1408,15 +1385,12 @@ private fun CharacterHeader(group: CharacterGroup) {
 @Composable
 private fun CategoryLabel(category: ModCategory) {
     val colors = MaterialTheme.colorScheme
-    Text(
-        text = category.label,
-        style = MaterialTheme.typography.labelLarge,
-        color = colors.onSurfaceVariant,
-        modifier = Modifier
-            .padding(start = 16.dp, top = 4.dp)
-            .background(colors.surfaceContainer, CircleShape)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-    )
+    LiquidGlassPill(
+        modifier = Modifier.padding(start = 16.dp, top = 4.dp),
+        tint = colors.surfaceContainer,
+        contentColor = colors.onSurfaceVariant,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+    ) { Text(category.label) }
 }
 
 /** 二级标题：皮肤名与 bundle hash，附卸载和三态全选。 */
@@ -1428,10 +1402,12 @@ private fun BundleGroupHeader(
     onToggleAll: () -> Unit
 ) {
     val special = group.hash == "未知" || group.hash == "无效"
-    Surface(
+    val colors = MaterialTheme.colorScheme
+    LiquidGlassCard(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         shape = ModListCardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest
+        tint = colors.surfaceContainerLowest,
+        elevation = GlassElevation.Subtle
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -1467,7 +1443,7 @@ private fun BundleGroupHeader(
             }
 
             if (!special) {
-                IconButton(onClick = onUninstall) {
+                LiquidGlassIconButton(onClick = onUninstall) {
                     Icon(
                         Icons.Default.Delete,
                         contentDescription = "卸载",

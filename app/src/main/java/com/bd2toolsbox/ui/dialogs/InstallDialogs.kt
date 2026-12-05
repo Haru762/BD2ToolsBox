@@ -4,6 +4,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,7 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -40,8 +40,7 @@ import com.bd2toolsbox.ui.components.InstallJobRow
 import com.bd2toolsbox.ui.components.SelectionRow
 import java.util.Locale
 
-private val InstallDialogShape = RoundedCornerShape(24.dp)
-private val InstallPanelShape = RoundedCornerShape(16.dp)
+private val InstallPanelShape = RoundedCornerShape(18.dp)
 
 @Composable
 private fun InstallPanel(
@@ -51,10 +50,10 @@ private fun InstallPanel(
     contentPadding: PaddingValues = PaddingValues(12.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
+    GlassSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = InstallPanelShape,
-        color = color,
+        color = color.copy(alpha = 0.72f),
         contentColor = contentColor
     ) {
         Column(
@@ -72,13 +71,30 @@ private fun InstallDialogIcon(
     isError: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        shape = CircleShape,
+    GlassBadge(
+        modifier = Modifier.size(48.dp),
         color = if (isError) colors.errorContainer else colors.primaryContainer,
         contentColor = if (isError) colors.onErrorContainer else colors.onPrimaryContainer
     ) {
-        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = contentDescription)
+        Icon(icon, contentDescription = contentDescription, modifier = Modifier.align(Alignment.Center))
+    }
+}
+
+@Composable
+private fun InstallWarningButton(onClick: () -> Unit, label: String) {
+    val colors = MaterialTheme.colorScheme
+    GlassSurface(
+        shape = CircleShape,
+        color = colors.errorContainer,
+        contentColor = colors.onErrorContainer
+    ) {
+        TextButton(
+            onClick = onClick,
+            shape = CircleShape,
+            colors = ButtonDefaults.textButtonColors(contentColor = colors.onErrorContainer),
+            contentPadding = ButtonDefaults.ContentPadding
+        ) {
+            Text(label)
         }
     }
 }
@@ -94,10 +110,8 @@ fun PrepackPlanDialog(
     val nothingToDo = plan.todo == 0
     val warnAboutSpace = !plan.enoughSpace && !nothingToDo
     val colors = MaterialTheme.colorScheme
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = dialogContainerColor(),
-        shape = InstallDialogShape,
         icon = {
             InstallDialogIcon(
                 if (warnAboutSpace) Icons.Default.Warning else Icons.Default.Unarchive,
@@ -174,24 +188,14 @@ fun PrepackPlanDialog(
             }
         },
         confirmButton = {
-            if (nothingToDo) {
-                Button(onClick = onDismiss) { Text("好") }
-            } else {
-                Button(
-                    onClick = onConfirm,
-                    colors = if (warnAboutSpace) {
-                        ButtonDefaults.buttonColors(
-                            containerColor = colors.error,
-                            contentColor = colors.onError
-                        )
-                    } else {
-                        ButtonDefaults.buttonColors()
-                    }
-                ) { Text(if (plan.enoughSpace) "开始" else "仍要继续") }
+            when {
+                nothingToDo -> GlassPrimaryButton(onClick = onDismiss) { Text("好") }
+                warnAboutSpace -> InstallWarningButton(onClick = onConfirm, label = "仍要继续")
+                else -> GlassPrimaryButton(onClick = onConfirm) { Text("开始") }
             }
         },
         dismissButton = {
-            if (!nothingToDo) TextButton(onClick = onDismiss) { Text("取消") }
+            if (!nothingToDo) GlassSecondaryButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }
@@ -204,19 +208,17 @@ fun PrepackProgressDialog(
     if (progress == null) return
     val (done, total, current, detail) = progress
 
-    AlertDialog(
+    GlassAlertDialog(
         // 点框外与按返回键都走「后台运行」，而不是什么都不做。
         // 进度在通知栏和设置里都看得到，关掉不会让人失去线索。
         onDismissRequest = onHide,
-        containerColor = dialogContainerColor(),
-        shape = InstallDialogShape,
+        icon = { InstallDialogIcon(Icons.Default.Unarchive) },
         title = { Text("正在预解包 $done / $total") },
         text = {
             InstallPanel(horizontalAlignment = Alignment.CenterHorizontally) {
-                LinearProgressIndicator(
+                GlassProgressIndicator(
                     progress = { if (total > 0) done.toFloat() / total else 0f },
-                    modifier = Modifier.fillMaxWidth(),
-                    strokeCap = StrokeCap.Round
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(current, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
@@ -231,11 +233,10 @@ fun PrepackProgressDialog(
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
+                    GlassProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.dp),
-                        strokeCap = StrokeCap.Round
+                            .height(2.dp)
                     )
                 }
             }
@@ -243,13 +244,12 @@ fun PrepackProgressDialog(
         // 「后台运行」放 confirm 位：它才是这个框的常规出路，
         // 「停止」是破坏性的，放 dismiss 位并染成错误色。
         confirmButton = {
-            Button(onClick = onHide) { Text("后台运行") }
+            GlassPrimaryButton(onClick = onHide) { Text("后台运行") }
         },
         dismissButton = {
-            TextButton(
-                onClick = onCancel,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-            ) { Text("停止") }
+            GlassSecondaryButton(onClick = onCancel) {
+                Text("停止", color = MaterialTheme.colorScheme.error)
+            }
         }
     )
 }
@@ -267,10 +267,8 @@ fun UnpackDialog(
         onResult = { uri -> uri?.let(onSetInputFile) }
     )
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = { if (unpackState !is UnpackState.Unpacking) resetAndDismiss(onResetState, onDismiss) },
-        containerColor = dialogContainerColor(),
-        shape = InstallDialogShape,
         icon = { InstallDialogIcon(Icons.Default.Unarchive, contentDescription = "解包工具") },
         title = { Text("解包工具") },
         text = {
@@ -298,10 +296,7 @@ fun UnpackDialog(
                     ) {
                         Text("正在解包...", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(12.dp))
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                            strokeCap = StrokeCap.Round
-                        )
+                        GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Spacer(Modifier.height(8.dp))
                         Text(
                             state.progressMessage,
@@ -326,15 +321,15 @@ fun UnpackDialog(
         confirmButton = {
             when (unpackState) {
                 is UnpackState.Idle ->
-                    Button(onClick = onInitiateUnpack, enabled = inputFile != null) { Text("解包") }
+                    GlassPrimaryButton(onClick = onInitiateUnpack, enabled = inputFile != null) { Text("解包") }
                 is UnpackState.Finished, is UnpackState.Failed ->
-                    Button(onClick = { resetAndDismiss(onResetState, onDismiss) }) { Text("关闭") }
+                    GlassPrimaryButton(onClick = { resetAndDismiss(onResetState, onDismiss) }) { Text("关闭") }
                 is UnpackState.Unpacking -> {}
             }
         },
         dismissButton = {
             if (unpackState is UnpackState.Idle) {
-                TextButton(onClick = { resetAndDismiss(onResetState, onDismiss) }) { Text("关闭") }
+                GlassSecondaryButton(onClick = { resetAndDismiss(onResetState, onDismiss) }) { Text("关闭") }
             }
         }
     )
@@ -352,7 +347,13 @@ private fun ResultBlock(
         contentColor = if (isError) colors.onErrorContainer else colors.onTertiaryContainer,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(36.dp))
+        GlassBadge(
+            modifier = Modifier.size(44.dp),
+            color = if (isError) colors.errorContainer else colors.tertiaryContainer,
+            contentColor = if (isError) colors.onErrorContainer else colors.onTertiaryContainer
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.align(Alignment.Center))
+        }
         Spacer(Modifier.height(8.dp))
         Text(
             title,
@@ -380,11 +381,10 @@ private fun InGameResultSection(
     val failure = moveState as? MoveState.Failed
     val tint = if (failure != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
 
-    Icon(
+    InstallDialogIcon(
         if (failure != null) Icons.Default.Error else Icons.Default.CheckCircle,
         contentDescription = if (failure != null) "未全部装入" else "成功",
-        tint = tint,
-        modifier = Modifier.size(36.dp)
+        isError = failure != null
     )
     Spacer(Modifier.height(8.dp))
     Text(
@@ -399,7 +399,7 @@ private fun InGameResultSection(
         context.packageManager.getLaunchIntentForPackage("com.neowizgames.game.browndust2")
     }
     if (gameIntent != null && anyInstalled) {
-        Button(onClick = { context.startActivity(gameIntent) }) {
+        GlassPrimaryButton(onClick = { context.startActivity(gameIntent) }) {
             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text("启动游戏")
@@ -415,10 +415,8 @@ fun ParallelInstallDialog(
     onRecheckShizuku: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = { if (finalResult != null) onDismiss() },
-        containerColor = dialogContainerColor(),
-        shape = InstallDialogShape,
         modifier = Modifier
             // 处理中固定 80% 屏高：任务行是一条条冒出来的，高度不固定的话
             // 对话框会随之上下跳。出结果后只剩几行字，再撑到 80% 就是一大片空白，
@@ -529,7 +527,7 @@ fun ParallelInstallDialog(
         },
         confirmButton = {
             if (finalResult != null) {
-                Button(onClick = onDismiss) { Text("确定") }
+                GlassPrimaryButton(onClick = onDismiss) { Text("确定") }
             }
         }
     )
@@ -571,7 +569,7 @@ private fun InstallOutcomeChips(
 
 @Composable
 private fun InstallStatChip(label: String, color: Color, contentColor: Color) {
-    Surface(shape = CircleShape, color = color, contentColor = contentColor) {
+    GlassSurface(shape = CircleShape, color = color.copy(alpha = 0.72f), contentColor = contentColor) {
         Text(
             text = label,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -633,17 +631,21 @@ private fun InstallDetailGroup(
         }
         details.forEach { detail ->
             Spacer(Modifier.height(8.dp))
-            Surface(
-                onClick = {
-                    clipboardManager.setText(AnnotatedString(detail.error))
-                    Toast.makeText(context, copyMessage, Toast.LENGTH_SHORT).show()
-                },
+            GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = rowColor,
+                shape = RoundedCornerShape(14.dp),
+                color = rowColor.copy(alpha = 0.72f),
                 contentColor = rowContentColor
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClickLabel = "复制详情") {
+                            clipboardManager.setText(AnnotatedString(detail.error))
+                            Toast.makeText(context, copyMessage, Toast.LENGTH_SHORT).show()
+                        }
+                        .padding(12.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "分组：${detail.hashedName.take(16)}...",
@@ -674,10 +676,8 @@ fun ConvertedOverwriteDialog(
 ) {
     if (plan == null) return
     val colors = MaterialTheme.colorScheme
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = dialogContainerColor(),
-        shape = InstallDialogShape,
         icon = { InstallDialogIcon(Icons.Default.Warning, isError = true) },
         title = { Text("会覆盖同一资源包里的 ${plan.total} 个 mod") },
         text = {
@@ -712,25 +712,15 @@ fun ConvertedOverwriteDialog(
                 }
             }
         },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.error,
-                    contentColor = colors.onError
-                )
-            ) { Text("仍要装入") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = { InstallWarningButton(onClick = onConfirm, label = "仍要装入") },
+        dismissButton = { GlassSecondaryButton(onClick = onDismiss) { Text("取消") } }
     )
 }
 @Composable
 fun VersionMismatchWarningDialog(onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = dialogContainerColor(),
-        shape = InstallDialogShape,
         icon = { InstallDialogIcon(Icons.Default.Warning, contentDescription = "警告", isError = true) },
         title = { Text("游戏资源需要更新") },
         text = {
@@ -755,27 +745,24 @@ fun VersionMismatchWarningDialog(onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmButton = { Button(onClick = onDismiss) { Text("确定") } },
-        dismissButton = null
+        confirmButton = { GlassPrimaryButton(onClick = onDismiss) { Text("确定") } }
     )
 }
+
 @Composable
 fun BundleScanDialog(
     state: BundleScanState,
     onConfirm: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onHide: () -> Unit = onDismiss
 ) {
     if (state is BundleScanState.Idle) return
     val colors = MaterialTheme.colorScheme
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = {
-            if (state !is BundleScanState.Scanning) {
-                onDismiss()
-            }
+            if (state is BundleScanState.Scanning) onHide() else onDismiss()
         },
-        containerColor = dialogContainerColor(),
-        shape = InstallDialogShape,
         icon = {
             when (state) {
                 is BundleScanState.Confirmation ->
@@ -823,48 +810,39 @@ fun BundleScanDialog(
                             )
                         }
                     }
-                    is BundleScanState.Scanning -> InstallPanel(
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        // -1/-1 是「界面重建恢复」的不确定态：扫描在途但总进度未知
-                        // （installScope 里的扫描循环下次回调会带回真实数字）
-                        if (s.currentIndex >= 0 && s.totalCount > 0) {
+                    is BundleScanState.Scanning -> {
+                        InstallPanel(horizontalAlignment = Alignment.CenterHorizontally) {
+                            // -1/-1 是「界面重建恢复」的不确定态：扫描在途但总进度未知
+                            val hasProgress = s.currentIndex >= 0 && s.totalCount > 0
                             Text(
-                                "正在扫描 ${s.currentIndex + 1} / ${s.totalCount}",
+                                if (hasProgress) "正在扫描 ${s.currentIndex + 1} / ${s.totalCount}"
+                                else "正在扫描",
                                 style = MaterialTheme.typography.titleMedium,
                                 textAlign = TextAlign.Center
                             )
-                        } else {
-                            Text(
-                                "正在扫描",
-                                style = MaterialTheme.typography.titleMedium,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        // 不确定态（total<=0，界面重建恢复）用 indeterminate 版本：
-                        // 进度未知时画假数字反而误导
-                        if (s.totalCount > 0) {
-                            LinearProgressIndicator(
-                                progress = { (s.currentIndex + 1).toFloat()
-                                    .coerceAtMost(s.totalCount.toFloat()) / s.totalCount.toFloat() },
+                            Spacer(Modifier.height(12.dp))
+                            GlassProgressIndicator(
                                 modifier = Modifier.fillMaxWidth(),
-                                strokeCap = StrokeCap.Round
+                                progress = if (hasProgress) {
+                                    { ((s.currentIndex + 1).toFloat() / s.totalCount).coerceIn(0f, 1f) }
+                                } else null
                             )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth(),
-                                strokeCap = StrokeCap.Round
-                            )
-                        }
-                        if (s.currentBundle.isNotEmpty()) {
+                            if (s.currentBundle.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "正在扫描：${s.currentBundle}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
+                                )
+                            }
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "正在扫描：${s.currentBundle}",
+                                "索引将在后台继续建立，收起后可在顶部进度条随时查看",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -900,15 +878,17 @@ fun BundleScanDialog(
         confirmButton = {
             when (state) {
                 is BundleScanState.Confirmation ->
-                    Button(onClick = onConfirm) { Text("开始扫描") }
+                    GlassPrimaryButton(onClick = onConfirm) { Text("开始扫描") }
+                is BundleScanState.Scanning ->
+                    GlassPrimaryButton(onClick = onHide) { Text("后台运行") }
                 is BundleScanState.Finished, is BundleScanState.Failed ->
-                    Button(onClick = onDismiss) { Text("确定") }
+                    GlassPrimaryButton(onClick = onDismiss) { Text("确定") }
                 else -> {}
             }
         },
         dismissButton = {
             if (state is BundleScanState.Confirmation) {
-                TextButton(onClick = onDismiss) { Text("跳过") }
+                GlassSecondaryButton(onClick = onDismiss) { Text("跳过") }
             }
         }
     )

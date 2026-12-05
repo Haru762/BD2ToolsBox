@@ -35,7 +35,7 @@ class GamekeeBattleV3RendererTest {
     @Test fun modesUseRealSlotsSkillArtAndTeamLocalEquipment() {
         val html = GamekeeBattleV3Renderer.render(858, battle, catalog)
         assertTrue(html.contains("https://www.gamekee.com/zsca2/tj/999002.html?style=2"))
-        assertTrue(html.contains("class=\"bv3-portraits\""))
+        assertTrue(html.contains("class=\"bv3-roster\""))
         assertTrue(html.contains("站位与出手"))
         assertTrue(html.contains("全回合服装轴"))
         assertTrue(html.contains("练度与配装"))
@@ -51,7 +51,7 @@ class GamekeeBattleV3RendererTest {
         assertTrue(html.contains("第3回合") && html.contains("第5回合"))
         assertTrue(html.contains("调站位") && html.contains("调顺序"))
 
-        val matrix = html.substringAfter("class=\"bv3-matrix-scroll\"").substringBefore("</table>")
+        val matrix = html.substringAfter("<table class=\"bv3-matrix\">", "").substringBefore("</table>")
         assertTrue(matrix.contains("scope=\"row\" class=\"bv3-matrix-role\""))
         assertTrue(matrix.contains("https://example.invalid/skill.png"))
         assertTrue(matrix.contains("bv3-action-tile is-burst"))

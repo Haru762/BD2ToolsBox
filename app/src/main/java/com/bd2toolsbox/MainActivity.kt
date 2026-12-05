@@ -202,6 +202,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        updateViewModel.refreshAfterResume()
+    }
+
     override fun onRestart() {
         super.onRestart()
         viewModel.refreshModSourcesOnReturn()

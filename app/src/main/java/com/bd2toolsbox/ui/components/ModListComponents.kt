@@ -1,6 +1,5 @@
 package com.bd2toolsbox.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,7 +18,6 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -35,13 +33,11 @@ private val CompactRowShape = RoundedCornerShape(16.dp)
 @Composable
 fun SelectionRow(label: String, value: String, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(
+    LiquidGlassCard(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = CompactRowShape,
-        color = colors.surfaceContainerLow,
-        contentColor = colors.onSurface,
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.65f))
+        tint = colors.secondaryContainer.copy(alpha = 0.24f)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -87,14 +83,17 @@ fun InstallJobRow(installJob: InstallJob) {
         is JobStatus.Finished -> colors.tertiary
         is JobStatus.Failed -> colors.error
     }
-    Surface(
+    LiquidGlassCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
         shape = CompactRowShape,
-        color = colors.surfaceContainerLow,
-        contentColor = colors.onSurface,
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.65f))
+        elevation = GlassElevation.Subtle,
+        tint = when (status) {
+            is JobStatus.Finished -> colors.tertiaryContainer.copy(alpha = 0.4f)
+            is JobStatus.Failed -> colors.errorContainer.copy(alpha = 0.4f)
+            else -> colors.surfaceContainerLow
+        }
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

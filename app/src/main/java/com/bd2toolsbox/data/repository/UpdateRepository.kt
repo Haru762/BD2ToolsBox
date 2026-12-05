@@ -2,10 +2,12 @@ package com.bd2toolsbox.data.repository
 
 import android.app.DownloadManager
 import android.content.Context
+import android.content.pm.PackageInfo
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import androidx.core.content.pm.PackageInfoCompat
 import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -67,6 +69,11 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
         private const val KEY_DL_INTERNAL = "download_internal"
         private const val KEY_DL_INVALIDATED = "download_invalidated"
         private const val KEY_BETA_CHANNEL = "beta_channel_enabled"
+
+        private val RELEASE_APK_NAME = Regex(
+            "BD2-ToolsBox-(v?[0-9][a-z0-9.+-]*)-(?:arm64-v8a|x86_64|armeabi-v7a|universal)\\.apk",
+            RegexOption.IGNORE_CASE
+        )
 
         private fun cleanVersion(version: String) =
             version.trim().removePrefix("v").removePrefix("V").trim()
@@ -142,6 +149,18 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
     } catch (e: Exception) {
         Log.w(TAG, "读不到自身版本号", e)
         "?"
+    }
+
+    fun installedVersionCode(): Long = try {
+        packageVersionCode(appContext.packageManager.getPackageInfo(appContext.packageName, 0))
+    } catch (_: Exception) {
+        -1L
+    }
+
+    private fun packageVersionCode(info: PackageInfo): Long = try {
+        PackageInfoCompat.getLongVersionCode(info).takeIf { it > 0L } ?: -1L
+    } catch (_: Exception) {
+        -1L
     }
 
     /** [version] 是否比手机上装的这版更新。 */
@@ -327,7 +346,8 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
     fun isApkDownloaded(release: Release): Boolean {
         val asset = pickApkAsset(release) ?: return false
         val prefs = dlPrefs()
-        if (prefs.getString(KEY_DL_VERSION, null)?.let { compare(it, release.version) != 0 } == true ||
+        val recordedVersion = prefs.getString(KEY_DL_VERSION, null)?.takeIf(String::isNotBlank)
+        if (recordedVersion?.let { compare(it, release.version) != 0 } == true ||
             prefs.getString(KEY_DL_FILE_NAME, null) != asset.name
         ) return false
         val file = downloadedApkFile() ?: return false
@@ -340,25 +360,100 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
         val id = currentDownloadId()
         // An allocated file can already have its final length before the first bytes arrive.
         if (prefs.getBoolean(KEY_DL_INVALIDATED, false) || id < 0 || !isDownloadSuccessful(id)) return null
+        val recordedVersion = prefs.getString(KEY_DL_VERSION, null)
+        if (!recordedVersion.isNullOrBlank() && isVersionAlreadyInstalledOrOlder(recordedVersion)) {
+            purgeStaleCompletedDownload(id, null)
+            return null
+        }
+
+        val name = prefs.getString(KEY_DL_FILE_NAME, null)?.takeIf(::isApkName) ?: return null
+        val internal = prefs.getBoolean(KEY_DL_INTERNAL, false)
+        val target = downloadTarget(name, internal) ?: return null
         val expectedBytes = prefs.getLong(KEY_DL_EXPECTED_BYTES, -1L)
-        val expectedName = prefs.getString(KEY_DL_FILE_NAME, null)?.takeIf(::isApkName) ?: return null
-        if (prefs.getString(KEY_DL_VERSION, null)?.let { !isNewerThanInstalled(it) } == true) return null
-        val candidate = if (prefs.getBoolean(KEY_DL_INTERNAL, false)) {
-            materializeInternalApk(id, expectedName, expectedBytes)
-        } else {
-            val external = appContext.getExternalFilesDir(null) ?: return null
-            File(File(external, "updates"), expectedName)
-        } ?: return null
+        val candidate = if (internal) materializeInternalApk(id, target, expectedBytes) ?: return null else target
+        if (!validLength(candidate, expectedBytes) ||
+            id != currentDownloadId() || prefs.getBoolean(KEY_DL_INVALIDATED, false)
+        ) return null
+        if (isCandidateAlreadyInstalledOrOlder(candidate, name, recordedVersion)) {
+            purgeStaleCompletedDownload(id, candidate)
+            return null
+        }
         return candidate.takeIf {
             validLength(it, expectedBytes) && id == currentDownloadId() && !prefs.getBoolean(KEY_DL_INVALIDATED, false)
         }
     }
 
+    internal fun extractVersionFromApkName(fileName: String): String? =
+        RELEASE_APK_NAME.matchEntire(fileName)?.groupValues?.get(1)?.let(::cleanVersion)
+
+    private fun isVersionAlreadyInstalledOrOlder(version: String): Boolean =
+        installedVersion().let { it != "?" && compare(version, it) <= 0 }
+
+    private fun isCandidateAlreadyInstalledOrOlder(
+        candidate: File,
+        expectedName: String,
+        recordedVersion: String?
+    ): Boolean {
+        val recorded = recordedVersion?.takeIf(String::isNotBlank)
+        if (recorded != null && isVersionAlreadyInstalledOrOlder(recorded)) return true
+
+        val archive = runCatching {
+            appContext.packageManager.getPackageArchiveInfo(candidate.absolutePath, 0)
+        }.getOrNull()
+        if (archive == null) {
+            return recorded == null &&
+                extractVersionFromApkName(expectedName)?.let(::isVersionAlreadyInstalledOrOlder) == true
+        }
+        val archivePackageName: String? = archive.packageName // May be absent in archive metadata or JVM stubs.
+        if (archivePackageName != null && archivePackageName != appContext.packageName) return false
+        if (archive.versionName?.takeIf(String::isNotBlank)?.let(::isVersionAlreadyInstalledOrOlder) == true) return true
+        val archiveCode = packageVersionCode(archive)
+        return archiveCode > 0L && installedVersionCode().let { it > 0L && archiveCode <= it }
+    }
+
+    @Synchronized
+    fun purgeStaleCompletedDownload(id: Long, candidate: File?) {
+        if (id < 0L || id != currentDownloadId() || hasActiveDownload()) return
+        synchronized(internalApkLock) {
+            dlPrefs().edit()
+                .remove(KEY_DL_ID)
+                .remove(KEY_DL_EXPECTED_BYTES)
+                .remove(KEY_DL_FILE_NAME)
+                .remove(KEY_DL_VERSION)
+                .remove(KEY_DL_INTERNAL)
+                .remove(KEY_DL_INVALIDATED)
+                .apply()
+
+            try {
+                candidate?.takeIf { it.isFile && isApkName(it.name) }?.delete()
+                // A download can have been stored internally before external storage became available.
+                val baseDirs = listOfNotNull(appContext.getExternalFilesDir(null), appContext.filesDir).distinct()
+                for (baseDir in baseDirs) {
+                    File(baseDir, "updates").listFiles()?.forEach { file ->
+                        if (file.isFile && isApkName(file.name)) file.delete()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to delete stale update APKs", e)
+            }
+        }
+        try {
+            (appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager)?.remove(id)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to remove stale update download", e)
+        }
+    }
+
     private val internalApkLock = Any()
 
-    private fun materializeInternalApk(id: Long, name: String, expectedBytes: Long): File? =
+    private fun downloadTarget(name: String, internal: Boolean): File? {
+        val baseDir = if (internal) appContext.filesDir else appContext.getExternalFilesDir(null)
+        return baseDir?.let { File(File(it, "updates"), name) }
+    }
+
+    private fun materializeInternalApk(id: Long, target: File, expectedBytes: Long): File? =
         synchronized(internalApkLock) {
-            val target = File(File(appContext.filesDir, "updates"), name)
+            if (id != currentDownloadId() || dlPrefs().getBoolean(KEY_DL_INVALIDATED, false)) return@synchronized null
             if (validLength(target, expectedBytes)) return@synchronized target
             val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
                 ?: return@synchronized null

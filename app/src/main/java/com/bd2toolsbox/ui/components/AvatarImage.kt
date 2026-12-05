@@ -1,7 +1,6 @@
 package com.bd2toolsbox.ui.components
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,7 +18,6 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +51,7 @@ fun CharacterAvatar(
     characterName: String,
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
-    cornerRadius: Dp = 8.dp
+    cornerRadius: Dp = 12.dp
 ) {
     val repo = rememberUiRepositories().avatarRepository()
     val epoch by repo.epoch.collectAsStateWithLifecycle()
@@ -105,7 +103,7 @@ fun SkinThumbnail(
     fileId: String?,
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
-    cornerRadius: Dp = 6.dp,
+    cornerRadius: Dp = 11.dp,
     contentDescription: String? = null
 ) {
     val repo = rememberUiRepositories().avatarRepository()
@@ -140,8 +138,11 @@ private fun AvatarFrame(
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .liquidGlass(
+                shape = RoundedCornerShape(cornerRadius),
+                elevation = GlassElevation.Subtle,
+                tint = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+            ),
         contentAlignment = Alignment.Center
     ) {
         when {

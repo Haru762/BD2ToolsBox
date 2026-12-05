@@ -2,13 +2,10 @@ package com.bd2toolsbox.ui.components
 
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -41,15 +38,12 @@ fun ModActionButtons(
         } else {
             "预览不可用：" + (previewDisabledReason ?: "该资源暂不支持直接预览")
         }
-        FilledTonalIconButton(
+        LiquidGlassIconButton(
             onClick = onPreview,
             enabled = previewEnabled,
             modifier = Modifier.semantics { contentDescription = previewDescription },
-            shape = CircleShape,
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = colors.secondaryContainer,
-                contentColor = colors.onSecondaryContainer
-            )
+            tint = if (previewEnabled) colors.secondaryContainer else colors.surface,
+            contentColor = if (previewEnabled) colors.onSecondaryContainer else colors.onSurfaceVariant
         ) {
             Icon(
                 Icons.Default.Visibility,
@@ -57,14 +51,10 @@ fun ModActionButtons(
                 modifier = Modifier.size(20.dp)
             )
         }
-        FilledTonalIconButton(
+        LiquidGlassIconButton(
             onClick = onMore,
             modifier = Modifier.semantics { contentDescription = "更多操作" },
-            shape = CircleShape,
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = colors.surfaceContainerHigh,
-                contentColor = colors.onSurfaceVariant
-            )
+            tint = colors.surfaceContainerHigh.copy(alpha = 0.65f)
         ) {
             Icon(
                 Icons.Default.MoreVert,

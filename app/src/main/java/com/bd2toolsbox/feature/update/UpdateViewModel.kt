@@ -58,12 +58,36 @@ class UpdateViewModel @Inject constructor(
     private var downloadJob: Job? = null
     private var pollJob: Job? = null
     private var completionJob: Job? = null
+    private var resumeCheckJob: Job? = null
     private var checkGeneration = 0L
     private var downloadGeneration = 0L
     private var acceptDownloadEvents = true
 
     init {
         monitorDownload()
+    }
+
+    /** Recheck prompts after returning from the package installer or settings. */
+    fun refreshAfterResume() {
+        resumeCheckJob?.cancel()
+        val ready = _updateApkReady.value
+        val release = _latestRelease.value
+        val generation = downloadGeneration
+        resumeCheckJob = viewModelScope.launch {
+            try {
+                val (hasApk, releaseIsStale) = withContext(io) {
+                    val hasApk = repository.downloadedApkFile() != null
+                    val releaseIsStale = release != null && !repository.isNewerThanInstalled(release.version)
+                    hasApk to releaseIsStale
+                }
+                if (!hasApk && generation == downloadGeneration) _updateApkReady.compareAndSet(ready, null)
+                if (releaseIsStale) _latestRelease.compareAndSet(release, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to revalidate update state on resume", e)
+            }
+        }
     }
 
     fun setBetaChannel(enabled: Boolean) {
@@ -215,8 +239,9 @@ class UpdateViewModel @Inject constructor(
         completionJob = viewModelScope.launch {
             try {
                 val (current, ready) = withContext(io) {
-                    val current = id >= 0 && id == repository.currentDownloadId()
-                    current to if (current) repository.downloadedApkFile()?.name else null
+                    if (id < 0L || id != repository.currentDownloadId()) return@withContext false to null
+                    val ready = repository.downloadedApkFile()?.name
+                    (id == repository.currentDownloadId()) to ready
                 }
                 if (!current || generation != downloadGeneration || _updateApkReady.value != null) return@launch
                 if (ready != null) showReady(ready)

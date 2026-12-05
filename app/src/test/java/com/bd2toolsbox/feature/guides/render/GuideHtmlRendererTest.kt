@@ -26,6 +26,23 @@ class GuideHtmlRendererTest {
         </html>
     """.trimIndent()
 
+    private val wikiCsp = "<meta id=\"bd2-wiki-auto-fit-policy\" http-equiv=\"Content-Security-Policy\" " +
+        "content=\"default-src 'none'; script-src 'nonce-01234567-89ab-4cde-8fab-0123456789ab'; " +
+        "style-src 'unsafe-inline'; img-src https: data:; media-src https:; frame-src 'none'; " +
+        "form-action 'none'; base-uri 'none'\">"
+
+    private val wikiDocument = """
+        <!doctype html>
+        <!--renderer:v9|v=42|roles=palettes-17-->
+        <html lang="zh-cn">
+        <head>
+        <meta charset="utf-8">
+        $wikiCsp
+        </head>
+        <body class="wiki-page"><p>正文</p></body>
+        </html>
+    """.trimIndent()
+
     private fun countOccurrences(s: String, needle: String): Int {
         var i = 0
         var n = 0
@@ -47,11 +64,58 @@ class GuideHtmlRendererTest {
     }
 
     @Test
-    fun lightOnlyDeclaresColorSchemeAndKeepsOriginalBody() {
+    fun lightDeclaresColorSchemeWithoutOverridingOriginalBodyColors() {
         val out = GuideHtmlRenderer.render(sample, dark = false)
         assertTrue(out.contains("color-scheme: light"))
         assertFalse("浅色不该覆盖正文颜色", out.contains("!important"))
         assertTrue("原正文样式必须保留", out.contains("body { color:#222; background:transparent; }"))
+    }
+
+    @Test
+    fun bothThemesConstrainThePageToTheMobileViewport() {
+        for (dark in listOf(false, true)) {
+            val out = GuideHtmlRenderer.render(sample, dark = dark)
+            val css = out.substringAfter("<style id=\"${GuideHtmlRenderer.STYLE_ID}\">")
+                .substringBefore("</style>")
+            val boxSizing = css.substringAfter("*, *::before, *::after {", "").substringBefore('}')
+            val pageDeclarations = css.substringAfter("html, body {", "").substringBefore('}')
+                .lineSequence().map(String::trim).toSet()
+            assertTrue(
+                "Box sizing must include pseudo-elements (dark=$dark)",
+                boxSizing.contains("box-sizing: border-box;")
+            )
+            listOf(
+                "width: 100%;", "min-width: 0;", "max-width: 100%;",
+                "overflow-x: hidden;", "overflow-x: clip;", "margin: 0;", "padding: 0;",
+                "-webkit-text-size-adjust: 100%;", "text-size-adjust: 100%;"
+            ).forEach { declaration ->
+                assertTrue("Missing page declaration $declaration (dark=$dark)", declaration in pageDeclarations)
+            }
+        }
+    }
+
+    @Test
+    fun autoFitAcceptsOnlyTheOpeningTemplateWithTheExpectedCsp() {
+        assertTrue(GuideHtmlRenderer.isWikiAutoFitDocument(wikiDocument))
+        assertTrue(GuideHtmlRenderer.isWikiAutoFitDocument(wikiDocument.replace("|roles=palettes-17", "")))
+        assertTrue(GuideHtmlRenderer.isWikiAutoFitDocument(wikiDocument.replace("|v=42", "|v=")))
+        assertFalse(GuideHtmlRenderer.isWikiAutoFitDocument(sample))
+        assertFalse(GuideHtmlRenderer.isWikiAutoFitDocument("<p>Wiki article content</p>$wikiDocument"))
+        assertFalse(GuideHtmlRenderer.isWikiAutoFitDocument(
+            wikiDocument.replace("$wikiCsp\n", "").replace("</body>", "$wikiCsp</body>")
+        ))
+        assertFalse(GuideHtmlRenderer.isWikiAutoFitDocument(
+            wikiDocument.replace("'nonce-01234567-89ab-4cde-8fab-0123456789ab'", "'unsafe-inline'")
+        ))
+    }
+
+    @Test
+    fun autoFitDocumentsUseDarkThemeVariablesWithoutTheLegacyPalette() {
+        val out = GuideHtmlRenderer.render(wikiDocument, dark = true)
+        assertTrue(GuideHtmlRenderer.isWikiAutoFitDocument(out))
+        assertTrue(out.contains("color-scheme: dark"))
+        assertTrue(out.contains("--wiki-card: #1C272E"))
+        assertFalse(out.contains("!important"))
     }
 
     @Test

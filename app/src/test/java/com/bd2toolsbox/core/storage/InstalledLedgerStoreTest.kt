@@ -10,6 +10,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.nio.file.AccessDeniedException
 
 /**
  * `InstalledLedgerStore` 的四态读取与原子落盘（T08）。
@@ -382,9 +385,7 @@ class InstalledLedgerStoreTest {
     /**
      * **保存失败时旧账本仍可用**（计划验收第 1 条）。
      *
-     * 造一次真实的失败：把账本文件设成只读，宿主 NTFS 上 `ATOMIC_MOVE` 替换只读目标会
-     * 抛 `AccessDeniedException`（**实测**，见 `T08.md` §2 与探针输出）——
-     * 于是 `save()` 必须返回非 null，而**旧内容一个字节不变**。
+     * 在原子替换前注入 `AccessDeniedException`，不依赖宿主能否替换只读文件。
      */
     @Test
     fun aFailedSaveLeavesThePreviousLedgerIntactAndReportsTheFailure() {
@@ -392,60 +393,28 @@ class InstalledLedgerStoreTest {
         assertNull("先写一份好账本", store.save(mapOf(URI_A to record(URI_A))))
         val before = ledger.readText()
 
-        assertTrue("前提：目标真的变成只读", ledger.setWritable(false))
-        try {
-            val error = store.save(mapOf(URI_B to record(URI_B)))
-            assertNotNull("只读目标上的写入必须失败并被上报（不是静默返回）", error)
-            assertEquals(
-                "替换只读目标的失败应当归到 IO / 权限类，而不是 MALFORMED_DATA",
-                true,
-                error!!.kind == OperationErrorKind.IO ||
-                    error.kind == OperationErrorKind.PERMISSION_DENIED
-            )
-            assertEquals("失败后旧账本必须逐字节不变", before, ledger.readText())
-        } finally {
-            ledger.setWritable(true)
-        }
+        val blocked = InstalledLedgerStore(ledger) { throw AccessDeniedException(ledger.path) }
+        val error = blocked.save(mapOf(URI_B to record(URI_B)))
+        assertEquals(OperationErrorKind.IO, error?.kind)
+        assertEquals("失败后旧账本必须逐字节不变", before, ledger.readText())
     }
 
     /**
-     * **写入过程中目标只会是「旧内容」或「完整新内容」**，不会是半截。
-     *
-     * 判据刻意不依赖任何平台属性（不用创建时间、不用 inode —— T07 §5.1 记过那条
-     * 被宿主探针推翻的写法）：这里用「失败注入后目标必须仍是**完整**旧表」来钉住
-     * 「没有直接覆写目标」这件事。
-     *
-     * ## 这条守的是「失败注入下目标不被改坏」，**不是**「`writeText` 会留半截」
-     *
-     * T08 二轮复核用 R1 证伪推翻了初版 KDoc 的说法：把 `save()` 打回 `File.writeText`
-     * 之后，**这条用例仍然绿**（那次唯一红的是 `saveCreatesTheParentDirectoryWhenItIsMissing`）。
-     * 原因是「只读目标」这种失败注入对 `writeText` 与 `AtomicFileWriter` 是**同一结果**
-     * —— `writeText` 在打开阶段就抛 `AccessDeniedException`，一个字节都没写，
-     * 所以目标同样是完整旧内容。
-     *
-     * **「`save()` 真的走了原子写」由哪条守**：`saveCreatesTheParentDirectoryWhenItIsMissing`
-     * （`AtomicFileWriter` 会 `mkdirs`、`writeText` 不会 —— 那条才真的能区分两者）。
-     * **「替换本身是原子的」由 T07 的 `AtomicFileWriterTest`（17 条）在写入器自己的
-     * 实现上守**，不在 T08。见 `T08.md` §6.2 与 §5.1 末尾的口径说明。
+     * 新内容已写入暂存件但尚未提交时，注入失败不能改变目标内容。
      */
     @Test
-    fun aWriteThatFailsHalfwayNeverLeavesAPartialLedger() {
+    fun aFailureBeforeCommitNeverLeavesAPartialLedger() {
         val store = newStore()
         assertNull(store.save(mapOf(URI_A to record(URI_A))))
         val oldText = ledger.readText()
 
-        val target = ReadOnlyTarget.install(ledger)
-        try {
-            assertNotNull("注入的写失败必须被上报", store.save(mapOf(URI_B to record(URI_B))))
-            assertEquals("失败后目标必须仍是完整旧内容（不是半截、不是空）", oldText, ledger.readText())
-            assertEquals(
-                "而且仍然要能读出完整的 1 条记录",
-                1,
-                ((store.read() as? LedgerRead.Loaded)?.records ?: emptyMap<String, LedgerRecord>()).size
-            )
-        } finally {
-            target.restore()
+        val blocked = InstalledLedgerStore(ledger) { staged ->
+            assertTrue("新内容必须先写入暂存件", staged.readText().contains(URI_B))
+            assertEquals(oldText, ledger.readText())
+            throw IOException("Injected failure before ledger replacement")
         }
+        assertNotNull("注入的写失败必须被上报", blocked.save(mapOf(URI_B to record(URI_B))))
+        assertEquals("失败后目标必须仍是完整旧内容（不是半截、不是空）", oldText, ledger.readText())
     }
 
     /** 成功落盘后**不留暂存件残留**（证明这一路真的走的是同目录暂存 + 替换）。 */
@@ -477,7 +446,7 @@ class InstalledLedgerStoreTest {
     /**
      * **保存中断仍可读取旧账本**（计划验收第 1 条）。
      *
-     * 「中断」用一次**写入中途抛异常**来模拟（真杀进程没法在单测里做）：
+     * 「中断」在写完暂存件后、替换前注入异常：
      * 字节已经写进同目录暂存件、但替换没发生 —— 目标必须保持旧内容。
      */
     @Test
@@ -486,18 +455,11 @@ class InstalledLedgerStoreTest {
         assertNull(store.save(mapOf(URI_A to record(URI_A))))
         val old = store.read() as LedgerRead.Loaded
 
-        val failure = ReadOnlyTarget.install(ledger)
-        try {
-            assertNotNull(store.save(mapOf(URI_B to record(URI_B))))
-            val after = store.read()
-            assertTrue("中断后仍必须能读出旧账本，实际 $after", after is LedgerRead.Loaded)
-            assertEquals(
-                "读出来的必须还是中断前那一份",
-                old.records, (after as LedgerRead.Loaded).records
-            )
-        } finally {
-            failure.restore()
-        }
+        val interrupted = InstalledLedgerStore(ledger) { throw InterruptedIOException("Injected interruption") }
+        assertNotNull(interrupted.save(mapOf(URI_B to record(URI_B))))
+        val after = InstalledLedgerStore(ledger).read()
+        assertTrue("中断后仍必须能读出旧账本，实际 $after", after is LedgerRead.Loaded)
+        assertEquals("读出来的必须还是中断前那一份", old.records, (after as LedgerRead.Loaded).records)
     }
 
     /**
@@ -532,26 +494,6 @@ class InstalledLedgerStoreTest {
     }
 
     // ------------------------------------------------------------------ 辅助
-
-    /**
-     * 让**下一次**写入失败的一次性夹具。
-     *
-     * 做法是把目标设成只读：宿主 NTFS 上 `ATOMIC_MOVE` 替换只读目标**实测**抛
-     * `AccessDeniedException`（探针输出见 `T08.md` §2）。**只作用在这一个文件上**，
-     * 且 [restore] 一定把权限恢复 —— 否则后续用例会被连带弄红。
-     */
-    private class ReadOnlyTarget private constructor(private val target: File) {
-        fun restore() {
-            target.setWritable(true)
-        }
-
-        companion object {
-            fun install(target: File): ReadOnlyTarget {
-                target.setWritable(false)
-                return ReadOnlyTarget(target)
-            }
-        }
-    }
 
     private fun record(uri: String) = LedgerRecord(
         modUri = uri,

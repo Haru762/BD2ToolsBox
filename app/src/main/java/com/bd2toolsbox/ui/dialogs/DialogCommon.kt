@@ -3,9 +3,11 @@ package com.bd2toolsbox.ui.dialogs
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -16,7 +18,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -25,14 +36,225 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.bd2toolsbox.data.model.MoveState
 import com.bd2toolsbox.ui.viewmodel.MainViewModel
 
+private val glassDialogShape = RoundedCornerShape(28.dp)
 private val moveCardShape = RoundedCornerShape(16.dp)
-private val moveActionShape = RoundedCornerShape(12.dp)
+private val manualCommandShape = RoundedCornerShape(12.dp)
 
 @Composable
-internal fun dialogContainerColor() = MaterialTheme.colorScheme.surfaceContainerHigh
+internal fun dialogContainerColor(): Color = MaterialTheme.colorScheme.surfaceContainerLow
+
+private fun glassRimBrush(colors: ColorScheme): Brush = Brush.linearGradient(
+    0f to lerp(colors.surfaceBright, colors.primary, 0.32f),
+    0.42f to colors.outlineVariant.copy(alpha = 0.56f),
+    0.74f to colors.outlineVariant.copy(alpha = 0.24f),
+    1f to colors.primary.copy(alpha = 0.42f)
+)
+
+private fun Modifier.glassRim(shape: Shape, colors: ColorScheme): Modifier =
+    border(1.dp, glassRimBrush(colors), shape)
+        .clip(shape)
+        .drawWithCache {
+            val highlight = lerp(colors.surfaceBright, colors.primary, 0.25f)
+            val inset = size.width * 0.14f
+            val thickness = 1.dp.toPx()
+            val top = 2.dp.toPx()
+            val catchlight = Brush.horizontalGradient(
+                0f to highlight.copy(alpha = 0f),
+                0.34f to highlight.copy(alpha = 0.8f),
+                1f to highlight.copy(alpha = 0f),
+                startX = inset,
+                endX = size.width - inset
+            )
+            onDrawWithContent {
+                drawContent()
+                if (size.width > 0f && size.height >= top + thickness) {
+                    drawRoundRect(
+                        brush = catchlight,
+                        topLeft = Offset(inset, top),
+                        size = Size(size.width - 2f * inset, thickness),
+                        cornerRadius = CornerRadius(thickness / 2f)
+                    )
+                }
+            }
+        }
+
+@Composable
+internal fun GlassSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = glassDialogShape,
+    color: Color = dialogContainerColor(),
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier.glassRim(shape, MaterialTheme.colorScheme),
+        shape = shape,
+        color = color,
+        contentColor = contentColor
+    ) {
+        Box(propagateMinConstraints = true, content = content)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GlassDialog(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    properties: DialogProperties = DialogProperties(),
+    content: @Composable BoxScope.() -> Unit
+) {
+    BasicAlertDialog(
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        properties = properties
+    ) {
+        GlassSurface(content = content)
+    }
+}
+
+@Composable
+internal fun GlassAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    icon: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    properties: DialogProperties = DialogProperties()
+) {
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        confirmButton = confirmButton,
+        modifier = modifier.glassRim(glassDialogShape, colors),
+        dismissButton = dismissButton,
+        icon = icon,
+        title = title,
+        text = text,
+        shape = glassDialogShape,
+        containerColor = dialogContainerColor(),
+        iconContentColor = colors.primary,
+        titleContentColor = colors.onSurface,
+        textContentColor = colors.onSurfaceVariant,
+        properties = properties
+    )
+}
+
+@Composable
+internal fun GlassPrimaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    content: @Composable RowScope.() -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shape = CircleShape,
+        border = if (enabled) {
+            BorderStroke(
+                1.dp,
+                Brush.linearGradient(
+                    0f to colors.onPrimary.copy(alpha = 0.36f),
+                    1f to colors.onPrimary.copy(alpha = 0f)
+                )
+            )
+        } else {
+            null
+        },
+        contentPadding = contentPadding,
+        content = content
+    )
+}
+
+@Composable
+internal fun GlassSecondaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    content: @Composable RowScope.() -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shape = CircleShape,
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.surface),
+        border = if (enabled) {
+            BorderStroke(1.dp, glassRimBrush(colors))
+        } else {
+            BorderStroke(1.dp, colors.onSurface.copy(alpha = 0.12f))
+        },
+        contentPadding = contentPadding,
+        content = content
+    )
+}
+
+@Composable
+internal fun GlassBadge(
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.tertiaryContainer,
+    contentColor: Color = MaterialTheme.colorScheme.onTertiaryContainer,
+    content: @Composable BoxScope.() -> Unit
+) {
+    GlassSurface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = color,
+        contentColor = contentColor
+    ) {
+        Box(contentAlignment = Alignment.Center, content = content)
+    }
+}
+
+@Composable
+internal fun GlassProgressIndicator(
+    modifier: Modifier = Modifier,
+    progress: (() -> Float)? = null
+) {
+    val colors = MaterialTheme.colorScheme
+    val track = colors.primary.copy(alpha = 0.14f)
+    val trackModifier = modifier.height(5.dp).clip(CircleShape)
+    if (progress == null) {
+        LinearProgressIndicator(
+            modifier = trackModifier,
+            color = colors.primary,
+            trackColor = track,
+            strokeCap = StrokeCap.Round
+        )
+    } else {
+        LinearProgressIndicator(
+            progress = progress,
+            modifier = trackModifier,
+            color = colors.primary,
+            trackColor = track,
+            strokeCap = StrokeCap.Round
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GlassSheetDragHandle() {
+    val colors = MaterialTheme.colorScheme
+    BottomSheetDefaults.DragHandle(
+        width = 40.dp,
+        height = 4.dp,
+        shape = CircleShape,
+        color = lerp(colors.onSurfaceVariant, colors.primary, 0.36f).copy(alpha = 0.60f)
+    )
+}
 
 internal fun formatBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 -> String.format(java.util.Locale.US, "%.2f GB", bytes / 1024.0 / 1024 / 1024)
@@ -75,16 +297,15 @@ internal fun MoveToGameSection(
                         context.packageManager.getLaunchIntentForPackage("com.neowizgames.game.browndust2")
                     }
                     if (gameIntent != null) {
-                        Button(
+                        GlassPrimaryButton(
                             onClick = { context.startActivity(gameIntent) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = moveActionShape
+                            modifier = Modifier.fillMaxWidth()
                         ) { MoveActionLabel(Icons.Default.PlayArrow, "启动游戏") }
                     }
                 }
             }
 
-            is MoveState.Moving -> Surface(
+            is MoveState.Moving -> GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = moveCardShape,
                 color = MaterialTheme.colorScheme.surface
@@ -94,10 +315,7 @@ internal fun MoveToGameSection(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text("正在装入游戏目录...", style = MaterialTheme.typography.titleSmall)
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        strokeCap = StrokeCap.Round
-                    )
+                    GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
 
@@ -120,10 +338,9 @@ internal fun MoveToGameSection(
                         title = "已装入游戏目录，无待装内容。"
                     )
                     shizukuAvailable -> {
-                        Button(
+                        GlassPrimaryButton(
                             onClick = onMoveToGame,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = moveActionShape
+                            modifier = Modifier.fillMaxWidth()
                         ) { MoveActionLabel(Icons.AutoMirrored.Filled.DriveFileMove, "一键装入游戏") }
                         ManualInstallDetails(command, clipboardManager, context)
                     }
@@ -153,7 +370,7 @@ private fun MoveStatusCard(
     isError: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
+    GlassSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = moveCardShape,
         color = colors.surface,
@@ -164,14 +381,12 @@ private fun MoveStatusCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
+            GlassBadge(
+                modifier = Modifier.size(34.dp),
                 color = if (isError) colors.errorContainer else colors.tertiaryContainer,
                 contentColor = if (isError) colors.onErrorContainer else colors.onTertiaryContainer
             ) {
-                Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-                    Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
-                }
+                Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -208,15 +423,13 @@ internal fun ShizukuGuideButtons(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (shizukuIntent != null) {
-                OutlinedButton(
+                GlassSecondaryButton(
                     onClick = { context.startActivity(shizukuIntent) },
-                    shape = moveActionShape,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) { MoveActionLabel(Icons.AutoMirrored.Filled.OpenInNew, "打开 Shizuku") }
             }
-            Button(
+            GlassPrimaryButton(
                 onClick = if (canRetryDirectly) onMoveToGame else onRecheckShizuku,
-                shape = moveActionShape,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             ) { MoveActionLabel(Icons.Default.Refresh, if (canRetryDirectly) "重试装入" else "重新检测") }
         }
@@ -246,7 +459,7 @@ internal fun ManualInstallDetails(
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
 
-    Surface(
+    GlassSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = moveCardShape,
         color = colors.surface,
@@ -280,12 +493,11 @@ internal fun ManualInstallDetails(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
-                    Surface(
+                    GlassSurface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = moveActionShape,
+                        shape = manualCommandShape,
                         color = colors.surfaceContainerLow,
-                        contentColor = colors.onSurface,
-                        border = BorderStroke(1.dp, colors.outlineVariant)
+                        contentColor = colors.onSurface
                     ) {
                         SelectionContainer {
                             Text(
@@ -299,13 +511,12 @@ internal fun ManualInstallDetails(
                             )
                         }
                     }
-                    FilledTonalButton(
+                    GlassSecondaryButton(
                         onClick = {
                             clipboardManager.setText(AnnotatedString(command))
                             Toast.makeText(context, "命令已复制！", Toast.LENGTH_SHORT).show()
                         },
-                        modifier = Modifier.align(Alignment.End),
-                        shape = moveActionShape
+                        modifier = Modifier.align(Alignment.End)
                     ) { MoveActionLabel(Icons.Default.ContentCopy, "复制命令") }
                 }
             }

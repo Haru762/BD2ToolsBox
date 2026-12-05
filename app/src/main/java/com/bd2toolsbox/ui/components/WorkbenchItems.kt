@@ -1,6 +1,9 @@
 package com.bd2toolsbox.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -9,19 +12,97 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LocalTonalElevationEnabled
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun Modifier.workbenchGlassSurface(
+    shape: Shape,
+    tint: Color = MaterialTheme.colorScheme.primary,
+): Modifier {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.5f
+    val face = Brush.verticalGradient(
+        0f to lerp(colors.surfaceContainerLow, tint, if (dark) 0.12f else 0.06f).copy(alpha = 0.96f),
+        0.52f to colors.surface.copy(alpha = 0.91f),
+        1f to lerp(colors.surfaceContainer, tint, if (dark) 0.10f else 0.06f).copy(alpha = 0.94f),
+    )
+    val rim = Brush.linearGradient(
+        0f to Color.White.copy(alpha = if (dark) 0.39f else 0.96f),
+        0.36f to colors.outlineVariant.copy(alpha = if (dark) 0.42f else 0.60f),
+        0.68f to tint.copy(alpha = if (dark) 0.24f else 0.18f),
+        1f to Color.White.copy(alpha = if (dark) 0.29f else 0.9f),
+    )
+    return clip(shape)
+        .background(face)
+        .drawWithCache {
+            val sheenHeight = minOf(32.dp.toPx(), size.height * 0.44f)
+            val sheen = Brush.verticalGradient(
+                colors = listOf(Color.White.copy(alpha = if (dark) 0.12f else 0.64f), Color.Transparent),
+                endY = sheenHeight.coerceAtLeast(1f),
+            )
+            onDrawBehind {
+                drawRect(sheen, size = Size(size.width, sheenHeight))
+            }
+        }
+        .border(1.dp, rim, shape)
+}
+
+internal val WorkbenchIconSize = 32.dp
+private val WorkbenchIconShape = RoundedCornerShape(11.dp)
+
+@Composable
+internal fun WorkbenchIconBadge(
+    icon: ImageVector,
+    tint: Color,
+    enabled: Boolean = true,
+) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.5f
+    val foreground = if (dark) lerp(tint, colors.onSurface, 0.64f) else tint
+    val intensity = if (enabled) 1f else 0.54f
+    val glow = if (dark) 0.42f else 0.24f
+    Box(
+        modifier = Modifier
+            .size(WorkbenchIconSize)
+            .workbenchGlassSurface(WorkbenchIconShape, tint)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        tint.copy(alpha = intensity * glow),
+                        tint.copy(alpha = intensity * 0.07f),
+                    ),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = foreground.copy(alpha = intensity),
+        )
+    }
+}
 
 /**
  * 工作台里的一个分组。
@@ -48,21 +129,12 @@ fun WorkbenchSection(
                 .padding(start = 4.dp, end = 4.dp, bottom = 6.dp)
                 .semantics { heading() }
         )
-        val tonalElevationEnabled = LocalTonalElevationEnabled.current
-        // Keep the white card face distinct from the slightly tinted sheet.
-        CompositionLocalProvider(LocalTonalElevationEnabled provides false) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = scheme.surface,
-                tonalElevation = 1.dp,
-                shadowElevation = 1.dp
-            ) {
-                CompositionLocalProvider(LocalTonalElevationEnabled provides tonalElevationEnabled) {
-                    Column(content = content)
-                }
-            }
-        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .workbenchGlassSurface(RoundedCornerShape(24.dp)),
+            content = content,
+        )
         if (showDivider) {
             Spacer(Modifier.height(4.dp))
         }

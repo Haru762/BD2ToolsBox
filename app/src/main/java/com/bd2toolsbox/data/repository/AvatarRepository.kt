@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +28,8 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -34,15 +38,8 @@ import javax.inject.Singleton
 /**
  * 角色头像 / 皮肤缩略图的下载与缓存。
  *
- * 图片托管在 myssal/Brown-Dust-2-Asset，文件名来自
- * [CharacterMetaRepository]（随包的 character_meta.json）—— 所以 URL 是直接拼出来的，
- * 不需要联网去查一张表再下图。
- *
- * 头像用的是 `ui/illust/illust_inven_char/` 那套**立绘半身像**（256 px），不是原先
- * `ui/icon/icon_char/` 的 Q 版小人图标（128 px）：角色列表里一眼要看的是「这个人是谁」，
- * 立绘比小人脸辨识度高得多，而且那套图覆盖了随包数据里的全部 190 套皮肤（小人图标
- * 只覆盖有独立图的那部分）。皮肤缩略图本来就走同一套立绘，两处的缓存目录与文件也
- * 就共用了。
+ * [CharacterMetaRepository] 给出随包记录的图源：优先用 GameKee，失败再尝试
+ * myssal/Brown-Dust-2-Asset 的立绘。同一头像的候选地址共用一个缓存键。
  *
  * 三层，从快到慢：
  *   1. 内存 [decoded]  —— 来回滚动不重复解码
@@ -97,14 +94,15 @@ class AvatarRepository @Inject constructor(
         private const val MAX_IMAGE_EDGE = 4096
         private const val MAX_IMAGE_BYTES = 8L * 1024 * 1024
 
-        /** 并发下载上限。95 张一起发既容易被限流，也会把带宽吃满。 */
-        private const val MAX_PARALLEL_DOWNLOADS = 4
+        /** 并发下载上限，避免一起发请求时被限流。 */
+        private const val MAX_PARALLEL_DOWNLOADS = 8
+        private const val CONNECT_TIMEOUT_MS = 6_000
+        private const val READ_TIMEOUT_MS = 8_000
 
         /**
          * 预取时连续失败多少个就收手。
          *
-         * 网不通时每个目标都要等满 15 秒超时，83 个目标排下去是二十分钟的徒劳 ——
-         * 连续一段时间都碰壁就认定网络不通，把剩下的留给下一次。
+         * 网不通时每个目标要等待所有候选超时；连续碰壁就把剩下的留给下一次。
          */
         private const val BAIL_AFTER_FAILURES = 12
 
@@ -135,7 +133,6 @@ class AvatarRepository @Inject constructor(
     private val _epoch = MutableStateFlow(0)
     val epoch: StateFlow<Int> = _epoch.asStateFlow()
 
-    /** 缓存键 -> 已解码的图。键就是图片文件名（含扩展名），天然唯一。 */
     /**
      * 解码后的头像（T34）。
      *
@@ -147,50 +144,73 @@ class AvatarRepository @Inject constructor(
     private val decoded = BoundedImageCache(AVATAR_MEMORY_BUDGET_BYTES)
 
     /**
-     * 失败过的 URL。
+     * 已经尝试过且没有有效图片的候选地址，按缓存键记录。
      *
      * 上限 512 条：它的用途是「别让用户上下滚动时对着同一张坏图反复重试」，
-     * 记最近 512 个足够覆盖滚动范围；不设上限的话，一个坏掉的 CDN 会把
-     * 每个不同的 URL 都记进来。
+     * 记最近 512 个足够覆盖滚动范围；如果同一键换了候选地址，仍可重新尝试。
      */
-    private val failed = object : LinkedHashMap<String, Boolean>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 512
+    private val failed = object : LinkedHashMap<String, List<String>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?) = size > 512
     }
+
+    // Only packaged avatar targets are registered here; unrelated remote images keep their own URLs.
+    private val targetUrls = ConcurrentHashMap<String, List<String>>()
 
     private val cacheDir: File
         get() = File(appContext.externalCacheDir ?: appContext.cacheDir, CACHE_DIR)
 
     // ---------------------------------------------------------------- 解析出 URL
 
-    /** 角色的头像（立绘半身像）。表还没建好时返回 null 且不触发建表 —— 见 [peekAvatar]。 */
+    private data class AvatarTarget(val key: String, val urls: List<String>)
+
+    /** 角色头像的缓存键和首选地址；[load] 会使用该目标的所有候选地址。 */
     fun avatarFor(character: String): Pair<String, String>? =
-        targetOf(meta.forCharacter(character)?.representative)
+        meta.forCharacter(character)?.let(::targetOf)?.asLegacyPair()
 
     /**
      * 同 [avatarFor]，但**表未就绪时直接返回 null、不触发加载**。
      *
-     * 建表要读并解析 52 KB 的 assets json，放在 composition 里会卡首帧。
+     * 建表要读并解析 assets json，放在 composition 里会卡首帧。
      * 列表第一行走协程那条路把表建起来，之后每一行都能同步命中，
      * 图也就能首帧直接画出来 —— 否则来回滚动时每张图都要先闪一下占位图。
      */
     fun peekAvatar(character: String): Pair<String, String>? =
-        targetOf(meta.peekCharacter(character)?.representative)
+        meta.peekCharacter(character)?.let(::targetOf)?.asLegacyPair()
 
-    /** 角色表里每个角色的头像目标（代表皮肤的那张立绘），供 [syncAll] 遍历。 */
+    /** 角色表里每个有头像的角色的缓存键和首选地址。 */
     fun avatarTargets(): List<Pair<String, String>> =
-        meta.allRepresentatives().mapNotNull { targetOf(it) }
+        allAvatarTargets().map { it.asLegacyPair() }
 
-    private fun targetOf(costume: CharacterMetaRepository.Costume?): Pair<String, String>? {
-        val c = costume ?: return null
-        val url = c.illustUrl ?: return null
-        return c.illustImage to url
+    private fun allAvatarTargets(): List<AvatarTarget> =
+        meta.allAvatarCharacters().mapNotNull(::targetOf)
+
+    private fun targetOf(character: CharacterMetaRepository.CharacterMeta): AvatarTarget? {
+        character.representative?.let { return targetOf(it) }
+        if (character.avatarUrls.isEmpty()) return null
+        return AvatarTarget("extra-avatar-${encodeKeyPart(character.name)}", character.avatarUrls)
     }
+
+    private fun targetOf(costume: CharacterMetaRepository.Costume): AvatarTarget? {
+        if (costume.fallbackUrls.isEmpty()) return null
+        val key = costume.illustImage.takeIf(::isCleanCacheKey)
+            ?: "costume-avatar-${encodeKeyPart(costume.costumeId)}"
+        return AvatarTarget(key, costume.fallbackUrls)
+    }
+
+    private fun AvatarTarget.asLegacyPair(): Pair<String, String> {
+        targetUrls[key] = urls
+        return key to urls.first()
+    }
+
+    private fun encodeKeyPart(value: String): String = URLEncoder.encode(value, Charsets.UTF_8.name())
+
+    private fun isCleanCacheKey(key: String): Boolean =
+        key.isNotBlank() && key != "." && key != ".." && '/' !in key && '\\' !in key && '\u0000' !in key
 
     /** 某套皮肤的立绘缩略图，按 mod 的 file_id 反查。 */
     fun illustForFileId(fileId: String?): Pair<String, String>? {
         val c = meta.forFileId(fileId) ?: meta.forDatingId(fileId) ?: return null
-        val url = c.illustUrl ?: return null
-        return c.illustImage to url
+        return targetOf(c)?.asLegacyPair()
     }
 
     // ---------------------------------------------------------------- 取图
@@ -198,13 +218,16 @@ class AvatarRepository @Inject constructor(
     /** 内存里已有就立刻返回，供 Composable 首帧直接画、不闪占位图。 */
     fun peek(key: String?): ImageBitmap? = key?.let { decoded.get(it) }
 
+    suspend fun load(key: String, url: String): ImageBitmap? =
+        load(key, targetUrls[key]?.takeIf { it.firstOrNull() == url } ?: listOf(url))
+
     /**
-     * 取图。内存 → 磁盘 → 网络，逐层回退；任何一步失败都返回 null。
+     * 取图。内存 → 磁盘 → 依次尝试网络地址；都失败才返回 null。
      *
-     * [key] 是图片文件名，[url] 是完整地址（两者都由上面那几个解析方法给出）。
+     * [key] 是稳定的缓存文件名，[urls] 按优先级排序。
      */
-    suspend fun load(key: String, url: String): ImageBitmap? {
-        if (key.isBlank() || key == "." || key == ".." || '/' in key || '\\' in key) return null
+    suspend fun load(key: String, urls: List<String>): ImageBitmap? {
+        if (!isCleanCacheKey(key)) return null
         decoded.get(key)?.let { return it }
         return withContext(Dispatchers.IO) {
             lockFor(key).withLock {
@@ -214,11 +237,14 @@ class AvatarRepository @Inject constructor(
                     decoded.put(key, it)
                     return@withLock it
                 }
-                if (synchronized(failed) { failed.containsKey(key) }) return@withLock null
-                val outcome = downloadGate.withPermit { download(url, file) }
+                val candidates = urls.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                if (candidates.isEmpty() || synchronized(failed) { failed[key] == candidates }) {
+                    return@withLock null
+                }
+                val outcome = downloadGate.withPermit { download(candidates, file) }
                 val bitmap = if (outcome == Outcome.OK) decodeFile(file)?.asImageBitmap() else null
                 if (bitmap != null) decoded.put(key, bitmap)
-                else if (outcome != Outcome.NETWORK_ERROR) synchronized(failed) { failed[key] = true }
+                else if (outcome != Outcome.NETWORK_ERROR) synchronized(failed) { failed[key] = candidates }
                 bitmap
             }
         }
@@ -241,11 +267,11 @@ class AvatarRepository @Inject constructor(
     suspend fun syncAll() = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             purgeLegacyCache()
-            val targets = avatarTargets().distinctBy { it.first }
+            val targets = allAvatarTargets().distinctBy { it.key }
             // 上一趟没网留下的「不再重试」不该拦住这一趟；404 那类也会被清掉，
             // 代价只是下次滚到它时多发一个请求，换来的是「重试」真的能重试。
             synchronized(failed) { failed.clear() }
-            val missing = targets.filterNot { isCached(it.first) }
+            val missing = targets.filterNot { isCached(it.key) }
             if (missing.isEmpty()) {
                 _syncState.value = SyncState.DONE
                 _epoch.update { it + 1 }
@@ -262,8 +288,8 @@ class AvatarRepository @Inject constructor(
                     List(minOf(MAX_PARALLEL_DOWNLOADS, missing.size)) {
                         async {
                             while (consecutive.get() < BAIL_AFTER_FAILURES) {
-                                val (key, url) = missing.getOrNull(nextIndex.getAndIncrement()) ?: break
-                                when (cacheOnly(key, url)) {
+                                val target = missing.getOrNull(nextIndex.getAndIncrement()) ?: break
+                                when (cacheOnly(target)) {
                                     Outcome.OK -> {
                                         consecutive.set(0)
                                         _epoch.update { it + 1 }
@@ -284,7 +310,7 @@ class AvatarRepository @Inject constructor(
                 throw e
             }
 
-            val stillMissing = targets.count { !isCached(it.first) }
+            val stillMissing = targets.count { !isCached(it.key) }
             _epoch.update { it + 1 }
             // 失败口径：网络类异常 **且仍有缺张** 才算失败。瞬时抖动（比如 83 张里
             // 1 张超时、滚动时又被 load() 补上了）不算 —— 只看 networkFailures 会把
@@ -302,12 +328,15 @@ class AvatarRepository @Inject constructor(
     }
 
     /** 旧缓存里可能是 HTTP 200 的 HTML；不能仅凭文件长度跳过。 */
-    private fun isCached(key: String): Boolean = imageBounds(File(cacheDir, key)) != null
+    private fun isCached(key: String): Boolean =
+        isCleanCacheKey(key) && imageBounds(File(cacheDir, key)) != null
 
     /** 预取专用：只把图落到磁盘，不进内存。 */
-    private suspend fun cacheOnly(key: String, url: String): Outcome = lockFor(key).withLock {
+    private suspend fun cacheOnly(target: AvatarTarget): Outcome = lockFor(target.key).withLock {
+        val (key, urls) = target
+        if (!isCleanCacheKey(key)) return@withLock Outcome.HTTP_ERROR
         if (decoded.contains(key) || isCached(key)) return@withLock Outcome.OK
-        downloadGate.withPermit { download(url, File(cacheDir, key)) }
+        downloadGate.withPermit { download(urls, File(cacheDir, key)) }
     }
 
     /** 换源（小人图标 → 立绘）时留下的旧目录，删掉，别让它白占着磁盘。 */
@@ -358,36 +387,41 @@ class AvatarRepository @Inject constructor(
      */
     private enum class Outcome { OK, HTTP_ERROR, NETWORK_ERROR }
 
-    private fun candidateUrls(primaryUrl: String): List<String> {
+    private fun mirrorUrls(primaryUrl: String): List<String> {
         val rawPrefix = "https://raw.githubusercontent.com/myssal/Brown-Dust-2-Asset/refs/heads/master/"
-        if (!primaryUrl.startsWith(rawPrefix)) return listOf(primaryUrl)
+        if (!primaryUrl.startsWith(rawPrefix)) return emptyList()
         val relPath = primaryUrl.removePrefix(rawPrefix)
         return listOf(
             "https://fastly.jsdelivr.net/gh/myssal/Brown-Dust-2-Asset@master/$relPath",
             "https://gcore.jsdelivr.net/gh/myssal/Brown-Dust-2-Asset@master/$relPath",
-            "https://cdn.jsdelivr.net/gh/myssal/Brown-Dust-2-Asset@master/$relPath",
-            primaryUrl
+            "https://cdn.jsdelivr.net/gh/myssal/Brown-Dust-2-Asset@master/$relPath"
         )
     }
 
-    private fun download(url: String, dest: File): Outcome {
-        var sawHttpError = false
-        for (candidate in candidateUrls(url)) {
-            when (val res = downloadSingleUrl(candidate, dest)) {
+    private suspend fun download(urls: List<String>, dest: File): Outcome {
+        val context = currentCoroutineContext()
+        var sawNetworkError = false
+        for (candidate in (urls + urls.flatMap(::mirrorUrls)).distinct()) {
+            context.ensureActive()
+            when (downloadSingleUrl(candidate, dest)) {
                 Outcome.OK -> return Outcome.OK
-                Outcome.HTTP_ERROR -> sawHttpError = true
-                Outcome.NETWORK_ERROR -> Unit
+                Outcome.HTTP_ERROR -> Unit
+                Outcome.NETWORK_ERROR -> sawNetworkError = true
             }
         }
-        return if (sawHttpError) Outcome.HTTP_ERROR else Outcome.NETWORK_ERROR
+        // A 404 from one source must not mask a transient failure from another.
+        return if (sawNetworkError) Outcome.NETWORK_ERROR else Outcome.HTTP_ERROR
     }
 
-    private fun downloadSingleUrl(url: String, dest: File): Outcome {
+    private suspend fun downloadSingleUrl(url: String, dest: File): Outcome {
+        val context = currentCoroutineContext()
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 12000
+            val remote = URL(url)
+            if (remote.protocol != "https" && remote.protocol != "http") return Outcome.HTTP_ERROR
+            conn = (remote.openConnection() as HttpURLConnection).apply {
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "BD2ToolsBox")
             }
@@ -400,13 +434,16 @@ class AvatarRepository @Inject constructor(
                        else Outcome.HTTP_ERROR
             }
             writer.write(dest, verifyBeforeCommit = { staged ->
+                context.ensureActive()
                 val bitmap = decodeFile(staged) ?: throw InvalidAvatar()
                 bitmap.recycle()
+                context.ensureActive()
             }) { out ->
                 conn.inputStream.use { input ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                     var total = 0L
                     while (true) {
+                        context.ensureActive()
                         val count = input.read(buffer)
                         if (count == -1) break
                         total += count

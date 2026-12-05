@@ -1,6 +1,7 @@
 package com.bd2toolsbox.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -8,8 +9,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.*
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,7 +26,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -25,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.data.model.ModCategory
 import com.bd2toolsbox.data.model.ModInfo
@@ -34,6 +47,12 @@ import com.bd2toolsbox.data.model.categoryOf
 import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.ui.components.CharacterAvatar
 import com.bd2toolsbox.ui.components.SkinThumbnail
+import com.bd2toolsbox.ui.dialogs.GlassBadge
+import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
+import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
+import com.bd2toolsbox.ui.dialogs.GlassSheetDragHandle
+import com.bd2toolsbox.ui.dialogs.GlassSurface
+import com.bd2toolsbox.ui.dialogs.dialogContainerColor
 
 /**
  * 一个可操作的条目 —— 同一套皮肤的「PC 源文件」与「已转换产物」合并后的结果。
@@ -86,11 +105,15 @@ fun CharacterSheet(
     onDismiss: () -> Unit,
     onRemoveEntry: ((SkinEntry) -> Unit)? = null
 ) {
+    val colors = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        sheetMaxWidth = Dp.Unspecified,
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        containerColor = dialogContainerColor(),
+        contentColor = colors.onSurface,
+        dragHandle = { GlassSheetDragHandle() }
     ) {
         val meta = rememberUiRepositories().characterMetaRepository()
         val nameCn = remember(meta, characterName) {
@@ -105,16 +128,25 @@ fun CharacterSheet(
         }
         val groups = remember(entries) { entries.groupBy { it.category } }
 
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .navigationBarsPadding(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            val contentMaxWidth = 720.dp
+            val contentWidth = minOf(maxWidth, contentMaxWidth)
             val fontScale = maxOf(1f, LocalDensity.current.fontScale)
-            val inlineActions = maxWidth >= 380.dp * fontScale
-            val inlineSummary = maxWidth >= 300.dp * fontScale
+            val inlineActions = contentWidth >= 380.dp * fontScale
+            val inlineSummary = contentWidth >= 336.dp * fontScale
 
             Column(
                 modifier = Modifier
+                    .widthIn(max = contentMaxWidth)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(bottom = 24.dp)
+                    .padding(bottom = 20.dp)
             ) {
                 CharacterSheetHeader(
                     characterName = characterName,
@@ -131,13 +163,12 @@ fun CharacterSheet(
                         onInstall = { onInstallBatch(chosen) }
                     )
                 } else if (selectable.size > 1) {
-                    FilledTonalButton(
+                    GlassSecondaryButton(
                         onClick = { selected = selectable.map { it.primary.uri.toString() }.toSet() },
                         modifier = Modifier.padding(horizontal = 16.dp),
-                        shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                     ) {
-                        Text("全选 ${selectable.size} 项未装入")
+                        Text("全选 ${selectable.size} 项未装入", style = MaterialTheme.typography.labelLarge)
                     }
                 }
 
@@ -216,98 +247,119 @@ private fun CharacterSheetHeader(
     inlineSummary: Boolean
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
+    GlassSurface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-        shape = RoundedCornerShape(20.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outlineVariant)
+            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = lerp(dialogContainerColor(), colors.primaryContainer, 0.24f)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                CharacterAvatar(characterName = characterName, size = 56.dp, cornerRadius = 14.dp)
-                Column(
+                Box(
                     Modifier
+                        .sheetGlow(RoundedCornerShape(18.dp), colors.primary)
+                        .padding(2.dp)
+                ) {
+                    CharacterAvatar(characterName = characterName, size = 60.dp, cornerRadius = 16.dp)
+                }
+                Column(
+                    modifier = Modifier
                         .weight(1f)
-                        .semantics(mergeDescendants = true) { heading() }
+                        .semantics(mergeDescendants = true) { heading() },
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        characterName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
+                        nameCn.ifBlank { characterName },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (nameCn.isNotBlank()) {
+                    if (nameCn.isNotBlank() && nameCn != characterName) {
                         Text(
-                            nameCn,
+                            characterName,
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
                 if (inlineSummary) {
-                    CharacterCountPills(total, installed)
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        CharacterCountPills(total, installed)
+                    }
                 }
             }
             if (!inlineSummary) {
-                CharacterCountPills(total, installed, Modifier.align(Alignment.End))
+                CharacterCountPillRow(total, installed)
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CharacterCountPills(total: Int, installed: Int, modifier: Modifier = Modifier) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+private fun CharacterCountPillRow(total: Int, installed: Int) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        SheetPill("共 $total 套", colors.surfaceVariant, colors.onSurfaceVariant)
-        SheetPill("已生效 $installed", colors.primaryContainer, colors.onPrimaryContainer)
+        CharacterCountPills(total, installed)
     }
+}
+
+@Composable
+private fun CharacterCountPills(total: Int, installed: Int) {
+    val colors = MaterialTheme.colorScheme
+    SheetPill("已生效 $installed", colors.primary, luminous = installed > 0)
+    SheetPill("共 $total 套", colors.secondary)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CharacterSelectionBar(count: Int, onClear: () -> Unit, onInstall: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(
+    val shape = RoundedCornerShape(18.dp)
+    GlassSurface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.primaryContainer,
-        contentColor = colors.onPrimaryContainer
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .sheetGlow(shape, colors.primary),
+        shape = shape,
+        color = lerp(dialogContainerColor(), colors.primaryContainer, 0.30f)
     ) {
         FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+            Row(
+                modifier = Modifier.heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp)
+                )
                 Text("已选 $count 项", style = MaterialTheme.typography.labelLarge)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(
-                    onClick = onClear,
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onPrimaryContainer)
-                ) {
-                    Text("取消")
-                }
-                Button(onClick = onInstall) { Text("装入 $count 项") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onClear) { Text("取消") }
+                GlassPrimaryButton(onClick = onInstall) { Text("装入 $count 项") }
             }
         }
     }
@@ -316,24 +368,31 @@ private fun CharacterSelectionBar(count: Int, onClear: () -> Unit, onInstall: ()
 @Composable
 private fun SkinCategoryTitle(category: ModCategory, count: Int) {
     val colors = MaterialTheme.colorScheme
-    Surface(
+    Row(
         modifier = Modifier
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp)
             .semantics(mergeDescendants = true) { heading() },
-        shape = CircleShape,
-        color = colors.secondaryContainer,
-        contentColor = colors.onSecondaryContainer
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(category.label, style = MaterialTheme.typography.labelLarge)
-            Badge(containerColor = colors.surface, contentColor = colors.onSurface) {
-                Text(count.toString())
-            }
-        }
+        Box(
+            Modifier
+                .size(width = 3.dp, height = 14.dp)
+                .background(colors.primary, CircleShape)
+        )
+        Text(
+            category.label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(
+            Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(Brush.horizontalGradient(listOf(colors.outlineVariant, Color.Transparent)))
+        )
+        SheetPill(count.toString(), colors.secondary)
     }
 }
 
@@ -348,27 +407,29 @@ private fun SkinEntryCard(
     onRemove: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(18.dp)
+    val active = entry.installed || checked
+    val base = dialogContainerColor()
+    val rim = if (active) Modifier.sheetGlow(shape, colors.primary) else Modifier
     val selection = if (!entry.installed) {
         Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
     } else {
         Modifier
     }
-    Surface(
+    GlassSurface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
-        border = BorderStroke(
-            1.dp,
-            if (entry.installed || checked) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
-        )
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .then(rim),
+        shape = shape,
+        color = if (active) lerp(base, colors.primaryContainer, 0.24f) else base
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(selection)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -410,7 +471,7 @@ private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, modifier: Modif
         } else {
             Checkbox(checked = checked, onCheckedChange = null)
         }
-        SkinThumbnail(fileId = fileId, size = 50.dp, cornerRadius = 10.dp)
+        SkinThumbnail(fileId = fileId, size = 52.dp, cornerRadius = 12.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 if (costumeCn.isNotBlank()) "$costumeCn · ${entry.costume}" else entry.costume,
@@ -445,30 +506,27 @@ private fun SkinEntryActions(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        OutlinedButton(
+        GlassSecondaryButton(
             onClick = onPreview,
-            shape = CircleShape,
-            border = BorderStroke(1.dp, colors.outlineVariant),
-            contentPadding = PaddingValues(horizontal = 8.dp)
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
         ) {
             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(2.dp))
             Text("预览", style = MaterialTheme.typography.labelMedium)
         }
-        Button(
-            onClick = if (installed) onRemove else onInstall,
-            shape = CircleShape,
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            colors = if (installed) {
-                ButtonDefaults.buttonColors(
-                    containerColor = colors.errorContainer,
-                    contentColor = colors.onErrorContainer
+        val actionPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        if (installed) {
+            GlassSecondaryButton(onClick = onRemove, contentPadding = actionPadding) {
+                Text(
+                    "卸载",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = lerp(colors.onSurface, colors.error, 0.72f)
                 )
-            } else {
-                ButtonDefaults.buttonColors()
             }
-        ) {
-            Text(if (installed) "卸载" else "装入", style = MaterialTheme.typography.labelMedium)
+        } else {
+            GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
+                Text("装入", style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }
@@ -476,25 +534,40 @@ private fun SkinEntryActions(
 @Composable
 private fun StatusTag(entry: SkinEntry) {
     val colors = MaterialTheme.colorScheme
-    val (label, background, foreground) = when {
-        entry.installed -> Triple("生效中", colors.primaryContainer, colors.onPrimaryContainer)
-        entry.onlyConverted -> Triple("仅产物", colors.tertiaryContainer, colors.onTertiaryContainer)
-        entry.hasConverted -> Triple("已转换", colors.secondaryContainer, colors.onSecondaryContainer)
-        else -> Triple("未转换", colors.surfaceVariant, colors.onSurfaceVariant)
+    val (label, accent) = when {
+        entry.installed -> "生效中" to colors.primary
+        entry.onlyConverted -> "仅产物" to colors.tertiary
+        entry.hasConverted -> "已转换" to colors.secondary
+        else -> "未转换" to colors.outline
     }
-    SheetPill(label, background, foreground)
+    SheetPill(label, accent, luminous = entry.installed)
 }
 
 @Composable
-private fun SheetPill(label: String, background: Color, foreground: Color) {
-    Surface(shape = CircleShape, color = background, contentColor = foreground) {
+private fun SheetPill(label: String, accent: Color, luminous: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    GlassBadge(
+        modifier = if (luminous) Modifier.sheetGlow(CircleShape, accent) else Modifier,
+        color = lerp(dialogContainerColor(), accent, if (luminous) 0.16f else 0.07f),
+        contentColor = lerp(colors.onSurface, accent, 0.35f)
+    ) {
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelSmall
         )
     }
 }
+
+private fun Modifier.sheetGlow(shape: Shape, accent: Color) = border(
+    width = 1.5.dp,
+    brush = Brush.linearGradient(
+        0f to accent.copy(alpha = 0.93f),
+        0.48f to accent.copy(alpha = 0.32f),
+        1f to accent.copy(alpha = 0.72f)
+    ),
+    shape = shape
+)
 
 /**
  * 把某个角色的 mod 汇总成卡片条目：同一 bundle + 同一资源身份的源与产物合并成一条。

@@ -22,15 +22,15 @@ internal object GamekeeBattleV2Renderer {
         val modal = "bv3_m_v2_$battleId"
         val out = StringBuilder("<section class=\"bv3-lineup\">")
         out.append("<input type=\"checkbox\" class=\"bv3-modal-toggle\" id=\"").append(modal).append("\">")
-        out.append("<article class=\"bv3-summary battle-v2\"><header class=\"bv3-summary-head\"><div class=\"bv3-heading\">")
+        out.append("<article class=\"bv3-summary battle-v2 bv2-card\"><header class=\"bv3-summary-head\"><div class=\"bv3-heading\">")
             .append("<div class=\"bv3-kicker\">经典阵容 <span> / </span> V2</div><h3>").append(esc(title)).append("</h3></div>")
             .append("<label class=\"bv3-open-btn\" for=\"").append(modal).append("\">查看回合轴 &#x25B8;</label></header>")
         val firstRound = groups.firstOrNull()?.array("roundInfos").objects().firstOrNull()
         val actionPreview = firstRound?.array("ourSortData").objects().filter(::hasActor)
             .ifEmpty { firstRound?.array("ourPositionData").objects().filter(::hasActor) }
         if (actionPreview.isNotEmpty()) {
-            out.append("<div class=\"bv3-portraits\">")
-            for (actor in actionPreview.take(5)) out.appendPreview(actor, catalog, modal)
+            out.append("<div class=\"bv2-roster\">")
+            for (actor in actionPreview) out.appendPreview(actor, catalog, modal)
             out.append("</div>")
         }
         val remark = content.text("remark").ifBlank { data.text("desc") }

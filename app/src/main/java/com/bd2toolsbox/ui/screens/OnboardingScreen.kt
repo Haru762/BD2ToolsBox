@@ -1,9 +1,11 @@
 package com.bd2toolsbox.ui.screens
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -13,12 +15,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.PlaylistAddCheck
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -28,14 +47,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
+import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
+import com.bd2toolsbox.ui.dialogs.GlassSurface
+import com.bd2toolsbox.ui.dialogs.dialogContainerColor
 import kotlinx.coroutines.launch
 
 /**
  * 首次启动的使用引导 —— 把「装一个 mod」这件事从头到尾讲一遍。
  *
- * **为什么不做成高亮真实按钮的那种**：首次启动时列表是空的、右下角的操作按钮
- * （要选中 mod 才出现）压根不存在，没有东西可高亮。所以改成分步说明，
- * 并在最要紧的那一步（选 mod 文件夹）直接给一个能用的按钮，看完就能接着做。
+ * 首次启动时列表是空的，所以用分步说明，并允许用户在介绍目录时直接选一个文件夹。
  *
  * 顺序是按「卡住的先后」排的，不是按功能重要性：Shizuku 排在选文件夹前面，
  * 因为它没跑起来的话，后面每一步都能做、只有最后装入会失败 ——
@@ -63,29 +84,27 @@ fun OnboardingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            lerp(colors.surfaceContainerLow, colors.primaryContainer, 0.16f),
-                            colors.surfaceContainerLow
-                        )
-                    )
-                )
+                .onboardingAurora()
                 .safeDrawingPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
                 modifier = Modifier
                     .onboardingContentWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(start = 22.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .background(colors.primary, CircleShape)
+                )
                 Text(
                     "使用引导",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onSurfaceVariant
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
                 )
                 TextButton(onClick = onFinish) { Text("跳过") }
             }
@@ -96,7 +115,7 @@ fun OnboardingScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) { index ->
-                OnboardingStepPage(page = pages[index], onPickFolder = onPickFolder)
+                OnboardingStepPage(page = pages[index], index = index, onPickFolder = onPickFolder)
             }
 
             Column(
@@ -122,16 +141,13 @@ fun OnboardingScreen(
                         }
                     }
 
-                    Button(
+                    GlassPrimaryButton(
                         onClick = {
                             if (isLast) onFinish()
                             else scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                         },
-                        modifier = Modifier
-                            .weight(1.45f)
-                            .heightIn(min = 48.dp),
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                        modifier = Modifier.weight(1.45f).heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                     ) {
                         Text(
                             if (isLast) "开始使用" else "下一步",
@@ -163,14 +179,24 @@ private fun OnboardingProgress(currentPage: Int, pageCount: Int) {
     ) {
         repeat(pageCount) { index ->
             val active = index == currentPage
-            val width by animateDpAsState(if (active) 22.dp else 6.dp, label = "page indicator")
+            val width by animateDpAsState(
+                targetValue = if (active) 26.dp else 8.dp,
+                animationSpec = spring(stiffness = 300f),
+                label = "page indicator width"
+            )
+            val amount by animateFloatAsState(
+                targetValue = if (active) 1f else 0f,
+                label = "page indicator tint"
+            )
+            val fill = lerp(colors.outlineVariant, colors.primary, amount)
             Box(
                 modifier = Modifier
-                    .size(width, 6.dp)
+                    .size(width, 8.dp)
                     .background(
-                        if (active) colors.primary else colors.outlineVariant,
+                        Brush.verticalGradient(listOf(lerp(fill, colors.surfaceBright, 0.38f), fill)),
                         CircleShape
                     )
+                    .border(1.dp, fill.copy(alpha = 0.62f), CircleShape)
             )
         }
         Text(
@@ -214,84 +240,82 @@ private fun onboardingPages() = listOf(
     ),
     OnboardingPage(
         icon = Icons.Default.Key,
-        title = "第一步：让 Shizuku 跑起来",
-        body = "安卓 11 起不许普通应用读写别的应用的数据目录，而 mod 正是要写进游戏目录，" +
-                "所以必须借 Shizuku 提权。",
+        title = "先启动 Shizuku",
+        body = "Android 不让普通应用直接修改游戏的缓存目录。装入 mod 前，需要先启动 Shizuku 并给本工具授权。",
         bullets = listOf(
-            "先装 Shizuku，按它自己的说明启动（免 root 用无线调试，有 root 直接点启动）",
-            "回到本工具，第一次会弹授权框，点「允许」"
+            "按 Shizuku 里的说明启动：未 root 可用无线调试，已 root 可以直接启动",
+            "回到本工具，看到授权提示时点「允许」"
         ),
-        note = "没有 Shizuku 也能转换，但装不进游戏 —— 会白等一轮转换，所以先弄好它。"
+        note = "没有 Shizuku 也能转换，但不能把 mod 装进游戏。"
     ),
     OnboardingPage(
         icon = Icons.Default.FolderOpen,
-        title = "第二步：告诉工具 mod 放在哪",
-        body = "点左上角的文件夹图标 →「添加 mod 文件夹」，选装着 mod 的那个目录。",
+        title = "添加 mod 文件夹",
+        body = "从首页左上角的文件夹按钮添加目录，选择存放 mod 的文件夹。",
         bullets = listOf(
-            "子目录会自动往下找，不必一个个选",
-            "可以添加多个目录，它们会合并成同一份列表",
-            "同一个菜单里的「管理文件夹」能看到都记住了哪些、并单独移除"
+            "子目录会一起扫描，不用一个个添加",
+            "可以添加多个目录，找到的 mod 会显示在同一份列表里",
+            "想查看或移除已添加的目录，也从左上角的文件夹按钮进入"
         ),
         withFolderAction = true
     ),
     OnboardingPage(
         icon = Icons.Default.PlaylistAddCheck,
-        title = "第三步：勾选，然后装入",
-        body = "在列表里勾上想装的 mod，右下角会出现操作按钮。",
+        title = "选好皮肤，一键装入",
+        body = "在首页打开一个角色，找到喜欢的皮肤，点旁边的「装入」就好。",
         bullets = listOf(
-            "PC 版 mod → 点「转换所选」，转换完再装入",
-            "已经转换好的产物 → 点「直接装入」，几秒就好",
-            "同一个资源包里只能装一个 mod，勾多了会提示哪些会被覆盖"
+            "需要转换的 PC 版 mod 会自动转换；已经转换好的不用再转",
+            "想一次装入几套，可以在角色面板里勾选后一起装入"
         ),
-        note = "转换要联网从官方 CDN 取原版资源当底板。游戏目录里已有的会直接复用，能省不少流量。"
+        note = "转换时会优先使用游戏里已有的原版资源；缺少的资源才需要联网下载。"
     ),
     OnboardingPage(
         icon = Icons.Default.RestartAlt,
-        title = "最后：重启游戏",
-        body = "装完必须把游戏完全关掉再打开，切后台不算。",
+        title = "重启游戏，看看效果",
+        body = "装入后把游戏完全关掉再打开，只切到后台不会刷新皮肤。",
         bullets = listOf(
-            "想还原：设置 →「一键卸载全部 mod」",
-            "开着「装入前自动备份」的话，卸载能直接拷回原版、不用重新下载"
+            "只卸载一套皮肤，在角色面板里点「卸载」；想全部还原，在设置里选「一键还原全部原版」",
+            "开启「装入前自动备份」后，卸载时有备份就不用重新下载原版资源"
         ),
-        note = "这份引导之后可以在 设置 → 高级 →「重看使用引导」再打开。"
+        note = "以后也可以在设置的「高级」里重看这份引导。"
     )
 )
 
 @Composable
-private fun OnboardingStepPage(page: OnboardingPage, onPickFolder: () -> Unit) {
+private fun OnboardingStepPage(page: OnboardingPage, index: Int, onPickFolder: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val accent = when (index % 3) {
+        1 -> colors.secondary
+        2 -> colors.tertiary
+        else -> colors.primary
+    }
+    val cardShape = RoundedCornerShape(28.dp)
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         // 短卡居中，窄屏、横屏或大字体使内容超高时只滚动卡片区域。
         Column(
             modifier = Modifier
                 .onboardingContentWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(horizontal = 20.dp, vertical = 18.dp)
         ) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = colors.surface,
-                contentColor = colors.onSurface,
-                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f))
+            GlassSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(
+                        elevation = 14.dp,
+                        shape = cardShape,
+                        clip = false,
+                        ambientColor = accent.copy(alpha = 0.48f),
+                        spotColor = colors.outline.copy(alpha = 0.64f)
+                    ),
+                shape = cardShape,
+                color = lerp(dialogContainerColor(), accent, 0.08f).copy(alpha = 0.89f)
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(56.dp)
-                            .background(colors.primaryContainer, RoundedCornerShape(16.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            page.icon,
-                            contentDescription = null,
-                            tint = colors.onPrimaryContainer,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
+                    OnboardingStepHeader(page.icon, index, accent)
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -308,43 +332,16 @@ private fun OnboardingStepPage(page: OnboardingPage, onPickFolder: () -> Unit) {
                     }
 
                     if (page.bullets.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            page.bullets.forEach { line ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .background(colors.secondaryContainer, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = colors.onSecondaryContainer,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    Text(
-                                        line,
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                }
-                            }
-                        }
+                        OnboardingBulletList(page.bullets, accent)
                     }
 
                     if (page.withFolderAction) {
-                        FilledTonalButton(
+                        GlassSecondaryButton(
                             onClick = onPickFolder,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            shape = CircleShape
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                         ) {
-                            Icon(
-                                Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 "现在就选一个文件夹",
@@ -354,9 +351,7 @@ private fun OnboardingStepPage(page: OnboardingPage, onPickFolder: () -> Unit) {
                         }
                     }
 
-                    page.note?.let { note ->
-                        OnboardingNote(note)
-                    }
+                    page.note?.let { OnboardingNote(it, accent) }
                 }
             }
         }
@@ -364,12 +359,71 @@ private fun OnboardingStepPage(page: OnboardingPage, onPickFolder: () -> Unit) {
 }
 
 @Composable
-private fun OnboardingNote(note: String) {
+private fun OnboardingStepHeader(icon: ImageVector, index: Int, accent: Color) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        GlassSurface(
+            modifier = Modifier
+                .size(60.dp)
+                .shadow(8.dp, shape, clip = false, ambientColor = accent, spotColor = accent)
+                .border(
+                    width = 1.dp,
+                    brush = Brush.linearGradient(listOf(accent.copy(alpha = 0.8f), accent.copy(alpha = 0.18f))),
+                    shape = shape
+                ),
+            shape = shape,
+            color = lerp(dialogContainerColor(), accent, 0.17f),
+            contentColor = lerp(colors.onSurface, accent, 0.7f)
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.align(Alignment.Center).size(28.dp))
+        }
+        Text(
+            (index + 1).toString().padStart(2, '0'),
+            modifier = Modifier.clearAndSetSemantics {},
+            style = MaterialTheme.typography.headlineMedium,
+            color = lerp(colors.onSurfaceVariant, accent, 0.45f),
+            fontWeight = FontWeight.Light
+        )
+    }
+}
+
+@Composable
+private fun OnboardingBulletList(bullets: List<String>, accent: Color) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        bullets.forEach { line ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .background(accent.copy(alpha = 0.14f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        tint = lerp(colors.onSurface, accent, 0.65f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(line, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingNote(note: String, accent: Color) {
     val colors = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
+            .background(lerp(colors.surfaceContainerHigh, accent, 0.08f), RoundedCornerShape(14.dp))
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -385,5 +439,37 @@ private fun OnboardingNote(note: String) {
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun Modifier.onboardingAurora(): Modifier {
+    val colors = MaterialTheme.colorScheme
+    return drawWithCache {
+        val reach = maxOf(size.width, size.height).coerceAtLeast(1f)
+        val wash = Brush.verticalGradient(listOf(colors.surfaceContainerLow, colors.surface, colors.surfaceContainerHigh))
+        val high = Brush.radialGradient(
+            0f to colors.primary.copy(alpha = 0.32f),
+            0.48f to colors.primary.copy(alpha = 0.13f),
+            1f to colors.primary.copy(alpha = 0f),
+            center = Offset(size.width * 0.92f, size.height * 0.18f),
+            radius = reach * 0.50f
+        )
+        val mid = Brush.radialGradient(
+            listOf(colors.tertiary.copy(alpha = 0.25f), colors.tertiary.copy(alpha = 0f)),
+            center = Offset(size.width * 0.07f, size.height * 0.47f),
+            radius = reach * 0.46f
+        )
+        val low = Brush.radialGradient(
+            listOf(colors.secondary.copy(alpha = 0.23f), colors.secondary.copy(alpha = 0f)),
+            center = Offset(size.width * 0.68f, size.height),
+            radius = reach * 0.47f
+        )
+        onDrawBehind {
+            drawRect(wash)
+            drawRect(high)
+            drawRect(mid)
+            drawRect(low)
+        }
     }
 }

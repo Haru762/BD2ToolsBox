@@ -1,7 +1,7 @@
 package com.bd2toolsbox.feature.guides.render
 
 /**
- * 攻略正文的主题包装（T47）。
+ * 攻略正文的主题和移动端布局包装（T47）。
  *
  * 正文 HTML 由 [com.bd2toolsbox.data.repository.GamekeeRepository] 生成并**缓存到磁盘**，
  * 里面写死的是浅色配色（`color:#222`、`#ccc` 边框、`#fef…` 卡片底）。
@@ -17,6 +17,37 @@ package com.bd2toolsbox.feature.guides.render
 object GuideHtmlRenderer {
 
     const val STYLE_ID = "bd2-theme-override"
+
+    // Match GamekeeRepository's initial head, before any untrusted article markup.
+    private val WIKI_AUTO_FIT_PREFIX = Regex(
+        """\A<!doctype html>\n<!--renderer:v[0-9]+\|v=[\w.-]*(?:\|roles=[\w.-]+)?-->\n""" +
+            """<html lang="zh-cn">\n<head>\n<meta charset="utf-8">\n""" +
+            """<meta id="bd2-wiki-auto-fit-policy" http-equiv="Content-Security-Policy" """ +
+            """content="default-src 'none'; script-src 'nonce-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'; """ +
+            """style-src 'unsafe-inline'; img-src https: data:; media-src https:; frame-src 'none'; """ +
+            """form-action 'none'; base-uri 'none'">"""
+    )
+
+    internal fun isWikiAutoFitDocument(rawHtml: String): Boolean =
+        WIKI_AUTO_FIT_PREFIX.containsMatchIn(rawHtml)
+
+    // Constrain the page, not the wide Wiki components that manage their own scrolling.
+    private val PAGE_CSS = """
+        *, *::before, *::after {
+            box-sizing: border-box;
+        }
+        html, body {
+            width: 100%;
+            min-width: 0;
+            max-width: 100%;
+            overflow-x: hidden;
+            overflow-x: clip;
+            margin: 0;
+            padding: 0;
+            -webkit-text-size-adjust: 100%;
+            text-size-adjust: 100%;
+        }
+    """.trimIndent()
 
     /** 深色覆盖：与 app 的深色主题语义色对齐。 */
     private val DARK_CSS = """
@@ -36,7 +67,14 @@ object GuideHtmlRenderer {
             --wiki-board: #25353E;
             --wiki-modal: #192229;
             --wiki-ink-dark: #C6E1E8;
+            --wiki-glass-fill: rgba(34,48,58,.78);
+            --wiki-glass-highlight: rgba(171,235,231,.10);
+            --wiki-glass-rim: rgba(255,255,255,0.14);
+            --wiki-glass-wash: rgba(54,109,117,.28);
         }
+    """.trimIndent()
+
+    private val LEGACY_DARK_CSS = """
         body { color:#E6E1E5 !important; background:transparent !important; }
         a { color:#A8C7FA !important; }
         hr { border-top-color:#49454F !important; }
@@ -108,6 +146,10 @@ object GuideHtmlRenderer {
             --wiki-gold-bg: #FFF2D7;
             --wiki-board: #E4EDEB;
             --wiki-modal: #F5F9F7;
+            --wiki-glass-fill: rgba(248,255,253,.7);
+            --wiki-glass-highlight: rgba(255,255,255,.88);
+            --wiki-glass-rim: rgba(255,255,255,0.75);
+            --wiki-glass-wash: rgba(147,220,200,.29);
         }
     """.trimIndent()
 
@@ -117,8 +159,9 @@ object GuideHtmlRenderer {
      * @param dark 当前是否为深色主题。
      */
     fun render(rawHtml: String, dark: Boolean): String {
-        val css = if (dark) DARK_CSS else LIGHT_CSS
-        val style = "<style id=\"$STYLE_ID\">\n$css\n</style>"
+        val themeCss = if (dark) DARK_CSS else LIGHT_CSS
+        val legacyCss = if (dark && !isWikiAutoFitDocument(rawHtml)) "\n$LEGACY_DARK_CSS" else ""
+        val style = "<style id=\"$STYLE_ID\">\n$PAGE_CSS\n$themeCss$legacyCss\n</style>"
         val withoutOld = removeExistingStyle(rawHtml)
         return injectBeforeHeadEnd(withoutOld, style)
     }

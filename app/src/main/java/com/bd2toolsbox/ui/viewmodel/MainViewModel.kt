@@ -133,6 +133,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -472,6 +473,15 @@ class MainViewModel @Inject constructor(
     private val _bundleScanState = MutableStateFlow<BundleScanState>(BundleScanState.Idle)
     val bundleScanState: StateFlow<BundleScanState> = _bundleScanState.asStateFlow()
 
+    private val _shizukuReady = MutableStateFlow(false)
+    val shizukuReady: StateFlow<Boolean> = _shizukuReady.asStateFlow()
+
+    private val shizukuBinderReceived = Shizuku.OnBinderReceivedListener { refreshShizukuReadiness() }
+    private val shizukuBinderDead = Shizuku.OnBinderDeadListener { refreshShizukuReadiness() }
+    private val shizukuPermissionResult = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        refreshShizukuReadiness()
+    }
+
     private val _showVersionMismatchWarning = MutableStateFlow(false)
     val showVersionMismatchWarning: StateFlow<Boolean> = _showVersionMismatchWarning.asStateFlow()
 
@@ -521,6 +531,10 @@ class MainViewModel @Inject constructor(
         if (initialized) return
         initialized = true
         val context = appContext
+        Shizuku.addBinderReceivedListener(shizukuBinderReceived)
+        Shizuku.addBinderDeadListener(shizukuBinderDead)
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionResult)
+        refreshShizukuReadiness()
 
         // 界面重建恢复：扫描在 installScope（进程级）上跑，MIUI 等激进 ROM 会把
         // 后台 Activity 连同 ViewModel 回收掉 —— 用户从通知栏点回来时拿到的是新
@@ -1645,6 +1659,7 @@ class MainViewModel @Inject constructor(
 
     /** 用户跳过/关闭扫描：清掉待扫结果。跳过确认框时初始化收尾要在这里补上。 */
     fun dismissBundleScan() {
+        if (_bundleScanState.value is BundleScanState.Scanning) return
         val wasPending = pendingCheckResult != null
         pendingCheckResult = null
         _bundleScanState.value = BundleScanState.Idle
@@ -3505,6 +3520,9 @@ class MainViewModel @Inject constructor(
         refreshPcExclusiveActiveCount()
     }
 
+    private fun refreshShizukuReadiness(): Boolean =
+        ShizukuManager.isAvailable().also { _shizukuReady.value = it }
+
     /**
      * 重新检测 Shizuku 是否已启动，并就地更新完成/还原对话框的状态。
      *
@@ -3516,7 +3534,7 @@ class MainViewModel @Inject constructor(
      * @return 检测后 Shizuku 是否可用，供 UI 层给出即时反馈
      */
     fun recheckShizuku(): Boolean {
-        val available = ShizukuManager.isAvailable()
+        val available = refreshShizukuReadiness()
         if (!hasActiveInstallTask()) resetMoveState()
         if (available) supplementShizukuInitialization()
         _finalInstallResult.value = _finalInstallResult.value?.copy(shizukuAvailable = available)
@@ -5370,6 +5388,11 @@ class MainViewModel @Inject constructor(
      * 用户反馈的「装 mod 时放着不管容易被杀」正是这两件事一起解决的。
      */
     override fun onCleared() {
+        if (initialized) {
+            Shizuku.removeBinderReceivedListener(shizukuBinderReceived)
+            Shizuku.removeBinderDeadListener(shizukuBinderDead)
+            Shizuku.removeRequestPermissionResultListener(shizukuPermissionResult)
+        }
         val running = _installJobs.value.count {
             it.status !is JobStatus.Finished && it.status !is JobStatus.Failed
         }

@@ -169,7 +169,11 @@ sealed class LedgerWrite {
  * 所以能无歧义读出来。若不认它，升级后第一次运行就会把用户真实的装入记录当损坏改名掉
  * 再重建空表 —— 用户所有 mod 变成「未安装」。**能无歧义读出的旧格式要读，不能丢。**
  */
-class InstalledLedgerStore(private val ledgerFile: File) {
+class InstalledLedgerStore internal constructor(
+    private val ledgerFile: File,
+    private val verifyBeforeCommit: (File) -> Unit
+) {
+    constructor(ledgerFile: File) : this(ledgerFile, {})
 
     /**
      * 读账本。**不抛异常、零副作用**：所有失败都编码进返回的 [LedgerRead]。
@@ -244,7 +248,7 @@ class InstalledLedgerStore(private val ledgerFile: File) {
             )
         }
         return try {
-            AtomicFileWriter().write(target = ledgerFile) { out ->
+            AtomicFileWriter().write(target = ledgerFile, verifyBeforeCommit = verifyBeforeCommit) { out ->
                 out.write(payload.toByteArray(Charsets.UTF_8))
             }
             null

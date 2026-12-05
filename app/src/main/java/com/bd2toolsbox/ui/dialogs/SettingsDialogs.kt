@@ -3,49 +3,57 @@ package com.bd2toolsbox.ui.dialogs
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.bd2toolsbox.core.model.BackupPurge
 import com.bd2toolsbox.core.model.PurgeOutcome
 import com.bd2toolsbox.data.model.ModInfo
-import com.bd2toolsbox.ui.components.AppDialog
 
 // 保留旧调用的尾随 lambda（onDismiss）。
 @Composable
@@ -88,123 +96,124 @@ fun BackupManageDialog(
     var confirmedFingerprint by remember { mutableStateOf<String?>(null) }
 
     if (result != null) {
-        AppDialog(
+        GlassDetailDialog(
             title = "清空原版备份",
-            message = BackupPurge.resultText(result, formatBytes(result.remainingBytes)),
-            confirmLabel = "知道了",
-            onConfirm = onAcknowledgeResult,
-            dismissLabel = "关闭",
-            onDismiss = onAcknowledgeResult
+            subtitle = "清理结果",
+            icon = Icons.Default.Save,
+            onDismissRequest = onAcknowledgeResult,
+            actions = { GlassDetailAction("知道了", onAcknowledgeResult) },
+            body = {
+                GlassDetailPanel {
+                    Text(
+                        BackupPurge.resultText(result, formatBytes(result.remainingBytes)),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
         )
         return
     }
 
     val fingerprint = confirmedFingerprint
     if (fingerprint != null) {
-        AppDialog(
+        GlassDetailDialog(
             title = BackupPurge.DIALOG_TITLE,
-            message = buildString {
-                append(BackupPurge.consequence(usage.second, formatBytes(usage.first)))
+            subtitle = "空间清理",
+            icon = Icons.Default.Warning,
+            tone = GlassDetailTone.Danger,
+            onDismissRequest = { confirmedFingerprint = null },
+            actions = {
+                GlassDetailAction(
+                    BackupPurge.CANCEL_LABEL,
+                    onClick = { confirmedFingerprint = null },
+                    prominent = false,
+                )
+                if (blocker == null) {
+                    GlassDetailAction(
+                        BackupPurge.CONFIRM_LABEL,
+                        onClick = {
+                            onConfirmClear(fingerprint)
+                            confirmedFingerprint = null
+                        },
+                        tone = GlassDetailTone.Danger,
+                    )
+                }
+            },
+            body = {
+                GlassDetailPanel {
+                    Text(
+                        BackupPurge.consequence(usage.second, formatBytes(usage.first)),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
                 if (blocker != null) {
-                    append("\n\n")
-                    append(blocker)
+                    GlassDetailPanel(tone = GlassDetailTone.Danger) {
+                        Text(blocker, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             },
-            confirmLabel = BackupPurge.CONFIRM_LABEL,
-            onConfirm = if (blocker == null) {
-                {
-                    onConfirmClear(fingerprint)
-                    confirmedFingerprint = null
-                }
-            } else {
-                null
-            },
-            dismissLabel = BackupPurge.CANCEL_LABEL,
-            onDismiss = { confirmedFingerprint = null }
         )
         return
     }
 
-    AlertDialog(
+    GlassDetailDialog(
+        title = "原版备份",
+        subtitle = "存储管理",
+        icon = Icons.Default.Save,
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        containerColor = dialogContainerColor(),
-        icon = { SettingsIconBadge(Icons.Default.Save) },
-        title = { SettingsDialogTitle("原版备份") },
-        text = {
+        actions = {
+            if (usage.second > 0) {
+                GlassDetailAction(
+                    "清空备份",
+                    onClick = { confirmedFingerprint = currentFingerprint() },
+                    tone = GlassDetailTone.Danger,
+                    prominent = false,
+                )
+            }
+            GlassDetailAction("完成", onDismiss)
+        },
+        body = {
             val colors = MaterialTheme.colorScheme
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.primaryContainer,
-                    contentColor = colors.onPrimaryContainer,
+            GlassDetailPanel(tone = GlassDetailTone.Accent) {
+                Text("备份占用", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    formatBytes(usage.first),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                GlassDetailPill("${usage.second} 个文件")
+                if (usage.second > 0) {
+                    Text(
+                        "清空后，卸载 mod 将改为从官方 CDN 重新下载原版。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            GlassDetailPanel {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("备份占用", style = MaterialTheme.typography.labelMedium)
+                        Text("装入前自动备份", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "当前已备份 ${usage.second} 个，占用 ${formatBytes(usage.first)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
+                            "卸载时可直接拷回原版，不会预先占用空间。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
                         )
-                        if (usage.second > 0) {
-                            Text(
-                                "清空后，卸载 mod 将改为从官方 CDN 重新下载原版。",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
                     }
-                }
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.surfaceContainerLowest,
-                    contentColor = colors.onSurface,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                "装入前自动备份",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                "卸载时可直接拷回原版，不会预先占用空间。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        Switch(checked = enabled, onCheckedChange = onToggle)
-                    }
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = onToggle,
+                        modifier = Modifier.semantics { contentDescription = "装入前自动备份" },
+                    )
                 }
             }
         },
-        confirmButton = { Button(onClick = onDismiss) { Text("完成") } },
-        dismissButton = {
-            if (usage.second > 0) {
-                TextButton(
-                    onClick = {
-                        confirmedFingerprint = currentFingerprint()
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) { Text("清空备份") }
-            }
-        }
     )
 }
 
@@ -217,7 +226,14 @@ fun ModSourceDirsDialog(
     onDismiss: () -> Unit
 ) {
     val counts = remember(dirs, mods) {
-        val documents = mods.map { it.uri to readDocumentId(it.uri, DocumentsContract::getDocumentId) }
+        val documents = mods.map { mod ->
+            val uri = mod.uri
+            SourceDocument(
+                uri = uri,
+                documentId = readDocumentId(uri, DocumentsContract::getDocumentId),
+                treeId = readDocumentId(uri, DocumentsContract::getTreeDocumentId),
+            )
+        }
         dirs.associateWith { dir ->
             val treeId = readDocumentId(dir, DocumentsContract::getTreeDocumentId)
             // 卷根 ID（如 primary:）已含分隔符；普通目录用 / 排除同名前缀的兄弟目录。
@@ -226,123 +242,114 @@ fun ModSourceDirsDialog(
             }
             val authority = dir.authority
             val fallbackPrefix = "$dir/document/"
-            documents.count { (uri, documentId) ->
+            documents.count { (uri, documentId, documentTreeId) ->
                 when {
                     uri.authority != authority -> false
                     authority == null || childPrefix == null || documentId == null ->
                         uri.toString().startsWith(fallbackPrefix)
                     else -> documentId == treeId || documentId.startsWith(childPrefix) ||
                         // 不透明 ID 没有路径层级，改用文档 URI 中的授权目录。
-                        readDocumentId(uri, DocumentsContract::getTreeDocumentId) == treeId
+                        documentTreeId == treeId
                 }
             }
         }
     }
 
-    AlertDialog(
+    GlassDetailDialog(
+        title = "mod 文件夹",
+        subtitle = "来源管理",
+        icon = Icons.Default.FolderOpen,
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        containerColor = dialogContainerColor(),
-        title = { SettingsDialogTitle("mod 文件夹") },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+        actions = {
+            GlassDetailAction("完成", onDismiss, prominent = false)
+            GlassDetailAction("添加文件夹", onAdd, icon = Icons.Default.Add)
+        },
+        body = {
+            val colors = MaterialTheme.colorScheme
+            if (dirs.isEmpty()) {
+                GlassDetailPanel(tone = GlassDetailTone.Accent) {
+                    Text("还没有添加文件夹", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "选择保存 mod 的文件夹，再在系统文件选择器里点「使用此文件夹」。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            } else {
                 Text(
-                    if (dirs.isEmpty()) "还没有添加任何目录。"
-                    else "下面 ${dirs.size} 个目录里的 mod 会合并显示在同一个列表里。",
+                    "已添加 ${dirs.size} 个文件夹，其中的 mod 会合并显示在同一个列表里。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "移除文件夹只会停止扫描，不会删除手机上的文件。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = colors.onSurfaceVariant,
                 )
-                if (dirs.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        dirs.forEach { uri ->
-                            ModSourceDirRow(
-                                path = dirLabel(uri),
-                                count = counts[uri] ?: 0,
-                                onRemove = { onRemove(uri) },
-                            )
-                        }
+                dirs.forEach { uri ->
+                    key(uri) {
+                        ModSourceDirRow(
+                            path = dirLabel(uri),
+                            count = counts[uri] ?: 0,
+                            onRemove = { onRemove(uri) },
+                        )
                     }
                 }
-                FilledTonalButton(
-                    onClick = onAdd,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text("添加文件夹")
-                    }
-                }
-                Text(
-                    "移除只是不再扫描它，手机上的文件不会被删。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } }
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModSourceDirRow(path: String, count: Int, onRemove: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainerLowest,
-        contentColor = colors.onSurface,
-    ) {
+    val folderName = path.trimEnd('/').substringAfterLast('/').ifBlank { path }
+    GlassDetailPanel {
         Row(
-            modifier = Modifier.padding(start = 10.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SettingsIconBadge(Icons.Default.FolderOpen)
+            GlassDetailBadge(Icons.Default.FolderOpen, size = 36.dp)
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {},
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    path,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                    folderName,
+                    style = MaterialTheme.typography.titleSmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surfaceContainerHigh,
-                    contentColor = colors.onSurfaceVariant,
-                ) {
+                if (folderName != path) {
                     Text(
-                        "$count 个 mod",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.labelSmall,
+                        path,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            IconButton(onClick = onRemove) {
-                Icon(
-                    Icons.Default.Close,
-                    contentDescription = "移除这个目录",
-                    tint = colors.error,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            GlassDetailPill(
+                "$count 个 mod",
+                tone = if (count > 0) GlassDetailTone.Accent else GlassDetailTone.Neutral,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+            GlassDetailAction(
+                "移除",
+                onClick = onRemove,
+                icon = Icons.Default.RemoveCircleOutline,
+                prominent = false,
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .semantics { contentDescription = "移除文件夹：$path" },
+            )
         }
     }
 }
@@ -354,81 +361,46 @@ fun LostSourceDirsDialog(
     onReselect: () -> Unit
 ) {
     if (dirs.isNullOrEmpty()) return
-    AlertDialog(
+    GlassDetailDialog(
+        title = "文件夹访问授权已失效",
+        subtitle = "来源授权",
+        icon = Icons.Default.Warning,
+        tone = GlassDetailTone.Danger,
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        containerColor = dialogContainerColor(),
-        icon = { SettingsIconBadge(Icons.Default.Warning, warning = true) },
-        title = { SettingsDialogTitle("文件夹访问授权已失效") },
-        text = {
-            val colors = MaterialTheme.colorScheme
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+        actions = {
+            GlassDetailAction("知道了", onDismiss, prominent = false)
+            GlassDetailAction(
+                "重新选择文件夹",
+                onClick = {
+                    onReselect()
+                    onDismiss()
+                },
+                icon = Icons.Default.FolderOpen,
+            )
+        },
+        body = {
+            GlassDetailPanel(tone = GlassDetailTone.Danger) {
                 Text(
-                    "下面的 mod 文件夹不能再读取（授权被系统或你撤销了），已从列表移除。" +
-                        "文件本身没有被删除，重新选择一次文件夹即可恢复。",
+                    "这些 mod 文件夹已停止扫描，手机上的文件没有被删除。重新选择对应文件夹即可恢复。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                dirs.forEach { dir ->
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceContainerLowest,
-                        contentColor = colors.onSurface,
+            }
+            dirs.forEach { dir ->
+                GlassDetailPanel {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(dirLabel(Uri.parse(dir)), style = MaterialTheme.typography.bodySmall)
-                        }
+                        GlassDetailBadge(Icons.Default.FolderOpen, size = 36.dp)
+                        Text(dirLabel(Uri.parse(dir)), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
         },
-        confirmButton = {
-            Button(onClick = {
-                onReselect()
-                onDismiss()
-            }) { Text("重新选择文件夹") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("知道了") } }
     )
 }
 
-@Composable
-private fun SettingsDialogTitle(title: String) {
-    Text(
-        title,
-        style = MaterialTheme.typography.titleLarge,
-        fontWeight = FontWeight.SemiBold,
-    )
-}
-
-@Composable
-private fun SettingsIconBadge(icon: ImageVector, warning: Boolean = false) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (warning) colors.errorContainer else colors.primaryContainer,
-        contentColor = if (warning) colors.onErrorContainer else colors.onPrimaryContainer,
-    ) {
-        Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-        }
-    }
-}
+private data class SourceDocument(val uri: Uri, val documentId: String?, val treeId: String?)
 
 private fun readDocumentId(uri: Uri, extract: (Uri) -> String): String? = try {
     extract(uri).takeIf { it.isNotEmpty() }
@@ -451,4 +423,174 @@ private fun dirLabel(uri: Uri): String {
     }
     return listOf(root, rel).filter { it.isNotEmpty() }.joinToString("/")
         .ifEmpty { uri.toString() }
+}
+
+internal enum class GlassDetailTone { Neutral, Accent, Success, Danger }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun GlassDetailDialog(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onDismissRequest: () -> Unit,
+    tone: GlassDetailTone = GlassDetailTone.Accent,
+    dismissible: Boolean = true,
+    actions: (@Composable () -> Unit)? = null,
+    body: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    GlassDialog(
+        onDismissRequest = { if (dismissible) onDismissRequest() },
+        modifier = Modifier.semantics { paneTitle = title },
+        properties = DialogProperties(
+            dismissOnBackPress = dismissible,
+            dismissOnClickOutside = dismissible,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlassDetailBadge(icon, tone)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = body,
+            )
+            if (actions != null) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) { actions() }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GlassDetailPanel(
+    tone: GlassDetailTone = GlassDetailTone.Neutral,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val (color, _) = tone.badgeColors()
+    GlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = color.copy(alpha = 0.56f),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun GlassDetailBadge(
+    icon: ImageVector,
+    tone: GlassDetailTone = GlassDetailTone.Accent,
+    size: Dp = 46.dp,
+) {
+    val (color, ink) = tone.badgeColors()
+    GlassBadge(modifier = Modifier.size(size), color = color, contentColor = ink) {
+        Icon(icon, contentDescription = null, modifier = Modifier.align(Alignment.Center).size(20.dp))
+    }
+}
+
+@Composable
+internal fun GlassDetailPill(
+    text: String,
+    modifier: Modifier = Modifier,
+    tone: GlassDetailTone = GlassDetailTone.Neutral,
+) {
+    val (color, ink) = tone.badgeColors()
+    GlassSurface(modifier = modifier, shape = CircleShape, color = color, contentColor = ink) {
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}
+
+@Composable
+internal fun GlassDetailAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    prominent: Boolean = true,
+    tone: GlassDetailTone = GlassDetailTone.Accent,
+) {
+    val colors = MaterialTheme.colorScheme
+    val content: @Composable RowScope.() -> Unit = {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(text)
+    }
+    when {
+        prominent && tone == GlassDetailTone.Danger -> {
+            GlassSurface(
+                modifier = modifier,
+                shape = CircleShape,
+                color = colors.error,
+                contentColor = colors.onError,
+            ) {
+                Button(
+                    onClick = onClick,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.Transparent,
+                        contentColor = colors.onError,
+                    ),
+                    content = content,
+                )
+            }
+        }
+        prominent -> GlassPrimaryButton(onClick = onClick, modifier = modifier, content = content)
+        else -> GlassSecondaryButton(onClick = onClick, modifier = modifier) {
+            if (tone == GlassDetailTone.Danger) {
+                CompositionLocalProvider(LocalContentColor provides colors.error) { content() }
+            } else {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassDetailTone.badgeColors(): Pair<Color, Color> {
+    val colors = MaterialTheme.colorScheme
+    return when (this) {
+        GlassDetailTone.Neutral -> colors.surfaceContainerHigh to colors.onSurfaceVariant
+        GlassDetailTone.Accent -> colors.primaryContainer to colors.onPrimaryContainer
+        GlassDetailTone.Success -> colors.tertiaryContainer to colors.onTertiaryContainer
+        GlassDetailTone.Danger -> colors.errorContainer to colors.onErrorContainer
+    }
 }

@@ -5,6 +5,10 @@ import com.bd2toolsbox.core.engine.ModEngine
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import org.json.JSONObject
 import java.io.File
 
@@ -39,12 +43,35 @@ class BundleNameResolver(
         private const val ALIAS_FILENAME = "bundle_aliases.json"
         private const val INDEX_FILENAME = "local_bundle_index.json"
         private const val CHARACTERS_FILENAME = "characters.json"
+        private val npcFileIdPrefixes = listOf(
+            "npc", "specialillust", "illust_special", "illust_talk", "storypack", "rhythmhitanim"
+        )
 
         internal fun catalogFile(filesDir: File, quality: String): File? {
             val prefix = "catalog_${if (quality == "SD") "SD" else "HD"}_"
             return filesDir.listFiles()
                 ?.filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(".json") }
                 ?.maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy { it.name })
+        }
+
+        private fun partitionCharacterNames(
+            entries: Sequence<Pair<String, String>>
+        ): Pair<List<String>, List<String>> {
+            val playable = LinkedHashMap<String, String>()
+            val npcOnly = LinkedHashMap<String, String>()
+            for ((fileId, rawName) in entries) {
+                val name = rawName.trim()
+                val key = name.lowercase()
+                if (key.isBlank() || key == "unknown character" || key == "unknown") continue
+                when {
+                    fileId.startsWith("char", ignoreCase = true) ||
+                        fileId.startsWith("illust_dating", ignoreCase = true) -> playable.putIfAbsent(key, name)
+                    npcFileIdPrefixes.any { fileId.startsWith(it, ignoreCase = true) } ->
+                        npcOnly.putIfAbsent(key, name)
+                }
+            }
+            npcOnly.keys.removeAll(playable.keys)
+            return playable.toSortedMap().values.toList() to npcOnly.toSortedMap().values.toList()
         }
     }
 
@@ -208,12 +235,12 @@ class BundleNameResolver(
         hintsLoadAttempted = false
     }
 
-    /** 角色表里的全部角色名，已排序、已去重。 */
+    /** 角色表里的可玩角色名，已排序、已去重。 */
     private var allCharacters: List<String>? = null
     private var npcCharacters: List<String>? = null
 
     /**
-     * 列出角色表收录的所有角色名。
+     * 列出角色表收录的所有可玩角色名（`char` 或 `illust_dating`）。
      *
      * 给「按角色浏览」的主界面用 —— 它要显示全部角色（包括你还没有 mod 的），
      * 所以不能只从已扫描到的 mod 里凑。
@@ -227,12 +254,7 @@ class BundleNameResolver(
         return allCharacters ?: emptyList()
     }
 
-    /**
-     * NPC 角色名单（商店/路人模型，如 Roche、Eleanor）。判定规则：一个名字
-     * 只有当它的**全部** file_id 都是 npc 前缀时才算 NPC —— 像 Ailee 既有可玩
-     * 条目又有 npc000004，归可玩。这份名单在「按角色」列表里作为单独分区
-     * 排在最下面（见 CharacterScreen），不再混在可玩角色中间。
-     */
+    /** 列出 NPC 和特殊素材中的角色，不重复展示已有可玩条目的名字。 */
     fun listNpcCharacters(): List<String> {
         npcCharacters?.let { return it }
         loadCharacterNames()
@@ -243,36 +265,20 @@ class BundleNameResolver(
     private fun loadCharacterNames() {
         val f = File(context.filesDir, CHARACTERS_FILENAME)
         if (!f.exists()) return
-        val playable = LinkedHashSet<String>()
-        val npcOnly = LinkedHashSet<String>()
-        // 名字可能同时出现在可玩与 npc 条目里；先收集 npc 侧名字，
-        // 最后把「有可玩条目」的名字从 npc 侧剔除
-        val npcCandidates = HashSet<String>()
         try {
-            val arr = JSONObject(f.readText()).optJSONArray("characters")
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val name = o.optString("character").trim()
-                    if (name.isBlank() || name.equals("Unknown Character", true) ||
-                        name.equals("Unknown", true)
-                    ) continue
-                    if (o.optString("file_id").startsWith("npc")) {
-                        npcCandidates.add(name)
-                        npcOnly.add(name)
-                    } else {
-                        playable.add(name)
-                    }
-                }
-            }
+            val root = json.parseToJsonElement(f.readText()) as? JsonObject
+            val entries = (root?.get("characters") as? JsonArray)?.asSequence()?.mapNotNull { entry ->
+                val item = entry as? JsonObject ?: return@mapNotNull null
+                val fileId = (item["file_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val name = (item["character"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                fileId to name
+            } ?: emptySequence()
+            val (playable, npcOnly) = partitionCharacterNames(entries)
+            allCharacters = playable
+            npcCharacters = npcOnly
         } catch (e: Exception) {
             e.printStackTrace()
-            return
         }
-        // 双身份名字归可玩（Ailee 这类）
-        npcOnly.removeAll(playable)
-        allCharacters = playable.sortedBy { it.lowercase() }
-        npcCharacters = npcOnly.sortedBy { it.lowercase() }
     }
 
     // ---------------------------------------------------------------- 解析

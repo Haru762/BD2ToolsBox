@@ -83,7 +83,7 @@ internal object GamekeeBattleV3Renderer {
                 }
                 append(teamCss(teams.size))
             }
-            append("<article class=\"bv3-summary\"><header class=\"bv3-summary-head\"><div class=\"bv3-heading\">")
+            append("<article class=\"bv3-summary bv3-card\"><header class=\"bv3-summary-head\"><div class=\"bv3-heading\">")
             append("<div class=\"bv3-kicker\">").append(typeName).append(" <span> / </span> LINEUP</div><h3>")
                 .append(esc(title)).append("</h3>")
             if (userName.isNotBlank() || bossLabel.isNotBlank()) {
@@ -172,7 +172,7 @@ internal object GamekeeBattleV3Renderer {
             append("<p class=\"tp-e\">未提供角色列表</p>")
             return
         }
-        append("<div class=\"bv3-portraits\">")
+        append("<div class=\"bv3-roster\">")
         for (portrait in portraits) {
             val href = portrait.href
             val tag = if (href != null) "a" else "label"
@@ -299,7 +299,12 @@ internal object GamekeeBattleV3Renderer {
         }
         val byRound = rounds.map { it.actors.associateBy(Action::key) }
         val actors = rounds.flatMap { it.actors.sortedBy(Action::order) }.distinctBy(Action::key)
-        append("<div class=\"bv3-matrix-scroll\" tabindex=\"0\" aria-label=\"全回合服装轴，可横向滑动\"><table class=\"bv3-matrix\"><thead><tr>")
+        val wide = rounds.size > 5
+        append("<div class=\"bv3-matrix-wrap")
+        if (wide) append(" is-wide")
+        append("\" style=\"--bv3-round-count:").append(rounds.size).append("\"")
+        if (wide) append(" role=\"region\" tabindex=\"0\" aria-label=\"全回合服装轴\"")
+        append("><table class=\"bv3-matrix\"><thead><tr>")
         append("<th scope=\"col\" class=\"bv3-matrix-role\">角色</th>")
         rounds.forEachIndexed { index, round ->
             append("<th scope=\"col\">第").append(turn(prior, index)).append("回合")

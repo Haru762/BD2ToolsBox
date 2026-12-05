@@ -1,19 +1,17 @@
 package com.bd2toolsbox.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +40,7 @@ data class TaskPanelUiState(val collapsed: Boolean = false) {
  *   （不用「隐藏」冒充「不可取消」）。提交临界区禁用取消，但仍允许收起。
  * - 文案含当前目标与细粒度阶段，避免只有一个不动的百分比。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TaskProgressPanel(
     title: String,
@@ -55,13 +54,12 @@ fun TaskProgressPanel(
     onCancel: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
+    LiquidGlassCard(
         modifier = modifier
             .fillMaxWidth()
             .semantics { contentDescription = "任务进度：$title" },
-        color = colors.surfaceContainer,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.65f))
+        elevation = GlassElevation.Sheet,
+        tint = colors.primaryContainer.copy(alpha = 0.33f)
     ) {
         Column(
             modifier = Modifier.padding(
@@ -71,19 +69,37 @@ fun TaskProgressPanel(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (collapsed) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.padding(end = 10.dp).size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
                 Text(
                     title,
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-                if (onToggleCollapse != null) {
-                    TextButton(onClick = onToggleCollapse) {
+                if (onToggleCollapse != null && (collapsed || onCancel == null)) {
+                    LiquidGlassPill(
+                        active = collapsed,
+                        modifier = Modifier.padding(start = 8.dp),
+                        onClick = onToggleCollapse
+                    ) {
                         Text(if (collapsed) "展开" else "收起")
                     }
                 }
-                if (onCancel != null) {
-                    TextButton(onClick = onCancel, enabled = cancelEnabled) { Text(cancelLabel) }
+            }
+            if (onCancel != null) {
+                FlowRow(
+                    modifier = Modifier.align(Alignment.End),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!collapsed && onToggleCollapse != null) {
+                        LiquidGlassPill(onClick = onToggleCollapse) { Text("收起") }
+                    }
+                    LiquidGlassPill(onClick = onCancel, enabled = cancelEnabled) { Text(cancelLabel) }
                 }
             }
             if (!collapsed) {

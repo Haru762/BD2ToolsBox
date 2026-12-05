@@ -1,14 +1,13 @@
 package com.bd2toolsbox.ui.components
 
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import com.bd2toolsbox.ui.dialogs.GlassAlertDialog
+import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
+import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 
 /**
  * 统一结果/确认弹窗（T41）。
@@ -34,14 +33,9 @@ fun AppDialog(
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val scheme = MaterialTheme.colorScheme
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
-        containerColor = scheme.surfaceContainerHigh.copy(alpha = 1f),
-        titleContentColor = scheme.onSurface,
-        textContentColor = scheme.onSurfaceVariant,
         title = {
             Text(
                 title,
@@ -52,14 +46,18 @@ fun AppDialog(
         text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
             if (onRetry != null) {
-                TextButton(onClick = onRetry) { Text(retryLabel) }
+                if (onConfirm == null) {
+                    GlassPrimaryButton(onClick = onRetry) { Text(retryLabel) }
+                } else {
+                    GlassSecondaryButton(onClick = onRetry) { Text(retryLabel) }
+                }
             }
             if (onConfirm != null) {
-                TextButton(onClick = onConfirm) { Text(confirmLabel) }
+                GlassPrimaryButton(onClick = onConfirm) { Text(confirmLabel) }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(dismissLabel) }
+            GlassSecondaryButton(onClick = onDismiss) { Text(dismissLabel) }
         }
     )
 }

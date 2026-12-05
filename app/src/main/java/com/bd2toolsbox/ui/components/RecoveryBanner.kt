@@ -1,7 +1,5 @@
 package com.bd2toolsbox.ui.components
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,13 +9,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,15 +110,14 @@ fun RecoveryBanner(
     val colors = MaterialTheme.colorScheme
     val containerColor = if (hasUnknown) colors.errorContainer else colors.secondaryContainer
     val contentColor = if (hasUnknown) colors.onErrorContainer else colors.onSecondaryContainer
-    Surface(
+    LiquidGlassCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .semantics { contentDescription = "启动恢复：$title" },
-        color = containerColor,
+        tint = containerColor.copy(alpha = 0.78f),
         contentColor = contentColor,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, contentColor.copy(alpha = 0.16f))
+        elevation = GlassElevation.Sheet
     ) {
         Column(
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 8.dp),
@@ -139,7 +132,11 @@ fun RecoveryBanner(
                     contentDescription = null,
                     modifier = Modifier
                         .size(32.dp)
-                        .background(contentColor.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
+                        .liquidGlass(
+                            shape = RoundedCornerShape(10.dp),
+                            elevation = GlassElevation.Subtle,
+                            tint = containerColor
+                        )
                         .padding(7.dp)
                 )
                 Text(
@@ -147,9 +144,10 @@ fun RecoveryBanner(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.textButtonColors(contentColor = contentColor)
+                LiquidGlassPill(
+                    tint = containerColor,
+                    contentColor = contentColor,
+                    onClick = onDismiss
                 ) { Text("知道了") }
             }
             Text(
@@ -157,11 +155,11 @@ fun RecoveryBanner(
                 style = MaterialTheme.typography.bodySmall
             )
             if (onReconcile != null && RecoveryPresentation.canReconcile(dispositions)) {
-                OutlinedButton(
-                    onClick = onReconcile,
+                LiquidGlassPill(
                     modifier = Modifier.align(Alignment.End),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor),
-                    border = BorderStroke(1.dp, contentColor.copy(alpha = 0.28f))
+                    tint = containerColor,
+                    contentColor = contentColor,
+                    onClick = onReconcile
                 ) { Text("核对并修复记录") }
             }
         }

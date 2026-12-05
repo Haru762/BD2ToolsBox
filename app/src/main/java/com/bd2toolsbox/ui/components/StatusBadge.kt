@@ -1,8 +1,6 @@
 package com.bd2toolsbox.ui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,15 +71,13 @@ fun StatusBadge(
         StatusTone.WARNING -> scheme.onSecondaryContainer
         StatusTone.ERROR -> scheme.onErrorContainer
     }
-    Text(
-        text = text,
-        color = content,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-        modifier = modifier
-            .background(container.copy(alpha = 1f), CircleShape)
-            .padding(horizontal = 10.dp, vertical = 3.dp)
-            // 语义名称：读屏与测试都能拿到「状态：<文案>」
-            .semantics { contentDescription = "状态：$text" }
-    )
+    LiquidGlassPill(
+        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = "状态：$text" },
+        tint = container,
+        active = tone == StatusTone.SUCCESS,
+        contentColor = content,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp)
+    ) {
+        Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+    }
 }

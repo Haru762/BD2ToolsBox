@@ -30,6 +30,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -44,12 +45,13 @@ class GamekeeRepository @Inject constructor(
         private const val API = GamekeeApi.BASE_URL
         private const val EMOJI_TTL_MS = 24 * 60 * 60 * 1000L
         private const val COMMENT_IMG_MAX = 3
+        private const val CACHE_SCHEMA_VERSION = 9
 
         const val THUMB_MEMORY_BUDGET_BYTES = 8L * 1024 * 1024
         const val HTML_MEMORY_BUDGET_BYTES = 4L * 1024 * 1024
         const val PAGE_SIZE = 10
-        internal const val RENDERER_STAMP = "<!--renderer:v8"
-        internal const val BATTLE_CACHE_PREFIX = "v8_"
+        internal const val RENDERER_STAMP = "<!--renderer:v$CACHE_SCHEMA_VERSION"
+        internal const val BATTLE_CACHE_PREFIX = "v${CACHE_SCHEMA_VERSION}_"
         internal const val BATTLE_UNAVAILABLE_STAMP = "<!--battle:unavailable-->"
 
         private val versionParam = Regex("""[?&]v=([\w.-]+)(?:[&#]|$)""")
@@ -61,7 +63,7 @@ class GamekeeRepository @Inject constructor(
 
         internal fun canReuseArticle(html: String, version: String? = null, roles: String? = null): Boolean {
             val header = cacheHeader.find(html) ?: return false
-            // Offline reading can use a partial v8 render. Online, retry missing embeds.
+            // Offline reading can use a partial render of the current schema. Online, retry missing embeds.
             if (version == null) return true
             return version.isNotBlank() && version == header.groupValues[1] &&
                 roles == header.groups[2]?.value && BATTLE_UNAVAILABLE_STAMP !in html
@@ -441,20 +443,7 @@ class GamekeeRepository @Inject constructor(
             append("</div>")
         }
 
-        return """<!doctype html>
-$RENDERER_STAMP|v=$contentVersion${roles?.let { "|roles=$it" }.orEmpty()}-->
-<html lang="zh-cn">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<style>
-$WIKI_CSS
-${if ("class=\"bv3-lineup\"" in body || "battle-v2" in body) GamekeeBattleAssets.css else ""}
-${if ("class=\"tj-dossier\"" in body) GamekeeDossierRenderer.css else ""}
-</style>
-</head>
-<body class="wiki-page"><main class="wiki-content">$body</main>$commentsHtml</body>
-</html>"""
+        return renderWikiDocument(body, contentVersion, roles, commentsHtml)
     }
 
     private fun formatCommentDate(epochSeconds: Long): String {
@@ -659,7 +648,7 @@ internal object GamekeeArticleRenderer {
                     "<aside class=\"hl\">$emoji<div>${render(children)}</div></aside>"
                 }
                 type == "flod" || type == "fold" ->
-                    "<details class=\"fold\"><summary>${esc(node.text("title").orEmpty().ifBlank { "查看详情" })}</summary>${render(children)}</details>"
+                    "<details class=\"fold gk-fold\"><summary>${esc(node.text("title").orEmpty().ifBlank { "查看详情" })}</summary>${render(children)}</details>"
                 type == "grid" -> "<div class=\"grid\">${render(children)}</div>"
                 type == "grid-column" -> {
                     val width = node.text("width")?.takeIf(dimension::matches) ?: "50%"
@@ -667,7 +656,7 @@ internal object GamekeeArticleRenderer {
                 }
                 type == "tabs" -> buildString {
                     val name = "wiki_tabs_${group++}"
-                    append("<div class=\"tabs\">")
+                    append("<div class=\"tabs gk-tabs\">")
                     children.objects().forEachIndexed { index, tab ->
                         wikiTab(name, "${name}_$index", tab.text("title").orEmpty().ifBlank { "页签${index + 1}" }, index == 0) {
                             append(render(tab.array("children")).ifBlank { "<span class=\"tp-e\">此页签暂无可显示的内容</span>" })
@@ -763,21 +752,126 @@ private val LEGACY_EVENTS = Regex("""(?i)\s+on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>
 private val LEGACY_HTTP = Regex("""(?i)(\bsrc\s*=\s*["'])http://""")
 private val LEGACY_STYLE = Regex("""(?i)(\sstyle\s*=\s*)("[^"]*"|'[^']*')""")
 private val LEGACY_IMPORTANT = Regex("""(?i)!\s*important""")
+private val LEGACY_DOCUMENT_TAG = Regex("""(?i)^<(?:meta|base)(?=[\s/>])""")
 private fun sanitizeLegacyHtml(raw: String): String = raw.replace(LEGACY_EMBEDS, "")
     .replace(Regex("""<(?:"[^"]*"|'[^']*'|[^>'"])+>""")) { tag ->
+        if (LEGACY_DOCUMENT_TAG.containsMatchIn(tag.value)) return@replace ""
         tag.value.replace(LEGACY_EVENTS, "").replace(LEGACY_HTTP, "$1https://").replace(LEGACY_STYLE) {
             it.groupValues[1] + it.groupValues[2].replace(LEGACY_IMPORTANT, "")
         }
     }
 
+internal fun renderWikiDocument(
+    body: String,
+    contentVersion: String,
+    roles: String? = null,
+    commentsHtml: String = ""
+): String {
+    // The reader enables only the local layout script, never executable content from the Wiki.
+    val nonce = UUID.randomUUID()
+    return """<!doctype html>
+${GamekeeRepository.RENDERER_STAMP}|v=${esc(contentVersion)}${roles?.let { "|roles=${esc(it)}" }.orEmpty()}-->
+<html lang="zh-cn">
+<head>
+<meta charset="utf-8">
+<meta id="bd2-wiki-auto-fit-policy" http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-$nonce'; style-src 'unsafe-inline'; img-src https: data:; media-src https:; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+$WIKI_CSS
+${if ("class=\"bv3-lineup\"" in body || "battle-v2" in body) GamekeeBattleAssets.css else ""}
+${if ("class=\"tj-dossier\"" in body) GamekeeDossierRenderer.css else ""}
+</style>
+<script nonce="$nonce">
+$WIKI_SCRIPT
+</script>
+</head>
+<body class="wiki-page"><main class="wiki-content">$body</main>$commentsHtml</body>
+</html>"""
+}
+
+private val WIKI_SCRIPT = """
+(function () {
+    var wrapperSelector = '.table-scroll, .bv3-matrix-wrap';
+    var previousZoom = new WeakMap();
+    var frame = 0;
+
+    function prepareTables() {
+        // Legacy editor tables may not have the scroll container produced by the Slate renderer.
+        document.querySelectorAll('.wiki-content table').forEach(function (table) {
+            if (table.matches('.bv3-matrix, .tj-stats') || table.parentElement.closest('table')) return;
+            table.classList.add('gktable');
+            if (table.closest(wrapperSelector)) return;
+            var wrapper = document.createElement('div');
+            wrapper.className = 'table-scroll';
+            table.before(wrapper);
+            wrapper.appendChild(table);
+        });
+    }
+
+    function autoFitNearWidthBlocks() {
+        frame = 0;
+        var blocks = [];
+        document.querySelectorAll(wrapperSelector).forEach(function (wrapper) {
+            var table = wrapper.querySelector('table') || wrapper.firstElementChild;
+            if (!table || !wrapper.getClientRects().length) return;
+            if (previousZoom.has(table)) {
+                table.style.zoom = previousZoom.get(table);
+                previousZoom.delete(table);
+            }
+            blocks.push({wrapper: wrapper, table: table});
+        });
+
+        // Measure each natural width before writing any new zoom values.
+        blocks.forEach(function (block) {
+            var width = block.wrapper.clientWidth;
+            var scroll = block.wrapper.scrollWidth;
+            if (width > 0 && scroll > width && scroll <= width * 1.28) {
+                // Allow a fraction of a pixel for rounded scrollWidth values.
+                block.zoom = Math.max(0.78, (width - 0.5) / scroll).toFixed(3);
+            }
+        });
+        blocks.forEach(function (block) {
+            if (!block.zoom) return;
+            previousZoom.set(block.table, block.table.style.zoom);
+            block.table.style.zoom = block.zoom;
+        });
+    }
+
+    function scheduleAutoFit() {
+        if (!frame) frame = requestAnimationFrame(autoFitNearWidthBlocks);
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        prepareTables();
+        scheduleAutoFit();
+    });
+    window.addEventListener('load', scheduleAutoFit);
+    window.addEventListener('resize', scheduleAutoFit);
+    document.addEventListener('change', function (event) {
+        if (event.target.matches('input[type="radio"], input[type="checkbox"]')) scheduleAutoFit();
+    });
+    document.addEventListener('click', function (event) {
+        if (event.target.closest('.gk-tabs-bar')) scheduleAutoFit();
+    });
+    document.addEventListener('toggle', scheduleAutoFit, true);
+    document.addEventListener('load', function (event) {
+        if (event.target.tagName === 'IMG') scheduleAutoFit();
+    }, true);
+})();
+""".trimIndent()
+
 // The reader already sets color-scheme on :root. System colors also follow it on older WebViews.
 private val WIKI_CSS = """
 :root {
+    color-scheme: light dark;
     --wiki-page: Canvas; --wiki-text: CanvasText; --wiki-card: Canvas;
     --wiki-soft: Canvas; --wiki-line: GrayText; --wiki-muted: CanvasText;
     --wiki-link: LinkText; --wiki-accent: Highlight; --wiki-on-accent: HighlightText;
     --wiki-gold: CanvasText; --wiki-gold-bg: Canvas; --wiki-board: Canvas;
     --wiki-modal: Canvas; --wiki-veil: rgba(10,22,26,.72); --wiki-ink-dark: CanvasText;
+    --wiki-glass-fill: var(--wiki-card); --wiki-glass-wash: transparent;
+    --wiki-glass-highlight: rgba(255,255,255,.16); --wiki-glass-rim: var(--wiki-line);
+    --wiki-glass-shadow: 0 0 0 1px rgba(49,93,91,.12), 0 3px 8px rgba(20,47,49,.06), 0 12px 26px rgba(12,31,36,.09);
 }
 @supports (color: color-mix(in srgb, Canvas, CanvasText)) {
     :root {
@@ -796,16 +890,28 @@ private val WIKI_CSS = """
         --wiki-on-accent: light-dark(#fff,#102b2d); --wiki-gold: light-dark(#815014,#f4cc79);
         --wiki-gold-bg: light-dark(#fff2d7,#3f3423); --wiki-board: light-dark(#e4edeb,#25353e);
         --wiki-modal: light-dark(#f5f9f7,#192229); --wiki-ink-dark: #c6e1e8;
+        --wiki-glass-fill: light-dark(rgba(248,255,253,.7),rgba(34,48,58,.78));
+        --wiki-glass-highlight: light-dark(rgba(255,255,255,.88),rgba(171,235,231,.10));
+        --wiki-glass-rim: light-dark(rgba(255,255,255,0.75),rgba(255,255,255,0.14));
+        --wiki-glass-wash: light-dark(rgba(147,220,200,.29),rgba(54,109,117,.28));
     }
 }
 *, *::before, *::after { box-sizing: border-box; }
-.wiki-page {
-    margin: 0; padding: 14px clamp(10px, 3.5vw, 32px) 40px;
-    background: var(--wiki-page); color: var(--wiki-text); overflow-wrap: anywhere;
-    font: 16px/1.65 'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+html, body {
+    margin: 0; padding: 0; width: 100%; max-width: 100%; overflow-x: hidden;
+    -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
 }
+.wiki-page {
+    padding: 10px 10px 36px;
+    background: radial-gradient(ellipse at 12% 0, var(--wiki-glass-wash), transparent 540px), var(--wiki-page);
+    color: var(--wiki-text); overflow-wrap: anywhere;
+    font: 14px/1.62 'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+}
+@media (min-width: 720px) { .wiki-page { padding-inline: clamp(16px, 3.5vw, 32px); } }
 .wiki-content, .cmt { max-width: 960px; margin-inline: auto; min-width: 0; }
 .wiki-page img { max-width: 100%; height: auto; border-radius: 6px; vertical-align: middle; }
+.wiki-page :is(video, audio, pre) { max-width: 100%; }
+.wiki-page pre { white-space: pre-wrap; }
 .wiki-page p { margin: .55em 0; }
 .wiki-page p:empty { min-height: .4em; }
 .wiki-page a { color: var(--wiki-link); }
@@ -823,21 +929,42 @@ private val WIKI_CSS = """
     background: var(--wiki-soft) !important; color: var(--wiki-text) !important;
 }
 .wiki-content [style*="color:" i]:not(.gk-semantic), .wiki-content font[color] { color: inherit !important; }
-.table-scroll {
-    overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; min-width: 0;
-    margin: .8em 0; border: 1px solid var(--wiki-line); border-radius: 12px;
+.wiki-page [style*="width" i] { max-width: 100% !important; }
+.wiki-page [style*="min-width" i] { min-width: 0 !important; }
+.wiki-page table[style]:not(.bv3-matrix), .wiki-page col[style], .wiki-page colgroup[style],
+.wiki-page table[width], .wiki-page col[width], .wiki-page colgroup[width] {
+    width: 100% !important; min-width: 0 !important; max-width: 100% !important;
 }
-.gktable { border-collapse: collapse; width: 100%; text-align: start; }
+.wiki-page td[style], .wiki-page th[style], .wiki-page td[width], .wiki-page th[width] {
+    width: auto !important; min-width: 0 !important; white-space: normal !important;
+}
+.wiki-page .table-scroll {
+    overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; min-width: 0;
+    overscroll-behavior-x: contain; margin: .8em 0;
+}
+.wiki-page .gktable {
+    width: 100%; max-width: 100%; border-collapse: collapse; table-layout: auto; text-align: start;
+}
 .wiki-page .gktable td, .wiki-page .gktable th {
-    border: 1px solid var(--wiki-line); min-width: 108px; padding: 7px 9px; font-size: .9em;
-    vertical-align: middle; overflow-wrap: break-word;
+    border: 1px solid var(--wiki-line); min-width: 0; padding: 6px 6px; font-size: .82rem; line-height: 1.45;
+    vertical-align: middle; word-break: break-word; overflow-wrap: anywhere;
 }
 .gktable th { background: var(--wiki-soft); color: var(--wiki-text); text-align: start; }
-.gktable img { max-width: 160px; }
-.wiki-page .hl, .wiki-page .fold, .wiki-page .array-card {
+.wiki-page .gktable img { max-width: min(160px, 100%); }
+.wiki-page .hl, .wiki-page .fold, .wiki-page .gk-fold, .wiki-page .array-card {
     margin: .8em 0; padding: 10px 12px; border: 1px solid var(--wiki-line);
     background: var(--wiki-card); color: var(--wiki-text); border-radius: 14px; min-width: 0;
 }
+.wiki-page .fold, .wiki-page .gk-fold, .wiki-page .gk-tabs, .wiki-page .table-scroll, .wiki-page .tj-card {
+    background: linear-gradient(145deg, var(--wiki-glass-highlight), transparent 58%), var(--wiki-glass-fill);
+    border: 1px solid var(--wiki-glass-rim); border-radius: 18px; box-shadow: var(--wiki-glass-shadow);
+}
+.wiki-page .gk-tabs { padding: 8px; min-width: 0; }
+.gk-tabs-bar {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; max-width: 100%;
+    white-space: normal;
+}
+.gk-tabs-bar > :is(button, a, label) { padding: 5px 10px; font-size: .78rem; max-width: 100%; }
 .wiki-page .hl { display: flex; gap: 8px; background: var(--wiki-soft); border-inline-start: 4px solid var(--wiki-accent); }
 .hl-e { flex: none; }
 .wiki-page .array-card { background: var(--wiki-gold-bg); color: var(--wiki-gold); }
@@ -872,11 +999,11 @@ private val WIKI_CSS = """
 .tp-e { font-size: .86em; color: var(--wiki-muted); }
 .wiki-chip {
     display: inline-flex; align-items: center; gap: 4px; background: var(--wiki-soft); color: var(--wiki-text);
-    border-radius: 999px; padding: 3px 8px; font-size: 12px; line-height: 1.3;
+    min-width: 0; max-width: 100%; border-radius: 999px; padding: 3px 8px; font-size: 12px; line-height: 1.3;
 }
 .wiki-chip.is-accent { background: var(--wiki-accent); color: var(--wiki-on-accent); font-weight: 700; }
 .wiki-chip.is-gold { background: var(--wiki-gold-bg); color: var(--wiki-gold); font-weight: 750; }
-.wiki-chip img { width: 17px; height: 17px; object-fit: contain; }
+.wiki-chip img { width: 17px; height: 17px; object-fit: contain; flex: none; }
 .cmt { border-top: 1px solid var(--wiki-line); margin-top: 1.8em; padding-top: .75em; }
 .cmt-h { font-weight: 750; margin-bottom: .4em; }
 .c-i { display: flex; gap: 10px; padding: .6em 0; border-bottom: 1px solid var(--wiki-line); }
@@ -1294,11 +1421,12 @@ internal object GamekeeDossierRenderer {
     private val VOICE_LABEL = Regex("""语音\s*\d+""")
 
     val css = """
-.tj-dossier { max-width: 760px; margin-inline: auto; }
+.tj-dossier { width: 100%; max-width: 760px; min-width: 0; margin-inline: auto; }
 .tj-overview, .tj-costume-head {
     display: flex; align-items: center; gap: clamp(10px, 3vw, 20px); min-width: 0;
-    border: 1px solid var(--wiki-line); border-radius: 18px; padding: clamp(10px, 3vw, 20px);
-    background: linear-gradient(145deg,var(--wiki-soft),var(--wiki-card) 65%);
+    border: 1px solid var(--wiki-glass-rim); border-radius: 18px; padding: clamp(10px, 3vw, 20px);
+    background: linear-gradient(145deg, var(--wiki-glass-highlight), transparent 58%), var(--wiki-glass-fill);
+    box-shadow: var(--wiki-glass-shadow);
 }
 .tj-overview .tj-avatar { width: clamp(64px, 22vw, 122px); aspect-ratio: 3/4; object-fit: cover; align-self: start;
     flex: none; border: 1px solid var(--wiki-line); border-radius: 11px; background: var(--wiki-soft); }
@@ -1308,24 +1436,26 @@ internal object GamekeeDossierRenderer {
 .tj-overview h1 { margin: 4px 0 0; font: 750 clamp(18px, 5.8vw, 32px)/1.2 'Noto Serif SC',Georgia,serif; }
 .tj-overview .tj-english { font: italic 15px/1.3 Georgia,serif; margin: 4px 0; color: var(--wiki-muted); }
 .tj-stars { color: var(--wiki-gold); letter-spacing: .15em; margin: 4px 0; }
-.tj-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.tj-card { background: var(--wiki-card); border: 1px solid var(--wiki-line); border-radius: 15px;
-    padding: clamp(10px, 2.8vw, 18px); margin: 10px 0; min-width: 0; }
+.tj-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; min-width: 0; }
+.tj-card { width: 100%; min-width: 0; padding: clamp(10px, 2.8vw, 18px); margin: 10px 0; }
 .tj-card h2, .tj-costume-info h2 { font-size: 18px; margin: 4px 0 10px; }
 .tj-card h3, .tj-lore h3 { font-size: 14px; margin: 0 0 6px; }
-.tj-stats { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: 100%; font-variant-numeric: tabular-nums; }
+.tj-stats, .tj-equip, .tj-skill-panel { width: 100%; min-width: 0; font-size: .82rem; }
+.tj-stats { border-collapse: separate; border-spacing: 0; table-layout: fixed; font-variant-numeric: tabular-nums; }
 .wiki-page .tj-stats th, .wiki-page .tj-stats td { border: 0; border-bottom: 1px solid var(--wiki-line) !important;
-    padding: 6px 3px; font-size: clamp(10px,3.35vw,14px); text-align: center; }
+    padding: 6px 3px; min-width: 0; font-size: .82rem; line-height: 1.45; text-align: center; overflow-wrap: anywhere; }
 .tj-stats th:first-child { width: 31%; text-align: start; }
 .tj-stats thead th { background: var(--wiki-soft); }
 .tj-stats th:last-child, .tj-stats td:last-child { background: var(--wiki-gold-bg); color: var(--wiki-gold); font-weight: 750; }
 .tj-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
-.tj-mini, .tj-skill-panel, .tj-effects li { padding: 9px; background: var(--wiki-soft); border-radius: 10px; font-size: .88em; }
+.tj-mini, .tj-skill-panel, .tj-effects li { padding: 9px; background: var(--wiki-soft); border-radius: 10px; min-width: 0; }
+.tj-mini, .tj-effects li { font-size: .82rem; }
 .tj-mini .wiki-chip, .tj-skill-panel .wiki-chip:not(.is-accent) { background: var(--wiki-card); }
-.tj-facts { display: grid; grid-template-columns: minmax(40px,auto) minmax(0,1fr); gap: 5px 8px; margin: 8px 0; }
+.tj-facts { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,3fr); gap: 5px 8px; margin: 8px 0; }
 .tj-facts dt { color: var(--wiki-muted); font-size: .9em; }
 .tj-facts dd { margin: 0; }
 .tj-equip, .tj-skill-head, .tj-skill-metrics { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tj-equip > div, .tj-skill-head > div, .tj-skill-metrics > div, .tj-potential > div { flex: 1; min-width: 0; }
 .tj-equip .tj-equip-art { width: 76px; height: 88px; object-fit: contain; background: var(--wiki-soft); flex: none; }
 .tj-equip-stat { color: var(--wiki-muted); font-size: .84em; }
 .tj-equip-stat strong { color: var(--wiki-text); }
