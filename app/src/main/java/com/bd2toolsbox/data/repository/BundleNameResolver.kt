@@ -30,12 +30,22 @@ import java.io.File
  *
  * 显示优先级：**用户别名 > 自动命名 > bundle hash**。
  */
-class BundleNameResolver(private val context: Context) {
+class BundleNameResolver(
+    private val context: Context,
+    private val scanQuality: String? = null
+) {
 
     companion object {
         private const val ALIAS_FILENAME = "bundle_aliases.json"
         private const val INDEX_FILENAME = "local_bundle_index.json"
         private const val CHARACTERS_FILENAME = "characters.json"
+
+        internal fun catalogFile(filesDir: File, quality: String): File? {
+            val prefix = "catalog_${if (quality == "SD") "SD" else "HD"}_"
+            return filesDir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(".json") }
+                ?.maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy { it.name })
+        }
     }
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
@@ -86,7 +96,7 @@ class BundleNameResolver(private val context: Context) {
         hintsLoadAttempted = true
         // 画质：HD 与 SD 的过场包目录名实测完全一致（168/168 同 hex），
         // 所以这里读用户设置只是为了让日志/缓存文件对上，不影响结果
-        val quality = try {
+        val quality = scanQuality ?: try {
             context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
                 .getString("selected_quality", "HD") ?: "HD"
         } catch (e: Exception) {

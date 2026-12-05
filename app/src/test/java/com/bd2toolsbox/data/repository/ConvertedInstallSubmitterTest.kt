@@ -153,7 +153,7 @@ class ConvertedInstallSubmitterTest {
     }
 
     /**
-     * **提交目标没有完整的 recoveryFacts 时直接拒绝，不调 replaceTarget，标记需核对。**
+     * **提交目标没有完整的 recoveryFacts 时直接拒绝，不调 replaceTarget，不产生待核对记录。**
      */
     @Test
     fun anIncompleteRecoveryFactsBlocksSubmitWithoutInvokingReplaceTarget() = runBlocking {
@@ -172,7 +172,8 @@ class ConvertedInstallSubmitterTest {
         assertFalse("不完整的 facts 不许记账", commitCalled)
         assertFalse("文件没换", result.filesReplaced)
         assertNotNull("被拒绝必须带错", result.error)
-        assertTrue("不完整 facts 导致中断，需标记核对", result.requiresReconciliation)
+        assertFalse("写前已拒绝，无需核对", result.requiresReconciliation)
+        assertEquals(JournalRead.Absent, readJournal())
         assertEquals(OperationErrorKind.INVALID_INPUT, result.error!!.kind)
     }
 
@@ -237,6 +238,7 @@ class ConvertedInstallSubmitterTest {
         assertFalse("在途时不许记账", commitCalled)
         assertFalse("被门禁拒绝时文件没换", result.filesReplaced)
         assertNotNull("被拒绝必须带错误", result.error)
+        assertFalse("普通重入不应提示核对", result.requiresReconciliation)
     }
 
     // --------------------------------------------------- replaceTarget 返回 false

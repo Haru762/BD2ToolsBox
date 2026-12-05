@@ -10,19 +10,33 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** T31：兑换结局/汇总与 ViewModel 提交控制的 JVM 验证。 */
+@OptIn(ExperimentalCoroutinesApi::class)
 class CdkViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
 
-    @After fun teardown() = unmockkAll()
+    @Before fun setup() = Dispatchers.setMain(dispatcher)
+
+    @After fun teardown() {
+        unmockkAll()
+        Dispatchers.resetMain()
+    }
 
     private fun outcome(
         success: Boolean = false,
@@ -114,18 +128,18 @@ class CdkViewModelTest {
         val repo = mockk<Bd2RedeemRepository>(relaxed = true)
         every { repo.savedUserIds() } returns listOf("user")
         every { repo.loadHistory() } returns emptyList()
-        every { repo.autoDoneCodes(any()) } returns emptySet()
-        every { repo.historyCodes(any()) } returns emptySet()
+        every { repo.tryStartStartupRedemption() } returns false
+        every { repo.codeSettlements(any()) } returns emptyMap()
         return repo
     }
 
-    @Test fun redeemAllPublishesSummaryFromOutcomes() = runTest {
+    @Test fun redeemAllPublishesSummaryFromOutcomes() = runTest(dispatcher) {
         val repo = repo()
-        coEvery { repo.autoRedeem(any()) } returns listOf(
+        coEvery { repo.redeemAutoBatch(any()) } returns BatchRedeemSummary.fromOutcomes(listOf(
             "user" to outcome(success = true),
             "user" to outcome(retryable = false, errorCode = "InvalidCode")
-        )
-        val vm = CdkViewModel(repo, gamekee())
+        ))
+        val vm = CdkViewModel(repo, gamekee(), dispatcher)
         val summary = vm.redeemAll(listOf(item("A"), item("B")))
         assertEquals(1, summary.successCount)
         assertEquals(1, summary.terminalFailureCount)
@@ -133,19 +147,19 @@ class CdkViewModelTest {
         assertFalse(vm.ui.value.batchRedeeming)
     }
 
-    @Test fun concurrentSubmitsDoNotInterleave() = runTest {
+    @Test fun concurrentSubmitsDoNotInterleave() = runTest(dispatcher) {
         val repo = repo()
         val gate = CompletableDeferred<Unit>()
         var active = 0
         var maxActive = 0
-        coEvery { repo.autoRedeem(any()) } coAnswers {
+        coEvery { repo.redeemAutoBatch(any()) } coAnswers {
             active++
             if (active > maxActive) maxActive = active
             gate.await()
             active--
-            emptyList()
+            BatchRedeemSummary(emptyList())
         }
-        val vm = CdkViewModel(repo, gamekee())
+        val vm = CdkViewModel(repo, gamekee(), dispatcher)
         val first = async { vm.redeemAll(listOf(item("A"))) }
         val second = async { vm.redeemAll(listOf(item("B"))) }
         // 让两个协程都到达互斥锁
@@ -154,13 +168,13 @@ class CdkViewModelTest {
         first.await()
         second.await()
         assertEquals("同一时刻只能有一次提交在跑", 1, maxActive)
-        coVerify(exactly = 2) { repo.autoRedeem(any()) }
+        coVerify(exactly = 2) { repo.redeemAutoBatch(any()) }
     }
 
-    @Test fun repositoryFailureIsSurfacedNotSwallowed() = runTest {
+    @Test fun repositoryFailureIsSurfacedNotSwallowed() = runTest(dispatcher) {
         val repo = repo()
-        coEvery { repo.autoRedeem(any()) } throws RuntimeException("network down")
-        val vm = CdkViewModel(repo, gamekee())
+        coEvery { repo.redeemAutoBatch(any()) } throws RuntimeException("network down")
+        val vm = CdkViewModel(repo, gamekee(), dispatcher)
         try {
             vm.redeemAll(listOf(item("A")))
             org.junit.Assert.fail("异常必须上抛")
@@ -171,13 +185,13 @@ class CdkViewModelTest {
     }
     // ------------------------------------------------- T45：账号维度结果
 
-    @Test fun perAccountBreakdownIsPublishedFromOutcomes() = runTest {
+    @Test fun perAccountBreakdownIsPublishedFromOutcomes() = runTest(dispatcher) {
         val repo = repo()
-        coEvery { repo.autoRedeem(any()) } returns listOf(
+        coEvery { repo.redeemAutoBatch(any()) } returns BatchRedeemSummary.fromOutcomes(listOf(
             "alice" to outcome(retryable = false, errorCode = "InvalidCode"),
             "bob" to outcome(retryable = false, errorCode = "InvalidCode")
-        )
-        val vm = CdkViewModel(repo, gamekee())
+        ))
+        val vm = CdkViewModel(repo, gamekee(), dispatcher)
         vm.redeemAll(listOf(item("A")))
         val batch = vm.ui.value.lastBatch
         assertNotNull("必须留下账号维度结果", batch)
@@ -193,13 +207,13 @@ class CdkViewModelTest {
         assertFalse(vm.ui.value.canRetry)
     }
 
-    @Test fun perAccountBreakdownKeepsAccurateCountsForMixedResult() = runTest {
+    @Test fun perAccountBreakdownKeepsAccurateCountsForMixedResult() = runTest(dispatcher) {
         val repo = repo()
-        coEvery { repo.autoRedeem(any()) } returns listOf(
+        coEvery { repo.redeemAutoBatch(any()) } returns BatchRedeemSummary.fromOutcomes(listOf(
             "alice" to outcome(success = true),
             "bob" to outcome(retryable = true, errorCode = "Timeout")
-        )
-        val vm = CdkViewModel(repo, gamekee())
+        ))
+        val vm = CdkViewModel(repo, gamekee(), dispatcher)
         vm.redeemAll(listOf(item("A")))
         val batch = requireNotNull(vm.ui.value.lastBatch)
         val byId = batch.perAccount.associateBy { it.accountId }
@@ -211,16 +225,47 @@ class CdkViewModelTest {
         assertEquals("部分成功", batch.aggregate.resultLabel())
     }
 
-    @Test fun unknownResultsKeepTheEntryRetryable() = runTest {
+    @Test fun unknownResultsKeepTheEntryRetryable() = runTest(dispatcher) {
         val repo = repo()
-        coEvery { repo.autoRedeem(any()) } returns listOf(
+        coEvery { repo.redeemAutoBatch(any()) } returns BatchRedeemSummary.fromOutcomes(listOf(
             "alice" to outcome(retryable = true, errorCode = "UnknownResult")
-        )
-        val vm = CdkViewModel(repo, gamekee())
+        ))
+        val vm = CdkViewModel(repo, gamekee(), dispatcher)
         vm.redeemAll(listOf(item("A")))
         val batch = requireNotNull(vm.ui.value.lastBatch)
         assertEquals("结果未知", batch.perAccount.single().label())
         assertTrue(batch.canRetry)
         assertFalse("未知不得被当成已兑换", batch.aggregate.allRedeemed)
+    }
+    @Test fun startupRedemptionRunsSilentlyAndPublishesOnlyNewSuccesses() = runTest(dispatcher) {
+        val repo = repo()
+        val games = gamekee()
+        val items = listOf(item("CODE"))
+        val reply = CompletableDeferred<List<Pair<String, RedeemOutcome>>>()
+        every { repo.tryStartStartupRedemption() } returnsMany listOf(true, false)
+        coEvery { games.loadCdk() } returns items
+        coEvery { repo.autoRedeem(items) } coAnswers { reply.await() }
+        val vm = CdkViewModel(repo, games, dispatcher)
+        vm.silentAutoRedeemOnStartup()
+        dispatcher.scheduler.runCurrent()
+        assertFalse(vm.ui.value.busy)
+        assertNull(vm.startupRedeemNotice.value)
+        reply.complete(listOf("alice" to outcome(success = true), "bob" to outcome(success = true)))
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals("已自动兑换 1 个新兑换码", vm.startupRedeemNotice.value)
+        assertEquals(0, vm.ui.value.lastSummary.total)
+        vm.consumeStartupRedeemNotice()
+        assertNull(vm.startupRedeemNotice.value)
+        coVerify(exactly = 1) { repo.autoRedeem(items) }
+    }
+
+    @Test fun manualCodesPublishPerAccountResults() = runTest(dispatcher) {
+        val repo = repo()
+        val raw = "Alpha, bravo\nAlpha"
+        val results = BatchRedeemSummary(listOf(AccountRedeemResult("alice", "alice", RedeemSummary(successCount = 2))))
+        coEvery { repo.redeemManualCodes(raw) } returns results
+        val vm = CdkViewModel(repo, gamekee(), dispatcher)
+        assertEquals(results, vm.redeemManualCodes(raw))
+        assertEquals(results, vm.ui.value.lastBatch)
     }
 }

@@ -1,11 +1,14 @@
 package com.bd2toolsbox.ui.components
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 
 /**
  * 统一结果/确认弹窗（T41）。
@@ -31,10 +34,21 @@ fun AppDialog(
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = modifier,
-        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        shape = RoundedCornerShape(24.dp),
+        containerColor = scheme.surfaceContainerHigh.copy(alpha = 1f),
+        titleContentColor = scheme.onSurface,
+        textContentColor = scheme.onSurfaceVariant,
+        title = {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
         text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
             if (onRetry != null) {

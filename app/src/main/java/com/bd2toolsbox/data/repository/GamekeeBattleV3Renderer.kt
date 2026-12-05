@@ -1,1223 +1,551 @@
 package com.bd2toolsbox.data.repository
 
-import kotlinx.serialization.json.Json
+import com.bd2toolsbox.data.remote.GamekeeApi
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
-/**
- * GameKee v3 阵容模拟器组件（`/v1/bd2Battle/detail`）的移动端优先（Mobile-First）渲染器。
- *
- * 数据层：严格通过 [GamekeeBattleRoleCatalog]（官方 `bd2roles/data.json`）按 `name_code` 精确还原
- * 角色、服装、九宫格攻击范围图、技能图标、击退图标、SP/CD 与技能说明。
- *
- * 视觉与交互层（针对手机竖屏 360dp~412dp 深度重构）：
- * 1. **外层阵容卡（`.user-lineup-card`）**：
- *    - 顶栏显示阵容类型徽章、Boss 标签、最高伤害与排轴状态；
- *    - 5 列（公会战 7 列）完整 1:1 圆角头像卡（带五属性渐变底色、左上突破徽章、右上属性/物魔图标、底部角色名与服装名）；
- *    - 底部全宽展开条一键展开/收起二级详情面板（面板底部同步提供一键收起按钮）。
- * 2. **二级详情面板（上下流式布局，告别 PC 左右硬挤）**：
- *    - 顶部分段控制器：`[站位与攻击顺序 | 服装出手顺序 | 角色属性与装备]`；
- *    - **站位与攻击顺序**：横向回合轴（`第 1 回合` / `第 3 回合`… + `余 X SP` + `先发制人/调站位/调顺序`）→
- *      上方居中大尺寸 3×4（或 5×5）战术棋盘（格内直接展示出手顺位 `①~⑤`、突破等级、潜能角标、右下九宫格攻击范围缩略图与底部 SP 菱形星标）→
- *      下方按出手顺序 `1 → 5` 排列的横向行动流卡片（含头像、角色·服装名、动作/爆发徽章、右侧九宫格攻击范围图与可展开技能说明）；
- *    - **服装出手顺序**：首列冻结（Sticky）角色头像与名称 + 右侧可横滑的全回合技能矩阵；
- *    - **角色属性与装备**：现代资料卡片化展示 8 项核心面板、持有服装与 5 件装备词条。
- */
+/** Restores the compact v3 payload, then renders a script-free lineup and tactical drawer. */
 internal object GamekeeBattleV3Renderer {
+    private data class Portrait(
+        val contentId: Long?, val style: Int?, val name: String, val costume: String,
+        val element: String, val elementIcon: String?, val art: String?, val level: Int?, val stars: Int?
+    ) {
+        val href: String? get() = contentId?.let { roleHref(it, style) }
+    }
 
-    private data class CostumeInfo(
-        val id: Int,
-        val nameCn: String,
-        val level: Int,
-        val potentialNum: Int,
-        val skillPotentialNum: Int,
-        val icon: String?
+    private data class Action(
+        val key: String, val actor: Portrait, val slot: Int?, val order: Int, val type: String, val isPet: Boolean, val firstStrike: Boolean,
+        val burst: Int?, val chain: Int?, val castArt: String?, val icon: String?, val range: String?, val skillName: String,
+        val description: String, val sp: Int?, val recovery: Int?, val cd: Int?
+    ) {
+        val acts get() = type !in setOf("not", "standby", "wait", "dead", "")
+        val label: String get() = when (type) {
+            "skills" -> actor.costume.ifBlank { skillName.ifBlank { "技能" } }
+            "damage", "attack" -> "普通攻击"
+            "repel" -> "击退"
+            "chain", "link", "combo", "assist" -> "连携"
+            "dead" -> "无法战斗"
+            else -> "待机"
+        }
+    }
+
+    private data class Round(
+        val actors: List<Action>, val leftSp: Int?, val usedSp: Int?, val note: String, val bossAction: String
     )
 
-    private data class EquipOption(
-        val statType: Int,
-        val value: Double,
-        val isPercent: Boolean
+    private data class Team(val portraits: List<Portrait>, val rounds: List<Round>, val roundTotal: Int)
+
+    private data class Costume(
+        val id: Int?, val nameCode: String?, val name: String, val level: Int?, val potential: Int?, val icon: String?
     )
 
-    private data class EquipInfo(
-        val name: String,
-        val level: Int,
-        val slotType: Int,
-        val mainOptions: List<EquipOption>,
-        val subOptions: List<EquipOption>,
-        val privateOptions: List<EquipOption>
+    private data class Panel(
+        val name: String, val level: Int?, val awakened: Boolean, val imprint: List<Int>, val stats: List<Pair<String, String>>,
+        val costumes: List<Costume>, val equipment: List<Equipment>, val note: String
     )
 
-    private data class CharacterPanel(
-        val contentId: String,
-        val name: String,
-        val level: Int,
-        val element: Int,
-        val avatarName: String,
-        val awake: Boolean,
-        val imprint1: Int,
-        val imprint2: Int,
-        val imprint3: Int,
-        val health: Double,
-        val physicalDamage: Double,
-        val magicDamage: Double,
-        val criticalChance: Double,
-        val criticalDamage: Double,
-        val elementDamage: Double,
-        val physicalDefense: Double,
-        val magicDefense: Double,
-        val elementResistance: Double,
-        val costumesByOrder: List<CostumeInfo>,
-        val equipments: List<EquipInfo>
-    )
+    private data class Equipment(val name: String, val level: Int?, val options: List<Pair<String, String>>)
 
-    private data class RestoredMember(
-        val uniqueKey: String,
-        val type: String, // "role" or "pet"
-        val contentId: String,
-        val nameCode: String,
-        val styleIdx: Int,
-        val charName: String,
-        val skinName: String,
-        val attr: String,
-        val damage: String,
-        val starInt: Int,
-        val currentLevel: Int?,
-        val currentPotential: Int,
-        val actionType: String, // "skills", "damage", "repel", "not"
-        val memberIndex: Int,
-        val memberPosition: Int,
-        val firstRoundEnabled: Boolean,
-        val chooseBurst: Int?,
-        val coverUrl: String?,
-        val skillCastUrl: String?,
-        val skillIconUrl: String?,
-        val rangeIconUrl: String?,
-        val spCost: Int,
-        val cdTurns: Int,
-        val skillDesc: String
-    )
-
-    private data class RestoredRound(
-        val members: List<RestoredMember>,
-        val spRemaining: Int?,
-        val bossAction: String?
-    )
-
-    private data class RestoredTeam(
-        val roundTotal: Int,
-        val rounds: List<RestoredRound>
-    )
-
-    fun render(battleId: Long, data: JsonObject): String {
-        GamekeeBattleRoleCatalog.ensureLoaded()
-
-        val title = data.str("title").ifBlank { "阵容组件 #$battleId" }
-        val desc = data.str("desc")
-        val lineupType = data.int("type") ?: 2 // 1=通用阵容, 2=魔兽阵容, 3=公会战阵容
-        val isRow = data.int("is_row") == 1 || data.bool("is_row") == true
-        val likes = data.int("like_count") ?: 0
-        val views = data.int("view_count") ?: 0
-        val updatedAt = data.long("updated_at") ?: 0L
-        val maxDamageRaw = data.obj("statistics_info")?.str("max_damage")?.ifBlank { null }
-            ?: data.str("max_damage").ifBlank { null }
-        val maxDamageText = formatStatisticNumber(maxDamageRaw)
-
-        val bossObj = data.obj("boss")
-        val bossName = bossObj?.str("name").orEmpty()
-        val bossAttr = bossObj?.str("attr").orEmpty()
-        val bossIcon = absolutize(bossObj?.str("icon"))
-
-        val userObj = data.obj("user")
-        val userName = userObj?.str("username").orEmpty()
-        val userAvatar = absolutize(userObj?.str("avatar"))
-
+    fun render(battleId: Long, data: JsonObject, catalog: GamekeeBattleRoleCatalog.Snapshot = GamekeeBattleRoleCatalog.load()): String {
         val panels = parsePanels(data.obj("panel"))
-
-        val teamFallbackAvatar = HashMap<String, String>()
-        val charFallbackAttr = HashMap<String, String>()
-        val charFallbackDamage = HashMap<String, String>()
-        val teams = data.arr("team") ?: JsonArray(emptyList())
-        teams.forEach { teamEl ->
-            teamEl.arrOrNull()?.forEach { mEl ->
-                val m = mEl.objOrNull() ?: return@forEach
-                val nc = m.str("name_code")
-                val av = absolutize(m.str("avatar"))
-                if (nc.isNotBlank() && av != null) teamFallbackAvatar[nc] = av
-                val cid = nc.substringBefore('-')
-                val attr = m.str("attr")
-                val dmg = m.str("damage")
-                if (cid.isNotBlank() && attr.isNotBlank()) charFallbackAttr[cid] = attr
-                if (cid.isNotBlank() && dmg.isNotBlank()) charFallbackDamage[cid] = dmg
-            }
+        val teams = restoreTeams(data, catalog, panels)
+        require(teams.isNotEmpty()) { "v3 阵容缺少队伍数据" }
+        val title = data.text("title").orEmpty().ifBlank { "阵容组件 #$battleId" }
+        val description = data.text("desc").orEmpty()
+        val kind = data.int("type") ?: 2
+        val typeName = when (kind) {
+            1 -> "通用阵容"
+            2 -> "魔兽阵容"
+            3 -> "公会战阵容"
+            else -> "推荐阵容"
         }
+        val boss = data.obj("boss")
+        val bossName = boss?.text("name").orEmpty()
+        val bossLabel = listOfNotNull(
+            bossName.takeIf(String::isNotBlank),
+            boss?.text("attr")?.takeIf { it.isNotBlank() && !bossName.contains(it) }
+        ).joinToString(" · ")
+        val author = data.obj("user") ?: data.obj("author")
+        val userName = (author?.text("username") ?: author?.text("name")).orEmpty()
+        val modal = "bv3_m_$battleId"
+        val teamGroup = "bv3_team_$battleId"
 
-        val restoredTeams = restoreTeams(
-            rawContent = data["content"],
-            panels = panels,
-            teamFallbackAvatar = teamFallbackAvatar,
-            charFallbackAttr = charFallbackAttr,
-            charFallbackDamage = charFallbackDamage
-        )
-
-        val sb = StringBuilder()
-        sb.append("<div class=\"gk-lineup-card user-lineup-card view battle battle-v3\">")
-
-        // ---- 1. 顶部元信息与标题区 ----
-        val (typeTagText, typeTagClass) = when (lineupType) {
-            1 -> "通用阵容" to "is-main"
-            2 -> "魔兽阵容" to "is-warcraft"
-            3 -> "公会战阵容" to "is-guild"
-            else -> "推荐阵容" to ""
-        }
-        sb.append("<div class=\"card-header\"><div class=\"line\"><div class=\"left\">")
-        sb.append("<span class=\"type-tag ").append(typeTagClass).append("\">")
-            .append(esc(typeTagText)).append("</span>")
-        if ((lineupType == 2 || lineupType == 3) && bossName.isNotBlank()) {
-            sb.append("<span class=\"gk-boss-chip\">")
-            if (bossIcon != null) {
-                sb.append("<img src=\"").append(esc(bossIcon)).append("\" alt=\"\" loading=\"lazy\">")
-            }
-            sb.append(esc(bossName))
-            if (bossAttr.isNotBlank()) sb.append("·").append(esc(bossAttr))
-            sb.append("</span>")
-        }
-        if (maxDamageText.isNotBlank() && maxDamageText != "0") {
-            sb.append("<span class=\"gk-dmg-chip\">🔥 ").append(esc(maxDamageText)).append("</span>")
-        }
-        sb.append("</div><span class=\"update-time\">")
-        if (updatedAt > 0L) {
-            sb.append(esc(formatDate(updatedAt)))
-        } else if (likes > 0) {
-            sb.append("👍 ").append(likes)
-        }
-        sb.append("</span></div>")
-        sb.append("<div class=\"gk-card-title-row\"><span class=\"b-title\">")
-            .append(esc(title)).append("</span>")
-        sb.append("<span class=\"gk-arrange-badge").append(if (isRow) " is-arranged" else "")
-            .append("\">").append(if (isRow) "已排轴" else "阵容推荐").append("</span>")
-        sb.append("</div></div>")
-
-        // ---- 2. 队伍成员网格（完整 1:1 高清圆角头像 + 底部双行名称） ----
-        val isBtype3 = lineupType == 3
-        teams.forEachIndexed { ti, teamEl ->
-            val members = teamEl.arrOrNull()?.mapNotNull { it.objOrNull() }
-                ?.filter { it.str("type") != "pet" && it.str("star") != "pet" }
-                .orEmpty()
-            if (members.isEmpty()) return@forEachIndexed
-
-            sb.append("<div class=\"group-row\">")
+        return buildString {
+            append("<section class=\"bv3-lineup\">")
+            append("<input type=\"checkbox\" class=\"bv3-modal-toggle\" id=\"").append(modal).append("\">")
             if (teams.size > 1) {
-                sb.append("<div class=\"group-title\">队伍 ").append(ti + 1).append("</div>")
+                teams.indices.forEach { index ->
+                    append("<input type=\"radio\" class=\"bv3-team-toggle\" name=\"").append(teamGroup)
+                        .append("\" id=\"").append(teamGroup).append('_').append(index).append("\" data-team=\"").append(index).append('"')
+                    if (index == 0) append(" checked")
+                    append('>')
+                }
+                append(teamCss(teams.size))
             }
-            sb.append("<div class=\"avatar-list").append(if (isBtype3) " is-btype-3" else "").append("\">")
-            for (m in members) {
-                val nameCode = m.str("name_code")
-                val cid = nameCode.substringBefore('-')
-                val styleIdx = nameCode.substringAfter('-', "1").toIntOrNull() ?: 1
-                val resolved = resolveSkinMeta(
-                    cid = cid,
-                    nameCode = nameCode,
-                    styleIdx = styleIdx,
-                    panels = panels,
-                    teamFallbackAvatar = teamFallbackAvatar,
-                    charFallbackAttr = charFallbackAttr,
-                    charFallbackDamage = charFallbackDamage
-                )
-                val avatar = absolutize(m.str("avatar")) ?: resolved.icon
-                val attr = m.str("attr").ifBlank { resolved.attr }
-                val dmg = m.str("damage").ifBlank { resolved.damage }
-                val lv = m.int("level") ?: resolved.level
-                val bgClass = GamekeeBattleAssets.attrBgClass(attr)
-                val strenthBadge = GamekeeBattleAssets.strenthBadge(lv)
-                val attrBadge = GamekeeBattleAssets.attrIcon(attr)
-                val dmgBadge = GamekeeBattleAssets.damageIcon(dmg)
-                val href = if (cid.all { it.isDigit() } && cid.isNotBlank()) {
-                    "https://www.gamekee.com/zsca2/tj/$cid.html?style=$styleIdx"
-                } else null
-
-                if (href != null) {
-                    sb.append("<a class=\"gk-role-cell\" href=\"").append(esc(href)).append("\">")
-                } else {
-                    sb.append("<div class=\"gk-role-cell\">")
-                }
-                sb.append("<div class=\"avatar-item ").append(bgClass).append("\">")
-                if (avatar != null) {
-                    sb.append("<img class=\"avatar\" src=\"").append(esc(avatar))
-                        .append("\" alt=\"").append(esc(resolved.charName)).append("\" loading=\"lazy\">")
-                } else {
-                    sb.append("<div class=\"avatar b-av-e\">?</div>")
-                }
-                if (strenthBadge.isNotEmpty()) {
-                    sb.append("<img class=\"gk-cell-strenth\" src=\"").append(strenthBadge).append("\" alt=\"+$lv\">")
-                }
-                sb.append("<div class=\"tag-box\">")
-                if (attrBadge.isNotEmpty()) {
-                    sb.append("<div class=\"role-attr-icon-box\"><img src=\"").append(attrBadge)
-                        .append("\" alt=\"").append(esc(attr)).append("\"></div>")
-                }
-                if (dmgBadge.isNotEmpty()) {
-                    sb.append("<div class=\"damage-type-icon-box\"><img class=\"filter\" src=\"")
-                        .append(dmgBadge).append("\" alt=\"").append(esc(dmg)).append("\"></div>")
-                }
-                sb.append("</div></div>")
-                if (resolved.charName.isNotBlank()) {
-                    sb.append("<span class=\"b-v3-cname\">").append(esc(resolved.charName)).append("</span>")
-                }
-                if (resolved.skinName.isNotBlank()) {
-                    sb.append("<span class=\"b-v3-sname\">").append(esc(resolved.skinName)).append("</span>")
-                }
-                if (href != null) sb.append("</a>") else sb.append("</div>")
+            append("<article class=\"bv3-summary\"><header class=\"bv3-summary-head\"><div class=\"bv3-heading\">")
+            append("<div class=\"bv3-kicker\">").append(typeName).append(" <span> / </span> LINEUP</div><h3>")
+                .append(esc(title)).append("</h3>")
+            if (userName.isNotBlank() || bossLabel.isNotBlank()) {
+                append("<div class=\"bv3-byline\">")
+                wikiImage(wikiUrl(author?.text("avatar")), "bv3-author")
+                append(esc(listOf(userName, bossLabel).filter(String::isNotBlank).joinToString(" · "))).append("</div>")
             }
-            sb.append("</div></div>")
-        }
-
-        // ---- 3. 打法与轴说明 (.desc) ----
-        if (desc.isNotBlank()) {
-            sb.append("<div class=\"desc b-desc\">").append(esc(desc).replace("\n", "<br>")).append("</div>")
-        }
-
-        // ---- 4. 作者与互动底栏 ----
-        if (userName.isNotBlank() || likes > 0 || views > 0) {
-            sb.append("<div class=\"bottom-line\"><div class=\"left-bottom\">")
-            if (userAvatar != null) {
-                sb.append("<img class=\"avatar\" src=\"").append(esc(userAvatar)).append("\" alt=\"\" loading=\"lazy\">")
+            append("</div><label for=\"").append(modal).append("\" class=\"bv3-open-btn\">查看回合轴 &#x25B8;</label></header>")
+            appendTeamLabels(teams.size, teamGroup)
+            teams.forEachIndexed { index, team ->
+                teamPanel(teams.size, index) {
+                    appendPortraits(team.portraits, modal)
+                    val first = team.rounds.firstOrNull()
+                    if (first != null) {
+                        append("<div class=\"bv3-summary-meta\">").append(team.rounds.size).append(" 个行动回合")
+                        first.leftSp?.let { append(" · 首回合余 ").append(it).append(" SP") }
+                        append("</div>")
+                    }
+                }
             }
-            if (userName.isNotBlank()) {
-                sb.append("<span class=\"name\">").append(esc(userName)).append("</span>")
-            }
-            sb.append("</div><div class=\"right-like\">")
-            if (likes > 0) sb.append("<span class=\"num\">👍 ").append(likes).append("</span>")
-            if (views > 0) sb.append("<span class=\"num\">👁 ").append(views).append("</span>")
-            sb.append("</div></div>")
-        }
-
-        // ---- 5. 二级详情面板（移动端上下流式交互） ----
-        if (restoredTeams.isNotEmpty() || panels.isNotEmpty()) {
-            val totalRounds = restoredTeams.sumOf { it.rounds.size }
-            sb.append("<details class=\"b-v3-detail\"><summary class=\"b-v3-summary\">")
-            sb.append("<span>⚔️ 展开阵容详情与回合轴（")
-            if (restoredTeams.size > 1) sb.append(restoredTeams.size).append(" 队 · ")
-            if (totalRounds > 0) sb.append(totalRounds).append(" 回合")
-            if (panels.isNotEmpty()) sb.append(" · ").append(panels.size).append(" 人练度面板")
-            sb.append("）</span><span class=\"gk-summary-arrow\">▾</span></summary>")
-
-            sb.append("<div class=\"gk-detail-wrap\">")
-            if (restoredTeams.isNotEmpty()) {
-                appendLineupDetailTeams(sb, battleId, lineupType, restoredTeams, panels, teams)
-            } else if (panels.isNotEmpty()) {
-                appendCharacterPanels(sb, battleId, panels, teams)
-            }
-            sb.append("<div class=\"gk-collapse-bottom\" onclick=\"var d=this.closest('.b-v3-detail');if(d){d.open=false;d.scrollIntoView({behavior:'smooth',block:'nearest'});}\">")
-                .append("▴ 收起阵容详情</div>")
-            sb.append("</div></details>")
-        }
-
-        sb.append("</div>")
-        return sb.toString()
-    }
-
-    private fun appendLineupDetailTeams(
-        sb: StringBuilder,
-        battleId: Long,
-        lineupType: Int,
-        restoredTeams: List<RestoredTeam>,
-        panels: Map<String, CharacterPanel>,
-        rawTeams: JsonArray
-    ) {
-        if (restoredTeams.size > 1) {
-            val teamGroup = "b3t_$battleId"
-            sb.append("<div class=\"tabs gk-team-tabs\">")
+            if (description.isNotBlank()) append("<p class=\"bv3-excerpt\">").append(wikiText(description)).append("</p>")
+            append("</article>")
+            append("<div class=\"bv3-modal\" role=\"dialog\" aria-modal=\"true\" aria-label=\"").append(esc(title)).append("\">")
+            append("<label class=\"bv3-backdrop\" for=\"").append(modal).append("\" aria-hidden=\"true\"></label>")
+            append("<div class=\"bv3-dialog\"><header class=\"bv3-nav\">")
+            wikiImage(wikiUrl(boss?.text("icon")), "bv3-boss-icon")
+            append("<div class=\"bv3-nav-title\"><small>").append(esc(bossLabel.ifBlank { typeName })).append("</small><strong>")
+                .append(esc(title)).append("</strong></div><label for=\"").append(modal)
+                .append("\" class=\"bv3-close-btn\">&#x2715; 关闭</label></header><div class=\"bv3-dialog-content\">")
+            appendTeamLabels(teams.size, teamGroup)
             var priorRounds = 0
-            restoredTeams.forEachIndexed { tIdx, team ->
-                val tid = "${teamGroup}_$tIdx"
-                sb.append("<input class=\"tr\" type=\"radio\" name=\"").append(teamGroup)
-                    .append("\" id=\"").append(tid).append('"')
-                if (tIdx == 0) sb.append(" checked")
-                sb.append("><label class=\"tl gk-team-tab\" for=\"").append(tid).append("\">队伍 ")
-                    .append(tIdx + 1).append("</label><div class=\"tp gk-team-tp\">")
-                appendSingleTeamDetail(
-                    sb = sb,
-                    battleId = battleId,
-                    teamIdx = tIdx,
-                    lineupType = lineupType,
-                    team = team,
-                    priorRounds = priorRounds,
-                    panels = panels,
-                    rawTeams = rawTeams
-                )
-                sb.append("</div>")
-                priorRounds += team.roundTotal.coerceAtLeast(team.rounds.size)
+            teams.forEachIndexed { index, team ->
+                teamPanel(teams.size, index) {
+                    val group = "bv3_mode_${battleId}_$index"
+                    append("<div class=\"tabs bv3-modes\">")
+                    wikiTab(group, "${group}_1", "站位与出手", true) {
+                        appendRoundTabs(team.rounds, "bv3_round_${battleId}_$index", kind, priorRounds)
+                    }
+                    wikiTab(group, "${group}_2", "全回合服装轴", false) { appendMatrix(team.rounds, priorRounds) }
+                    wikiTab(group, "${group}_3", "练度与配装", false) { appendPanels(team, panels, catalog) }
+                    append("</div>")
+                }
+                priorRounds += team.roundTotal
             }
-            sb.append("</div>")
-        } else {
-            appendSingleTeamDetail(
-                sb = sb,
-                battleId = battleId,
-                teamIdx = 0,
-                lineupType = lineupType,
-                team = restoredTeams[0],
-                priorRounds = 0,
-                panels = panels,
-                rawTeams = rawTeams
-            )
+            if (description.isNotBlank()) {
+                append("<aside class=\"bv3-notes\"><strong>阵容备注</strong><p>").append(wikiText(description)).append("</p></aside>")
+            }
+            append("</div></div></div></section>")
         }
     }
 
-    private fun appendSingleTeamDetail(
-        sb: StringBuilder,
-        battleId: Long,
-        teamIdx: Int,
-        lineupType: Int,
-        team: RestoredTeam,
-        priorRounds: Int,
-        panels: Map<String, CharacterPanel>,
-        rawTeams: JsonArray
-    ) {
-        val modeGroup = "b3mode_${battleId}_$teamIdx"
-        val mode1Id = "${modeGroup}_1"
-        val mode2Id = "${modeGroup}_2"
-        val mode3Id = "${modeGroup}_3"
+    // A cached fragment can be embedded more than once. Namespace control attributes, not user text.
+    private val controlAttribute = Regex("""(\s(?:name|id|for)="bv3_[\w-]+)"""")
+    fun forEmbed(html: String, index: Int): String = controlAttribute.replace(html) { "${it.groupValues[1]}_e$index\"" }
 
-        sb.append("<div class=\"tabs gk-mode-tabs\">")
-        sb.append("<input class=\"tr\" type=\"radio\" name=\"").append(modeGroup)
-            .append("\" id=\"").append(mode1Id).append("\" checked>")
-        sb.append("<label class=\"tl gk-mode-tab\" for=\"").append(mode1Id).append("\">站位与攻击顺序</label>")
-        sb.append("<div class=\"tp gk-mode-tp\">")
-        appendMode1RoundView(sb, battleId, teamIdx, lineupType, team, priorRounds)
-        sb.append("</div>")
-
-        sb.append("<input class=\"tr\" type=\"radio\" name=\"").append(modeGroup)
-            .append("\" id=\"").append(mode2Id).append("\">")
-        sb.append("<label class=\"tl gk-mode-tab\" for=\"").append(mode2Id).append("\">服装出手顺序</label>")
-        sb.append("<div class=\"tp gk-mode-tp\">")
-        appendMode2MatrixView(sb, lineupType, team, priorRounds)
-        sb.append("</div>")
-
-        if (panels.isNotEmpty()) {
-            sb.append("<input class=\"tr\" type=\"radio\" name=\"").append(modeGroup)
-                .append("\" id=\"").append(mode3Id).append("\">")
-            sb.append("<label class=\"tl gk-mode-tab\" for=\"").append(mode3Id)
-                .append("\">角色练度（").append(panels.size).append("）</label>")
-            sb.append("<div class=\"tp gk-mode-tp\">")
-            appendCharacterPanels(sb, battleId * 10 + teamIdx, panels, rawTeams)
-            sb.append("</div>")
+    private fun teamCss(count: Int): String = buildString {
+        append("<style>")
+        // The same team radio owns both the summary and drawer, so opening starts on the selected team.
+        for (index in 0 until count) {
+            val active = ".bv3-lineup > .bv3-team-toggle[data-team='$index']:checked ~ :is(.bv3-summary,.bv3-modal)"
+            append("$active .bv3-team-panel[data-team='$index']{display:block;}")
+            append("$active .bv3-team-label[data-team='$index']{background:var(--wiki-accent)!important;" +
+                "color:var(--wiki-on-accent)!important;border-color:var(--wiki-accent);font-weight:750;}")
         }
-        sb.append("</div>")
+        append("</style>")
     }
 
-    private fun appendMode1RoundView(
-        sb: StringBuilder,
-        battleId: Long,
-        teamIdx: Int,
-        lineupType: Int,
-        team: RestoredTeam,
-        priorRounds: Int
-    ) {
-        val rounds = team.rounds
+    private fun StringBuilder.appendTeamLabels(count: Int, group: String) {
+        if (count <= 1) return
+        append("<div class=\"bv3-team-pills\">")
+        for (index in 0 until count) {
+            append("<label class=\"bv3-team-label\" for=\"").append(group).append('_').append(index)
+                .append("\" data-team=\"").append(index).append("\">").append(index + 1).append("队</label>")
+        }
+        append("</div>")
+    }
+
+    private fun StringBuilder.teamPanel(count: Int, index: Int, render: StringBuilder.() -> Unit) {
+        if (count > 1) append("<div class=\"bv3-team-panel\" data-team=\"").append(index).append("\">")
+        render()
+        if (count > 1) append("</div>")
+    }
+
+    private fun StringBuilder.appendPortraits(portraits: List<Portrait>, modal: String) {
+        if (portraits.isEmpty()) {
+            append("<p class=\"tp-e\">未提供角色列表</p>")
+            return
+        }
+        append("<div class=\"bv3-portraits\">")
+        for (portrait in portraits) {
+            val href = portrait.href
+            val tag = if (href != null) "a" else "label"
+            append('<').append(tag).append(" class=\"bv3-portrait ").append(GamekeeBattleAssets.attrBgClass(portrait.element)).append('"')
+            if (href != null) append(" href=\"").append(esc(href)).append('"') else append(" for=\"").append(modal).append('"')
+            append(" title=\"").append(esc(portrait.name)).append("\">")
+            portraitArt(portrait, "bv3-cover")
+            wikiImage(portrait.elementIcon, "bv3-element", portrait.element)
+            if (portrait.level != null) append("<span class=\"bv3-rank\">+").append(portrait.level).append("</span>")
+            else if (portrait.stars != null) append("<span class=\"bv3-rank\">★").append(portrait.stars).append("</span>")
+            append("<span class=\"bv3-portrait-name\">").append(esc(portrait.name)).append("</span></").append(tag).append('>')
+        }
+        append("</div>")
+    }
+
+    private fun StringBuilder.appendRoundTabs(rounds: List<Round>, group: String, kind: Int, prior: Int) {
         if (rounds.isEmpty()) {
-            sb.append("<p class=\"b-v2-note\">暂无回合详情</p>")
+            append("<p class=\"tp-e\">暂无回合轴</p>")
             return
         }
-        val roundGroup = "b3r_${battleId}_$teamIdx"
-        sb.append("<div class=\"tabs gk-round-tabs\">")
-        rounds.forEachIndexed { rIdx, round ->
-            val rid = "${roundGroup}_$rIdx"
-            val localTurn = rIdx * 2 + 1
-            val globalTurn = (priorRounds + rIdx) * 2 + 1
-            val spRem = round.spRemaining
-            val badges = computeRoundChangeBadges(rounds, rIdx)
-
-            sb.append("<input class=\"tr\" type=\"radio\" name=\"").append(roundGroup)
-                .append("\" id=\"").append(rid).append('"')
-            if (rIdx == 0) sb.append(" checked")
-            sb.append("><label class=\"tl gk-round-tab\" for=\"").append(rid).append("\">")
-            sb.append("<span class=\"gk-round-main\">第 ").append(localTurn).append(" 回合")
-            if (globalTurn != localTurn) {
-                sb.append(" · ").append(globalTurn).append("T")
+        append("<div class=\"tabs bv3-round-tabs\">")
+        rounds.forEachIndexed { index, round ->
+            wikiTab(group, "${group}_$index", "第${turn(prior, index)}回合", index == 0) {
+                appendRound(round, rounds.getOrNull(index - 1), kind)
             }
-            sb.append("</span>")
-            sb.append("<span class=\"gk-round-meta\">")
-            if (spRem != null) {
-                sb.append("<span>（余 ").append(spRem).append(" SP）</span>")
-            }
-            badges.forEach { b ->
-                sb.append("<span class=\"gk-round-badge\">").append(esc(b)).append("</span>")
-            }
-            sb.append("</span>")
-            sb.append("</label><div class=\"tp gk-round-tp\">")
-            appendBattleBoxType1(sb, lineupType, round)
-            sb.append("</div>")
         }
-        sb.append("</div>")
+        append("</div>")
     }
 
-    private fun computeRoundChangeBadges(rounds: List<RestoredRound>, rIdx: Int): List<String> {
-        val curr = rounds.getOrNull(rIdx)?.members.orEmpty()
-        val badges = mutableListOf<String>()
-        if (rIdx == 0) {
-            if (curr.any { it.firstRoundEnabled }) badges.add("先发制人")
-            if (curr.any { it.type == "pet" }) badges.add("召唤物")
-        } else {
-            val prev = rounds.getOrNull(rIdx - 1)?.members.orEmpty()
-            val prevPos = prev.associate { it.uniqueKey to it.memberPosition }
-            val prevIdx = prev.associate { it.uniqueKey to it.memberIndex }
-            val prevPets = prev.filter { it.type == "pet" }.map { it.uniqueKey }.toSet()
-
-            if (curr.any { it.uniqueKey in prevPos && prevPos[it.uniqueKey] != it.memberPosition }) {
-                badges.add("调站位")
-            }
-            if (curr.any { it.uniqueKey in prevIdx && prevIdx[it.uniqueKey] != it.memberIndex }) {
-                badges.add("调顺序")
-            }
-            if (curr.any { it.type == "pet" && it.uniqueKey !in prevPets }) {
-                badges.add("召唤物")
-            }
+    private fun StringBuilder.appendRound(round: Round, previous: Round?, kind: Int) {
+        val active = round.actors.filter(Action::acts).sortedBy(Action::order)
+        val orderByKey = active.mapIndexed { index, action -> action.key to index + 1 }.toMap()
+        val wide = kind == 3 || round.actors.any { (it.slot ?: -1) in 12..24 }
+        val cells = if (wide) 25 else 12
+        val actorsBySlot = round.actors.associateBy(Action::slot)
+        append("<div class=\"bv3-tactics\"><div class=\"bv3-action-column\"><h4>出手顺序</h4><ol class=\"bv3-actions\">")
+        for ((index, action) in active.withIndex()) {
+            append("<li>")
+            actionTile(action, index + 1)
+            append("</li>")
         }
-        return badges
+        if (active.isEmpty()) append("<li class=\"tp-e\">无出手记录</li>")
+        append("</ol></div><div class=\"bv3-board-column\"><h4>战术站位 <small>面向右侧 &rarr;</small></h4>")
+        append("<div class=\"bv3-board").append(if (wide) " bv3-board-5" else "").append("\">")
+        repeat(cells) { slot ->
+            val action = actorsBySlot[slot]
+            val element = action?.actor?.element.orEmpty()
+            append("<div class=\"bv3-tile ").append(if (action == null) "is-empty" else GamekeeBattleAssets.attrBgClass(element))
+                .append("\" data-slot=\"").append(slot + 1).append('"')
+            if (action != null) append(" title=\"").append(esc(action.actor.name)).append('"')
+            append('>')
+            if (action != null) {
+                portraitArt(action.actor, "bv3-tile-art")
+                wikiImage(action.range, "bv3-board-range", "技能范围")
+                append("<span class=\"bv3-plinth\" aria-hidden=\"true\"></span>")
+                orderByKey[action.key]?.let { append("<span class=\"bv3-order\">").append(it).append("</span>") }
+            } else append("<span class=\"bv3-slot\" aria-label=\"空位\">").append(slot + 1).append("</span>")
+            append("</div>")
+        }
+        append("</div>")
+        val oldByKey = previous?.actors?.associateBy(Action::key).orEmpty()
+        val spent = round.usedSp ?: active.filter { it.type == "skills" }.takeIf { skills -> skills.isNotEmpty() && skills.all { it.sp != null } }
+            ?.sumOf { requireNotNull(it.sp) }
+        append("<div class=\"bv3-round-info\">")
+        round.leftSp?.let { chip("剩余 $it SP", "is-accent") }
+        spent?.let { chip("技能消耗 $it SP") }
+        if (round.actors.any(Action::firstStrike)) chip("先发制人")
+        if (round.actors.any { it.isPet && it.key !in oldByKey }) chip("召唤物")
+        if (round.actors.any { actor -> oldByKey[actor.key]?.let { it.slot != actor.slot } == true }) chip("调站位")
+        if (round.actors.any { actor -> oldByKey[actor.key]?.let { it.order != actor.order } == true }) chip("调顺序")
+        append("</div>")
+        if (round.bossAction.isNotBlank()) append("<p class=\"bv3-note\">首领行动 · ").append(esc(round.bossAction)).append("</p>")
+        if (round.note.isNotBlank()) append("<p class=\"bv3-note\">").append(wikiText(round.note)).append("</p>")
+        append("</div></div>")
+        appendSkillNotes(active)
     }
 
-    /**
-     * 手机竖屏黄金上下布局：
-     * 1. 上方：大尺寸居中 3×4（或 5×5）站位棋盘（格内直接标明本回合行动顺位 1~5、突破等级、攻击范围缩略图与 SP 星标）；
-     * 2. 下方：按本回合出手顺位 1 → 5 排列的清晰横向行动流卡片（含头像、服装名、动作/爆发、攻击范围图与可展开技能说明）。
-     */
-    private fun appendBattleBoxType1(
-        sb: StringBuilder,
-        lineupType: Int,
-        round: RestoredRound
-    ) {
-        val members = round.members
-        if (members.isEmpty()) {
-            sb.append("<p class=\"b-v2-note\">本回合无角色行动数据</p>")
-            return
+    private fun StringBuilder.appendSkillNotes(actions: List<Action>) {
+        val skills = actions.filter { it.type == "skills" && (it.description.isNotBlank() || it.range != null) }
+        if (skills.isEmpty()) return
+        append("<details class=\"fold bv3-skill-notes\"><summary>技能范围与效果</summary>")
+        for (action in skills) {
+            append("<div class=\"bv3-skill-note\">")
+            wikiImage(action.range, "bv3-range", "技能范围")
+            append("<div><strong>").append(esc(action.skillName.ifBlank { action.label })).append("</strong><div class=\"bv3-round-info\">")
+            action.sp?.let { chip("SP $it") }
+            action.recovery?.takeIf { it > 0 }?.let { chip("回复 $it SP") }
+            action.cd?.let { chip("CD ${it}T") }
+            append("</div><p>").append(wikiText(action.description)).append("</p></div></div>")
         }
-        val sortedByAction = members.sortedBy { it.memberIndex }
-        val actionOrderByKey = HashMap<String, Int>()
-        sortedByAction.forEachIndexed { idx, m -> actionOrderByKey[m.uniqueKey] = idx + 1 }
-
-        val isGuild = lineupType == 3
-        val totalSlots = if (isGuild) 25 else 12
-        val byPos = members.associateBy { it.memberPosition }
-
-        sb.append("<div class=\"view-battle-box").append(if (isGuild) " is-btype-3" else "").append("\">")
-        sb.append("<div class=\"gk-board-head\"><span>己方站位（面向右侧 · 右上角数字为本回合出手顺位）</span>")
-        if (round.spRemaining != null) {
-            sb.append("<span class=\"sp-info\">剩余 <span class=\"sp-num\">")
-                .append(round.spRemaining).append("</span> SP</span>")
-        }
-        sb.append("</div>")
-
-        // 1. 居中战术棋盘 (.grid.type1)
-        sb.append("<div class=\"right-wrap\"><div class=\"grid type1\">")
-        for (slot in 0 until totalSlots) {
-            val m = byPos[slot]
-            sb.append("<div class=\"grid-item\" data-slot=\"").append(slot + 1).append("\">")
-            if (m != null) {
-                val bgClass = if (m.actionType == "not") "empty-not" else GamekeeBattleAssets.attrBgClass(m.attr)
-                val strenthIcon = GamekeeBattleAssets.strenthBadge(m.currentLevel)
-                val burstIcon = GamekeeBattleAssets.burstBadge(m.chooseBurst)
-                val burstCount = if (m.chooseBurst in 1..3) m.chooseBurst ?: 0 else 0
-                val orderNum = actionOrderByKey[m.uniqueKey] ?: (m.memberIndex + 1)
-
-                sb.append("<div class=\"grid-role-cell-wrap ").append(bgClass).append("\">")
-                if (m.coverUrl != null) {
-                    sb.append("<img class=\"cover\" src=\"").append(esc(m.coverUrl))
-                        .append("\" alt=\"").append(esc(m.charName)).append("\" loading=\"lazy\">")
-                }
-                // 左上角：突破等级 (+0 ~ +5)
-                if (m.type == "role" && strenthIcon.isNotEmpty()) {
-                    sb.append("<div class=\"strenth-icon\"><img src=\"").append(strenthIcon).append("\" alt=\"\"></div>")
-                }
-                // 右上角：醒目的本回合出手顺位徽章 (1 ~ 5)
-                sb.append("<div class=\"gk-board-order\">").append(orderNum).append("</div>")
-                // 右侧：爆裂图标
-                if (burstIcon.isNotEmpty()) {
-                    sb.append("<div class=\"burst-icon\"><img src=\"").append(burstIcon).append("\" alt=\"\"></div>")
-                }
-                // 右下角：九宫格攻击范围缩略图
-                if (!m.rangeIconUrl.isNullOrBlank()) {
-                    sb.append("<div class=\"skill-position\"><img src=\"").append(esc(m.rangeIconUrl))
-                        .append("\" alt=\"\" loading=\"lazy\"></div>")
-                }
-                // 底部：角色名 + SP 消耗菱形星标
-                sb.append("<div class=\"sp-stars\">")
-                sb.append("<span class=\"gk-board-name\">").append(esc(m.charName)).append("</span>")
-                sb.append("<div class=\"gk-stars-row\">")
-                if (m.actionType != "skills") {
-                    sb.append("<div class=\"star default-star\"></div>")
-                } else {
-                    repeat(m.spCost.coerceIn(0, 10)) {
-                        sb.append("<div class=\"star\"></div>")
-                    }
-                }
-                repeat(burstCount) {
-                    sb.append("<div class=\"star burst-star\"></div>")
-                }
-                sb.append("</div></div></div>")
-            } else {
-                sb.append("<div class=\"empty\" aria-label=\"空位\"><span class=\"gk-slot-num\">")
-                    .append(slot + 1).append("</span></div>")
-            }
-            sb.append("</div>")
-        }
-        sb.append("</div>")
-
-        if (!round.bossAction.isNullOrBlank()) {
-            val isStandby = round.bossAction == "待命"
-            sb.append("<div class=\"boss-action-info\"><img class=\"boss-icon\" src=\"")
-                .append(if (isStandby) GamekeeBattleAssets.LANCELOT_STANDBY else GamekeeBattleAssets.LANCELOT_ACTIVE)
-                .append("\" alt=\"\"><div class=\"action-content\"><div class=\"infos\"><div class=\"name\">")
-                .append(if (lineupType == 3) "兰斯洛特行动 - " else "BOSS行动 - ")
-                .append(esc(round.bossAction)).append("</div></div></div></div>")
-        }
-        sb.append("</div></div>")
-
-        // 2. 下方：按出手顺位 1 -> 5 排列的清晰行动流卡片列表
-        sb.append("<div class=\"gk-round-actions-title\">本回合行动顺序（1 → ").append(sortedByAction.size).append("）</div>")
-        sb.append("<ol class=\"b-v2-actions gk-action-list\">")
-        sortedByAction.forEachIndexed { idx, m ->
-            val actionLabel = when (m.actionType) {
-                "skills" -> if (m.chooseBurst != null && m.chooseBurst > 0) "释放技能（爆发 ${m.chooseBurst}）" else "释放技能"
-                "damage" -> "普通攻击"
-                "repel" -> "击退"
-                "dead" -> "待命 / 无法战斗"
-                else -> m.actionType.ifBlank { "行动" }
-            }
-            val actionBadgeClass = when (m.actionType) {
-                "skills" -> if (m.chooseBurst != null && m.chooseBurst > 0) "is-burst" else "is-skill"
-                "repel" -> "is-repel"
-                else -> "is-normal"
-            }
-            val href = if (m.contentId.all { it.isDigit() } && m.contentId.isNotBlank()) {
-                "https://www.gamekee.com/zsca2/tj/${m.contentId}.html?style=${m.styleIdx}"
-            } else null
-            val bgClass = GamekeeBattleAssets.attrBgClass(m.attr)
-
-            sb.append("<li class=\"gk-action-card\"><div class=\"b-v2-action\">")
-            sb.append("<div class=\"gk-act-order\">").append(idx + 1).append("</div>")
-            if (m.coverUrl != null) {
-                sb.append("<img class=\"b-v2-avatar ").append(bgClass).append("\" src=\"")
-                    .append(esc(m.coverUrl)).append("\" alt=\"\" loading=\"lazy\">")
-            } else {
-                sb.append("<span class=\"b-v2-avatar b-v2-no-avatar\">?</span>")
-            }
-            sb.append("<div class=\"b-v2-action-info\">")
-            sb.append("<div class=\"gk-act-top\">")
-            if (href != null) {
-                sb.append("<a class=\"gk-act-name\" href=\"").append(esc(href)).append("\"><strong>")
-                    .append(esc(m.charName.ifBlank { "角色 #${m.contentId}" })).append("</strong></a>")
-            } else {
-                sb.append("<strong class=\"gk-act-name\">").append(esc(m.charName.ifBlank { "角色 #${m.contentId}" })).append("</strong>")
-            }
-            if (m.skinName.isNotBlank()) {
-                sb.append("<span class=\"b-v2-skin\"> · ").append(esc(m.skinName)).append("</span>")
-            }
-            sb.append("</div>")
-
-            sb.append("<div class=\"gk-act-badges\">")
-            sb.append("<span class=\"gk-act-tag ").append(actionBadgeClass).append("\">")
-                .append(esc(actionLabel)).append("</span>")
-            if (m.firstRoundEnabled) {
-                sb.append("<span class=\"b-v3-tag\">先发制人</span>")
-            }
-            if (m.actionType == "skills" && m.spCost > 0) {
-                sb.append("<span class=\"gk-act-meta\">SP ").append(m.spCost)
-                if (m.cdTurns > 0) sb.append(" · CD ").append(m.cdTurns).append("T")
-                sb.append("</span>")
-            }
-            if (m.currentLevel != null && m.currentLevel >= 0) {
-                sb.append("<span class=\"gk-act-meta\">突破 +").append(m.currentLevel)
-                if (m.currentPotential >= 0 && m.type == "role") {
-                    sb.append(" · 技能潜能 ").append(m.currentPotential)
-                }
-                sb.append("</span>")
-            }
-            sb.append("</div>")
-
-            if (m.actionType == "skills" && m.skillDesc.isNotBlank()) {
-                sb.append("<details class=\"gk-tippy-fold\"><summary>查看技能说明 ▾</summary>")
-                sb.append("<div class=\"gk-tippy-desc\">").append(esc(m.skillDesc).replace("\n", "<br>"))
-                    .append("</div></details>")
-            }
-            sb.append("</div>")
-
-            // 右侧直接展示攻击范围九宫格缩略图与圆形技能图标
-            if (!m.rangeIconUrl.isNullOrBlank() || !m.skillIconUrl.isNullOrBlank()) {
-                sb.append("<div class=\"gk-act-right\">")
-                if (!m.rangeIconUrl.isNullOrBlank()) {
-                    sb.append("<img class=\"gk-act-range\" src=\"").append(esc(m.rangeIconUrl))
-                        .append("\" alt=\"攻击范围\" loading=\"lazy\">")
-                }
-                sb.append("</div>")
-            }
-            sb.append("</div></li>")
-        }
-        sb.append("</ol>")
+        append("</details>")
     }
 
-    /**
-     * 模式 2：服装出手顺序（首列 Sticky 冻结角色 + 右侧横滑全回合矩阵）。
-     */
-    private fun appendMode2MatrixView(
-        sb: StringBuilder,
-        lineupType: Int,
-        team: RestoredTeam,
-        priorRounds: Int
-    ) {
-        val rounds = team.rounds
+    private fun StringBuilder.actionTile(action: Action, order: Int? = null) {
+        val isBurst = action.burst != null && action.type == "skills"
+        val label = action.label
+        val href = action.actor.href?.takeIf { order != null }
+        val tag = if (href != null) "a" else "div"
+        append('<').append(tag).append(" class=\"bv3-action-tile")
+        if (isBurst) append(" is-burst")
+        if (action.type == "skills" || order != null) append(' ').append(GamekeeBattleAssets.attrBgClass(action.actor.element))
+        append("\" title=\"").append(esc("${action.actor.name} · $label")).append('"')
+        if (href != null) append(" href=\"").append(esc(href)).append('"')
+        append('>')
+        if (order != null || action.type == "skills") {
+            val art = if (order == null) action.icon ?: action.castArt ?: action.actor.art else action.castArt ?: action.actor.art
+            if (art != null) wikiImage(art, "bv3-action-art")
+            else append("<span class=\"bv3-action-fallback\">?").append("</span>")
+        }
+        if (order != null) {
+            append("<span class=\"bv3-order\">").append(order).append("</span>")
+            wikiImage(action.icon, "bv3-action-icon")
+        }
+        if (action.type == "skills") action.actor.level?.let { append("<span class=\"bv3-rank\">+").append(it).append("</span>") }
+        if (isBurst) append("<span class=\"bv3-burst-pill\">BURST ").append(action.burst).append("</span>")
+        if (action.chain != null && action.chain > 0) append("<span class=\"bv3-chain\">连携 ").append(action.chain).append("</span>")
+        append("<span class=\"bv3-action-caption\">").append(esc(label)).append("</span></").append(tag).append('>')
+    }
+
+    private fun StringBuilder.appendMatrix(rounds: List<Round>, prior: Int) {
         if (rounds.isEmpty()) {
-            sb.append("<p class=\"b-v2-note\">暂无回合详情</p>")
+            append("<p class=\"tp-e\">暂无全回合服装记录</p>")
             return
         }
-        val matrixMembers = LinkedHashMap<String, RestoredMember>()
-        for (r in rounds) {
-            for (m in r.members) {
-                if (m.uniqueKey.isNotBlank() && m.uniqueKey !in matrixMembers) {
-                    matrixMembers[m.uniqueKey] = m
+        val byRound = rounds.map { it.actors.associateBy(Action::key) }
+        val actors = rounds.flatMap { it.actors.sortedBy(Action::order) }.distinctBy(Action::key)
+        append("<div class=\"bv3-matrix-scroll\" tabindex=\"0\" aria-label=\"全回合服装轴，可横向滑动\"><table class=\"bv3-matrix\"><thead><tr>")
+        append("<th scope=\"col\" class=\"bv3-matrix-role\">角色</th>")
+        rounds.forEachIndexed { index, round ->
+            append("<th scope=\"col\">第").append(turn(prior, index)).append("回合")
+            round.leftSp?.let { append("<small>余 ").append(it).append(" SP</small>") }
+            append("</th>")
+        }
+        append("</tr></thead><tbody>")
+        for (action in actors) {
+            val actor = action.actor
+            append("<tr><th scope=\"row\" class=\"bv3-matrix-role\" title=\"").append(esc(actor.name)).append("\">")
+            portraitArt(actor, "bv3-matrix-avatar")
+            append("<span>").append(esc(actor.name)).append("</span></th>")
+            for (map in byRound) {
+                append("<td>")
+                val entry = map[action.key]
+                if (entry?.acts == true) actionTile(entry)
+                else append("<span class=\"bv3-wait\">").append(if (entry?.type == "dead") "无法战斗" else "待机").append("</span>")
+                append("</td>")
+            }
+            append("</tr>")
+        }
+        append("</tbody></table></div>")
+    }
+
+    private fun StringBuilder.appendPanels(team: Team, panels: Map<Long, Panel>, catalog: GamekeeBattleRoleCatalog.Snapshot) {
+        if (team.portraits.isEmpty()) {
+            append("<p class=\"tp-e\">暂无练度与配装</p>")
+            return
+        }
+        append("<div class=\"bv3-loadouts\">")
+        for (portrait in team.portraits.distinctBy { it.contentId ?: it.name }) {
+            val id = portrait.contentId
+            val info = panels[id]
+            val role = catalog.role(id)
+            append("<article class=\"bv3-loadout\"><header>")
+            val art = role?.icon ?: portrait.art
+            wikiImage(art, "bv3-panel-avatar", portrait.name)
+            append("<div><h4>")
+            val name = role?.name ?: info?.name?.takeIf(String::isNotBlank) ?: portrait.name
+            if (id != null) append("<a href=\"").append(roleHref(id)).append("\">").append(esc(name)).append("</a>")
+            else append(esc(name))
+            append("</h4><div class=\"bv3-round-info\">")
+            info?.level?.let { chip("Lv. $it") }
+            if (info?.awakened == true) chip("已觉醒", "is-gold")
+            info?.imprint?.takeIf { it.isNotEmpty() }?.let { chip("刻印 ${it.joinToString("/")}") }
+            append("</div></div></header>")
+            if (info != null && info.stats.isNotEmpty()) {
+                append("<dl class=\"bv3-stats\">")
+                for ((label, value) in info.stats) append("<div><dt>").append(label).append("</dt><dd>").append(value).append("</dd></div>")
+                append("</dl>")
+            }
+            if (info != null && info.costumes.isNotEmpty()) {
+                append("<h5>服装破度与潜能</h5><div class=\"bv3-costumes\">")
+                for (costume in info.costumes) {
+                    val skin = catalog.skin(costume.nameCode)?.takeIf { it.role.contentId == id }?.skin
+                        ?: role?.skins?.firstOrNull { it.name == costume.name }
+                    // Owned outfits can be a subset, in an order unrelated to the dossier tabs.
+                    val style = skin?.styleTab ?: costume.nameCode?.takeIf { it.substringBefore('-').toLongOrNull() == id }
+                        ?.let(::styleTab)
+                    val href = id?.let { roleHref(it, style) }
+                    val tag = if (href == null) "div" else "a"
+                    append('<').append(tag).append(" class=\"bv3-costume\"")
+                    if (href != null) append(" href=\"").append(href).append('"')
+                    append('>')
+                    wikiImage(costume.icon ?: skin?.icon, "bv3-costume-icon")
+                    append("<span>").append(esc(costume.name)).append("</span>")
+                    costume.level?.let { chip("+$it", "is-gold") }
+                    costume.potential?.let { chip("潜能 $it") }
+                    append("</").append(tag).append('>')
                 }
+                append("</div>")
+            } else if (portrait.level != null || portrait.costume.isNotBlank()) {
+                append("<div class=\"bv3-round-info\">")
+                chip(listOfNotNull(portrait.costume.takeIf(String::isNotBlank), portrait.level?.let { "+$it" }).joinToString(" · "))
+                append("</div>")
             }
-        }
-        val memberList = matrixMembers.values.toList()
-
-        sb.append("<div class=\"gk-matrix-table-wrap\"><div class=\"grid type2 gk-matrix-table\">")
-        // 表头行
-        sb.append("<div class=\"gk-matrix-tr gk-matrix-thead\">")
-        sb.append("<div class=\"gk-matrix-sticky-col gk-matrix-th\">角色 \\ 回合</div>")
-        rounds.forEachIndexed { rIdx, r ->
-            val turnNum = (priorRounds + rIdx) * 2 + 1
-            sb.append("<div class=\"gk-matrix-td gk-matrix-th\"><div>第").append(turnNum).append("回合</div>")
-            if (r.spRemaining != null) {
-                sb.append("<div class=\"gk-matrix-sp\">余").append(r.spRemaining).append("SP</div>")
-            }
-            sb.append("</div>")
-        }
-        sb.append("</div>")
-
-        // 每个角色一行
-        for (m in memberList) {
-            val roleBg = GamekeeBattleAssets.attrBgClass(m.attr)
-            sb.append("<div class=\"gk-matrix-tr matrix-row\">")
-            sb.append("<div class=\"gk-matrix-sticky-col\">")
-            if (m.coverUrl != null) {
-                sb.append("<img class=\"gk-matrix-role-av ").append(roleBg).append("\" src=\"")
-                    .append(esc(m.coverUrl)).append("\" alt=\"\" loading=\"lazy\">")
-            }
-            sb.append("<span class=\"gk-matrix-role-name\">").append(esc(m.charName)).append("</span></div>")
-
-            for (r in rounds) {
-                val rm = r.members.firstOrNull { it.uniqueKey == m.uniqueKey }
-                sb.append("<div class=\"gk-matrix-td grid-item small\">")
-                if (rm != null && rm.actionType != "not") {
-                    if (rm.actionType == "skills") {
-                        val bgClass = GamekeeBattleAssets.attrBgClass(rm.attr)
-                        sb.append("<div class=\"gk-matrix-skill-cell ").append(bgClass).append("\">")
-                        if (rm.coverUrl != null) {
-                            sb.append("<img class=\"cover\" src=\"").append(esc(rm.coverUrl))
-                                .append("\" alt=\"\" loading=\"lazy\">")
-                        }
-                        if (!rm.skillIconUrl.isNullOrBlank()) {
-                            sb.append("<div class=\"skill\"><img src=\"").append(esc(rm.skillIconUrl))
-                                .append("\" alt=\"\" loading=\"lazy\"></div>")
-                        }
-                        if (rm.spCost > 0) {
-                            sb.append("<span class=\"gk-matrix-cost\">-").append(rm.spCost).append("SP</span>")
-                        }
-                        if (rm.skinName.isNotBlank()) {
-                            sb.append("<span class=\"gk-matrix-sname\">").append(esc(rm.skinName)).append("</span>")
-                        }
-                        sb.append("</div>")
-                    } else {
-                        val actionText = when (rm.actionType) {
-                            "damage" -> "普通攻击"
-                            "repel" -> "击退"
-                            else -> "待命"
-                        }
-                        sb.append("<div class=\"normal-card\">")
-                        if (!rm.skillIconUrl.isNullOrBlank()) {
-                            sb.append("<img class=\"icon\" src=\"").append(esc(rm.skillIconUrl))
-                                .append("\" alt=\"\" loading=\"lazy\">")
-                        }
-                        sb.append("<span class=\"text\">").append(actionText).append("</span></div>")
-                    }
-                } else {
-                    sb.append("<div class=\"empty\"></div>")
+            if (info != null && info.equipment.isNotEmpty()) {
+                append("<h5>装备词条</h5><div class=\"bv3-equip-list\">")
+                for (gear in info.equipment) {
+                    append("<div class=\"bv3-equip\"><strong>").append(esc(gear.name))
+                    gear.level?.takeIf { it > 0 }?.let { append(" +").append(it) }
+                    append("</strong><div class=\"bv3-round-info\">")
+                    gear.options.forEach { (tone, option) -> chip(option, tone) }
+                    append("</div></div>")
                 }
-                sb.append("</div>")
-            }
-            sb.append("</div>")
+                append("</div>")
+            } else append("<p class=\"tp-e\">作者未提供装备数据</p>")
+            info?.note?.takeIf(String::isNotBlank)?.let { append("<p class=\"bv3-note\">").append(wikiText(it)).append("</p>") }
+            append("</article>")
         }
-        sb.append("</div></div>")
+        append("</div>")
     }
 
-    /**
-     * 模式 3：角色练度与装备面板（现代游戏资料卡，告别简陋表格）。
-     */
-    private fun appendCharacterPanels(
-        sb: StringBuilder,
-        groupKey: Long,
-        panels: Map<String, CharacterPanel>,
-        teams: JsonArray
-    ) {
-        val orderedIds = LinkedHashSet<String>()
-        teams.forEach { teamEl ->
-            teamEl.arrOrNull()?.forEach { mEl ->
-                val cid = mEl.objOrNull()?.str("name_code")?.substringBefore('-').orEmpty()
-                if (cid in panels) orderedIds.add(cid)
-            }
-        }
-        orderedIds.addAll(panels.keys)
-
-        val charGroup = "b3p_$groupKey"
-        sb.append("<div class=\"tabs gk-panel-tabs\">")
-        orderedIds.forEachIndexed { idx, cid ->
-            val p = panels[cid] ?: return@forEachIndexed
-            val pid = "${charGroup}_$cid"
-            sb.append("<input class=\"tr\" type=\"radio\" name=\"").append(charGroup)
-                .append("\" id=\"").append(pid).append('"')
-            if (idx == 0) sb.append(" checked")
-            sb.append("><label class=\"tl gk-panel-tab\" for=\"").append(pid).append("\">")
-                .append(esc(p.name.ifBlank { "#$cid" })).append("</label><div class=\"tp gk-panel-tp\">")
-
-            val href = "https://www.gamekee.com/zsca2/tj/$cid.html"
-            sb.append("<div class=\"gk-pcard-header\"><div><strong class=\"gk-pcard-name\">")
-                .append(esc(p.name)).append("</strong><span class=\"gk-pcard-sub\">Lv.").append(p.level)
-            if (p.awake) {
-                sb.append(" · 已觉醒 · 刻印 ").append(p.imprint1).append("/")
-                    .append(p.imprint2).append("/").append(p.imprint3)
-            }
-            sb.append("</span></div><a class=\"gk-pcard-link\" href=\"").append(esc(href))
-                .append("\">查看角色图鉴 →</a></div>")
-
-            // 8 项核心属性网格卡
-            sb.append("<div class=\"gk-stats-grid\">")
-            appendStatBox(sb, "生命力", fmtNum(p.health), highlight = false)
-            val isMagic = p.magicDamage > p.physicalDamage
-            appendStatBox(
-                sb,
-                if (isMagic) "魔法力" else "攻击力",
-                fmtNum(if (isMagic) p.magicDamage else p.physicalDamage),
-                highlight = true
-            )
-            appendStatBox(sb, "暴击率", fmtPct(p.criticalChance), highlight = false)
-            appendStatBox(sb, "暴击伤害", fmtPct(p.criticalDamage), highlight = true)
-            appendStatBox(sb, "属性伤害", fmtPct(p.elementDamage), highlight = true)
-            appendStatBox(sb, "属性抵抗", fmtPct(p.elementResistance), highlight = false)
-            appendStatBox(sb, "防御力", fmtPct(p.physicalDefense), highlight = false)
-            appendStatBox(sb, "魔法抵抗", fmtPct(p.magicDefense), highlight = false)
-            sb.append("</div>")
-
-            if (p.costumesByOrder.isNotEmpty()) {
-                sb.append("<div class=\"gk-sub-title\">持有服装</div><div class=\"gk-costume-strip\">")
-                p.costumesByOrder.forEachIndexed { cIdx, c ->
-                    val styleHref = "https://www.gamekee.com/zsca2/tj/$cid.html?style=${cIdx + 1}"
-                    sb.append("<a class=\"gk-costume-chip\" href=\"").append(esc(styleHref)).append("\">")
-                    if (c.icon != null) {
-                        sb.append("<img src=\"").append(esc(c.icon)).append("\" alt=\"\" loading=\"lazy\">")
-                    }
-                    sb.append("<div class=\"gk-costume-meta\"><span class=\"b-v3-sname\">")
-                        .append(esc(c.nameCn)).append("</span><span class=\"b-lv\">+")
-                        .append(c.level).append(" · 潜").append(c.skillPotentialNum)
-                        .append("</span></div></a>")
-                }
-                sb.append("</div>")
-            }
-
-            if (p.equipments.isNotEmpty()) {
-                sb.append("<div class=\"gk-sub-title\">穿戴装备（").append(p.equipments.size).append(" 件）</div>")
-                sb.append("<div class=\"gk-equip-list\">")
-                for (eq in p.equipments) {
-                    sb.append("<div class=\"gk-equip-card\"><div class=\"gk-equip-name\"><strong>")
-                        .append(esc(eq.name)).append("</strong>")
-                    if (eq.level > 0) sb.append(" <span class=\"gk-equip-lv\">+").append(eq.level).append("</span>")
-                    sb.append("</div><div class=\"gk-equip-opts\">")
-                    if (eq.privateOptions.isNotEmpty()) {
-                        sb.append("<span class=\"gk-opt-chip is-priv\">专武：")
-                            .append(esc(eq.privateOptions.joinToString("/") { formatEquipOpt(it) }))
-                            .append("</span>")
-                    }
-                    if (eq.mainOptions.isNotEmpty()) {
-                        sb.append("<span class=\"gk-opt-chip is-main\">主：")
-                            .append(esc(eq.mainOptions.joinToString("/") { formatEquipOpt(it) }))
-                            .append("</span>")
-                    }
-                    if (eq.subOptions.isNotEmpty()) {
-                        sb.append("<span class=\"gk-opt-chip is-sub\">副：")
-                            .append(esc(eq.subOptions.joinToString("/") { formatEquipOpt(it) }))
-                            .append("</span>")
-                    }
-                    sb.append("</div></div>")
-                }
-                sb.append("</div>")
-            }
-
-            sb.append("</div>")
-        }
-        sb.append("</div>")
-    }
-
-    private fun appendStatBox(sb: StringBuilder, label: String, value: String, highlight: Boolean) {
-        sb.append("<div class=\"gk-stat-box").append(if (highlight) " is-hl" else "").append("\">")
-            .append("<span class=\"gk-stat-label\">").append(esc(label)).append("</span>")
-            .append("<span class=\"gk-stat-val\">").append(esc(value)).append("</span></div>")
-    }
-
-    private data class ResolvedSkinMeta(
-        val charName: String,
-        val skinName: String,
-        val attr: String,
-        val damage: String,
-        val starInt: Int,
-        val icon: String?,
-        val skillCastIcon: String?,
-        val skillIcon: String?,
-        val repelIcon: String?,
-        val damageTypeIcon: String?,
-        val rangeIcon: String?,
-        val spCost: Int,
-        val cdTurns: Int,
-        val skillDesc: String,
-        val level: Int?
-    )
-
-    private fun resolveSkinMeta(
-        cid: String,
-        nameCode: String,
-        styleIdx: Int,
-        currentLevel: Int? = null,
-        currentPotential: Int? = null,
-        panels: Map<String, CharacterPanel>,
-        teamFallbackAvatar: Map<String, String>,
-        charFallbackAttr: Map<String, String>,
-        charFallbackDamage: Map<String, String>
-    ): ResolvedSkinMeta {
-        val exact = GamekeeBattleRoleCatalog.findSkinByNameCode(nameCode)
-        val roleEntry = exact?.role ?: GamekeeBattleRoleCatalog.findRoleByContentId(cid.toLongOrNull())
-        val skinEntry = exact?.skin
-
-        val p = panels[cid]
-        val panelCostume = if (skinEntry != null) {
-            p?.costumesByOrder?.firstOrNull { it.nameCn == skinEntry.name }
-        } else {
-            p?.costumesByOrder?.getOrNull(styleIdx - 1) ?: p?.costumesByOrder?.lastOrNull()
-        }
-
-        val effectiveLevel = currentLevel ?: panelCostume?.level
-        val strengthen = skinEntry?.strengthenForLevel(effectiveLevel)
-        val fallbackIcon = teamFallbackAvatar[nameCode] ?: teamFallbackAvatar["$cid-$styleIdx"]
-
-        return ResolvedSkinMeta(
-            charName = roleEntry?.name?.ifBlank { null } ?: p?.name.orEmpty(),
-            skinName = skinEntry?.name?.ifBlank { null } ?: panelCostume?.nameCn.orEmpty(),
-            attr = roleEntry?.attr?.ifBlank { null } ?: charFallbackAttr[cid].orEmpty(),
-            damage = roleEntry?.damage?.ifBlank { null } ?: charFallbackDamage[cid].orEmpty(),
-            starInt = roleEntry?.starInt ?: 5,
-            icon = skinEntry?.icon ?: panelCostume?.icon ?: fallbackIcon ?: roleEntry?.icon1,
-            skillCastIcon = skinEntry?.skillCastIcon ?: skinEntry?.icon ?: panelCostume?.icon ?: fallbackIcon,
-            skillIcon = skinEntry?.skillIcon,
-            repelIcon = skinEntry?.repel,
-            damageTypeIcon = skinEntry?.damageTypeIcon ?: roleEntry?.damageTypeIcon,
-            rangeIcon = skinEntry?.rangeImageFor(effectiveLevel, currentPotential),
-            spCost = skinEntry?.spFor(effectiveLevel, currentPotential) ?: 0,
-            cdTurns = strengthen?.cd ?: 0,
-            skillDesc = strengthen?.desc.orEmpty(),
-            level = effectiveLevel
-        )
-    }
-
-    private fun restoreTeams(
-        rawContent: JsonElement?,
-        panels: Map<String, CharacterPanel>,
-        teamFallbackAvatar: Map<String, String>,
-        charFallbackAttr: Map<String, String>,
-        charFallbackDamage: Map<String, String>
-    ): List<RestoredTeam> {
-        val teamObjs = parseContentTeams(rawContent)
-        return teamObjs.map { tObj ->
-            val rounds = tObj.arr("memberRoundInfos")?.mapNotNull { rEl ->
-                val rObj = rEl.objOrNull() ?: return@mapNotNull null
-                val spRem = rObj.int("spRemaining") ?: rObj.int("sp_remaining")
-                val bossAct = rObj.str("bossAction").ifBlank { rObj.str("boss_action") }.ifBlank { null }
-                val members = rObj.arr("member")?.mapNotNull { mEl ->
-                    val m = mEl.objOrNull() ?: return@mapNotNull null
-                    val type = m.str("type").ifBlank { "role" }
-                    val actionType = m.str("actionType").ifBlank { "skills" }
-                    val memberIndex = m.int("memberIndex") ?: 0
-                    val memberPosition = m.int("memberPosition") ?: -1
-                    val firstRound = m.bool("firstRoundEnabled") == true
-                    val chooseBurst = m.int("choose_burst")
-
-                    if (type == "pet") {
-                        val petId = m.str("id")
-                        val petName = m.str("name")
-                        val pet = GamekeeBattleRoleCatalog.findPet(petId, petName)
-                        val icon = absolutize(m.str("icon")) ?: pet?.icon
-                        val actIcon = when (actionType) {
-                            "skills" -> pet?.skillImage
-                            "damage" -> pet?.damageTypeIcon
-                            "repel" -> pet?.repel
-                            else -> null
-                        }
-                        RestoredMember(
-                            uniqueKey = m.str("uniqueKey").ifBlank { petId.ifBlank { petName } },
-                            type = "pet",
-                            contentId = "",
-                            nameCode = "",
-                            styleIdx = 1,
-                            charName = pet?.name?.ifBlank { null } ?: petName.ifBlank { "召唤物" },
-                            skinName = pet?.skillName.orEmpty(),
-                            attr = if ((pet?.name ?: petName).contains("魔法增幅器")) "风" else "水",
-                            damage = "",
-                            starInt = 5,
-                            currentLevel = null,
-                            currentPotential = 0,
-                            actionType = actionType,
-                            memberIndex = memberIndex,
-                            memberPosition = memberPosition,
-                            firstRoundEnabled = firstRound,
-                            chooseBurst = null,
-                            coverUrl = icon,
-                            skillCastUrl = icon,
-                            skillIconUrl = actIcon,
-                            rangeIconUrl = actIcon,
-                            spCost = pet?.sp ?: 0,
-                            cdTurns = pet?.cd ?: 0,
-                            skillDesc = pet?.skillDesc.orEmpty()
-                        )
-                    } else {
-                        val nameCode = m.obj("currentSkin")?.str("name_code")?.ifBlank { null }
-                            ?: m.str("name_code")
-                        val cid = m.str("content_id").ifBlank { nameCode.substringBefore('-') }
-                        val styleIdx = nameCode.substringAfter('-', "1").toIntOrNull() ?: 1
-                        val lv = m.int("currentLevel")
-                        val pot = m.int("currentPotential") ?: 0
-                        val meta = resolveSkinMeta(
-                            cid = cid,
-                            nameCode = nameCode.ifBlank { "$cid-$styleIdx" },
-                            styleIdx = styleIdx,
-                            currentLevel = lv,
-                            currentPotential = pot,
-                            panels = panels,
-                            teamFallbackAvatar = teamFallbackAvatar,
-                            charFallbackAttr = charFallbackAttr,
-                            charFallbackDamage = charFallbackDamage
-                        )
-                        val fallbackDmgIcon = GamekeeBattleAssets.damageIcon(meta.damage).ifBlank { null }
-                        val skillIcon = when (actionType) {
-                            "skills" -> meta.skillIcon
-                            "damage" -> meta.damageTypeIcon ?: fallbackDmgIcon
-                            "repel" -> meta.repelIcon
-                            else -> null
-                        }
-                        val rangeIcon = when (actionType) {
-                            "skills" -> meta.rangeIcon
-                            "damage" -> meta.damageTypeIcon ?: fallbackDmgIcon
-                            "repel" -> meta.repelIcon
-                            else -> null
-                        }
-                        RestoredMember(
-                            uniqueKey = m.str("uniqueKey").ifBlank { "$cid-$memberPosition" },
-                            type = "role",
-                            contentId = cid,
-                            nameCode = nameCode,
-                            styleIdx = styleIdx,
-                            charName = meta.charName,
-                            skinName = meta.skinName,
-                            attr = meta.attr,
-                            damage = meta.damage,
-                            starInt = meta.starInt,
-                            currentLevel = meta.level,
-                            currentPotential = pot,
-                            actionType = actionType,
-                            memberIndex = memberIndex,
-                            memberPosition = memberPosition,
-                            firstRoundEnabled = firstRound,
-                            chooseBurst = chooseBurst,
-                            coverUrl = meta.icon,
-                            skillCastUrl = if (actionType == "skills") meta.skillCastIcon else meta.icon,
-                            skillIconUrl = skillIcon,
-                            rangeIconUrl = rangeIcon,
-                            spCost = if (actionType == "skills") meta.spCost else 0,
-                            cdTurns = meta.cdTurns,
-                            skillDesc = meta.skillDesc
-                        )
-                    }
-                }.orEmpty()
-                RestoredRound(
-                    members = members,
-                    spRemaining = spRem?.coerceIn(0, 999),
-                    bossAction = bossAct
-                )
-            }.orEmpty()
-            RestoredTeam(
-                roundTotal = (tObj.int("roundTotal") ?: rounds.size).coerceAtLeast(1),
-                rounds = rounds
-            )
-        }
-    }
-
-    private fun parseContentTeams(raw: JsonElement?): List<JsonObject> {
-        if (raw == null) return emptyList()
-        val parsed = try {
-            if (raw is JsonPrimitive && raw.isString) Json.parseToJsonElement(raw.content) else raw
-        } catch (_: Exception) {
-            return emptyList()
-        }
-        return parsed.arrOrNull()?.mapNotNull { it.objOrNull() }.orEmpty()
-    }
-
-    private fun parsePanels(panelObj: JsonObject?): Map<String, CharacterPanel> {
-        if (panelObj == null) return emptyMap()
-        val out = LinkedHashMap<String, CharacterPanel>()
-        for ((cid, rawEl) in panelObj) {
-            val pObj = try {
-                when (rawEl) {
-                    is JsonPrimitive -> if (rawEl.isString && rawEl.content.isNotBlank()) {
-                        Json.parseToJsonElement(rawEl.content).objOrNull()
-                    } else null
-                    is JsonObject -> rawEl
-                    else -> null
-                }
-            } catch (_: Exception) {
-                null
-            } ?: continue
-
-            val charInfo = pObj.obj("charInfo")
-            val awakeInfo = pObj.obj("awakeInfo")
-            val costumes = pObj.arr("costumeList")?.mapNotNull { el ->
-                val o = el.objOrNull() ?: return@mapNotNull null
-                CostumeInfo(
-                    id = o.int("id") ?: 0,
-                    nameCn = o.str("nameCn"),
-                    level = o.int("level") ?: 0,
-                    potentialNum = o.int("potentialNum") ?: 0,
-                    skillPotentialNum = o.int("skillPotentialNum") ?: 0,
-                    icon = absolutize(o.str("icon"))
-                )
-            }?.sortedBy { it.id }.orEmpty()
-
-            val equips = pObj.arr("equipmentList")?.mapNotNull { el ->
-                val o = el.objOrNull() ?: return@mapNotNull null
-                EquipInfo(
-                    name = o.str("name"),
-                    level = o.int("level") ?: 0,
-                    slotType = o.int("slotType") ?: 0,
-                    mainOptions = parseEquipOptions(o.arr("mainOption")),
-                    subOptions = parseEquipOptions(o.arr("subOption")),
-                    privateOptions = parseEquipOptions(o.arr("privateOption"))
-                )
-            }?.sortedBy { it.slotType }.orEmpty()
-
-            out[cid] = CharacterPanel(
-                contentId = cid,
-                name = charInfo?.str("name").orEmpty(),
-                level = charInfo?.int("level") ?: 100,
-                element = charInfo?.int("element") ?: 0,
-                avatarName = charInfo?.str("avatarName").orEmpty(),
-                awake = awakeInfo?.bool("isAwake") == true,
-                imprint1 = awakeInfo?.int("imprintSlot1Level") ?: 0,
-                imprint2 = awakeInfo?.int("imprintSlot2Level") ?: 0,
-                imprint3 = awakeInfo?.int("imprintSlot3Level") ?: 0,
-                health = pObj.double("health") ?: 0.0,
-                physicalDamage = pObj.double("physicalDamage") ?: 0.0,
-                magicDamage = pObj.double("magicDamage") ?: 0.0,
-                criticalChance = pObj.double("criticalChance") ?: 0.0,
-                criticalDamage = pObj.double("criticalDamage") ?: 0.0,
-                elementDamage = pObj.double("elementDamage") ?: 0.0,
-                physicalDefense = pObj.double("physicalDefense") ?: 0.0,
-                magicDefense = pObj.double("magicDefense") ?: 0.0,
-                elementResistance = pObj.double("elementResistance") ?: 0.0,
-                costumesByOrder = costumes,
-                equipments = equips
-            )
-        }
-        return out
-    }
-
-    private fun parseEquipOptions(arr: JsonArray?): List<EquipOption> =
-        arr?.mapNotNull { el ->
-            val o = el.objOrNull() ?: return@mapNotNull null
-            EquipOption(
-                statType = o.int("charStatType") ?: -1,
-                value = o.double("charStatValue") ?: 0.0,
-                isPercent = o.bool("charStatIsPercent") == true
-            )
+    private fun restoreTeams(data: JsonObject, catalog: GamekeeBattleRoleCatalog.Snapshot, panels: Map<Long, Panel>): List<Team> {
+        val rawTeams = data.array("team").orEmpty()
+        val content = data["content"].let { value -> value.jsonText()?.let(::parseJson) ?: value }
+        val sequence = when (content) {
+            is JsonArray -> content
+            is JsonObject -> content.array("teams") ?: content.array("team") ?: JsonArray(listOf(content))
+            else -> null
         }.orEmpty()
-
-    private fun formatEquipOpt(opt: EquipOption): String {
-        val label = when (opt.statType) {
-            0 -> "生命"
-            1 -> "物攻"
-            2 -> "魔攻"
-            3 -> "防御"
-            4 -> "魔抗"
-            5 -> "暴击"
-            6 -> "爆伤"
-            else -> "属性"
+        return (0 until maxOf(rawTeams.size, sequence.size)).mapNotNull { index ->
+            val raw = rawTeams.getOrNull(index)
+            val baseMembers = ((raw as? JsonObject)?.array("member") ?: (raw as? JsonArray)).objects()
+                .filter { it.text("type") != "pet" && it.text("star") != "pet" }
+            val byCode = baseMembers.mapNotNull { member -> member.text("name_code")?.let { it to member } }.toMap()
+            val byContent = baseMembers.mapNotNull { member -> contentId(member, member.text("name_code"))?.let { it to member } }.toMap()
+            val team = sequence.getOrNull(index) as? JsonObject
+            val rounds = team?.array("memberRoundInfos").objects().map { row ->
+                val actors = row.array("member").objects().mapIndexed { fallbackOrder, member ->
+                    val code = member.obj("currentSkin")?.text("name_code")?.takeIf(String::isNotBlank)
+                        ?: member.text("name_code")?.takeIf(String::isNotBlank)
+                    val fallback = byCode[code] ?: byContent[contentId(member, code)]
+                    restoreAction(member, code ?: fallback?.text("name_code"), fallback, fallbackOrder, catalog, panels)
+                }
+                Round(actors, row.int("spRemaining") ?: row.int("sp_remaining"), row.int("spUsed") ?: row.int("sp_used"),
+                    row.note(), (row.text("bossAction") ?: row.text("boss_action")).orEmpty())
+            }
+            val portraits = baseMembers.map { resolvePortrait(it, it.text("name_code"), null, catalog, panels) }.ifEmpty {
+                rounds.flatMap { it.actors.sortedBy(Action::order) }.filterNot(Action::isPet)
+                    .distinctBy { it.actor.contentId ?: it.key }.map(Action::actor)
+            }
+            if (portraits.isEmpty() && rounds.isEmpty()) null else Team(portraits, rounds, maxOf(team?.int("roundTotal") ?: 0, rounds.size))
         }
-        val valStr = if (opt.isPercent) fmtPct(opt.value) else fmtNum(opt.value)
-        return "$label+$valStr"
     }
 
-    private fun formatStatisticNumber(raw: String?): String {
-        val v = raw?.toDoubleOrNull() ?: return ""
-        if (!v.isFinite() || v <= 0.0) return "0"
-        return when {
-            v >= 1e8 -> "${formatCompactUnit(v / 1e8)}亿"
-            v >= 1e4 -> "${formatCompactUnit(v / 1e4)}万"
-            else -> v.toLong().toString()
-        }
-    }
-
-    private fun formatCompactUnit(v: Double): String {
-        if (v >= 100.0) return Math.round(v).toString()
-        return String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
-    }
-
-    private fun formatDate(epochSec: Long): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(epochSec * 1000L))
-
-    private fun fmtNum(v: Double): String =
-        if (v == v.toLong().toDouble()) v.toLong().toString()
-        else String.format(Locale.US, "%.1f", v)
-
-    private fun fmtPct(v: Double): String =
-        String.format(Locale.US, "%.1f%%", v * 100.0).removeSuffix(".0%") +
-            if (String.format(Locale.US, "%.1f%%", v * 100.0).endsWith(".0%")) "%" else ""
-
-    private fun absolutize(url: String?): String? {
-        val u = url?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        return when {
-            u.startsWith("//") -> "https:$u"
-            u.startsWith("http://") -> "https://${u.removePrefix("http://")}"
-            u.startsWith("https://") -> u
+    private fun restoreAction(raw: JsonObject, code: String?, fallback: JsonObject?, order: Int, catalog: GamekeeBattleRoleCatalog.Snapshot, panels: Map<Long, Panel>): Action {
+        val type = raw.text("actionType")?.takeIf(String::isNotBlank) ?: "skills"
+        val skills = type == "skills"
+        val isPet = raw.text("type") == "pet"
+        val pet = if (isPet) catalog.pet(raw.text("id"), raw.text("name")) else null
+        val portrait = if (isPet) {
+            Portrait(null, null, pet?.name ?: raw.text("name").orEmpty().ifBlank { "召唤物" }, pet?.skillName.orEmpty(),
+                "", null, wikiUrl(raw.text("icon")) ?: pet?.icon, null, null)
+        } else resolvePortrait(raw, code, fallback, catalog, panels)
+        val role = catalog.role(portrait.contentId)
+        val skin = catalog.skin(code)?.skin ?: role?.skins?.firstOrNull { it.styleTab == portrait.style }
+        val potential = raw.int("currentPotential") ?: raw.array("currentPotential")?.size ?: 0
+        val strengthen = skin?.strengthen(portrait.level, potential)
+        val currentSkin = raw.obj("currentSkin")
+        val damageIcon = skin?.damageTypeIcon ?: role?.damageTypeIcon ?: pet?.damageTypeIcon
+            ?: GamekeeBattleAssets.damageIcon(role?.damage ?: fallback?.text("damage").orEmpty()).ifEmpty { null }
+        val icon = when (type) {
+            "skills" -> skin?.skillIcon ?: wikiUrl(currentSkin?.text("skill_icon")) ?: pet?.skillImage
+            "damage", "attack" -> damageIcon
+            "repel" -> skin?.repel ?: pet?.repel
             else -> null
         }
+        val slot = raw.int("memberPosition")
+        val calc = raw.obj("calcData")
+        return Action(
+            raw.text("uniqueKey")?.takeIf(String::isNotBlank) ?: portrait.contentId?.toString() ?: raw.text("id") ?: "${portrait.name}-$order",
+            portrait, slot, raw.int("memberIndex") ?: order, type, isPet, raw.bool("firstRoundEnabled") == true,
+            (raw.int("choose_burst") ?: raw.int("chooseBurst"))?.takeIf { it in 1..3 },
+            raw.int("chainCount") ?: raw.int("chain"),
+            if (skills) skin?.skillCastIcon ?: wikiUrl(currentSkin?.text("skill_cast_icon")) else null,
+            icon, if (skills) skin?.rangeImage(portrait.level, potential) ?: pet?.skillImage else null,
+            skin?.skillName ?: pet?.skillName ?: currentSkin?.text("skill_name").orEmpty(),
+            strengthen?.description ?: pet?.skillDesc.orEmpty(),
+            if (skills) calc?.int("sp") ?: raw.int("sp") ?: strengthen?.sp ?: pet?.sp else null,
+            if (skills) calc?.int("sp_recover") ?: strengthen?.recover else null,
+            if (skills) calc?.int("cd") ?: strengthen?.cd ?: pet?.cd else null
+        )
     }
 
-    private fun JsonElement?.objOrNull(): JsonObject? = this as? JsonObject
-    private fun JsonElement?.arrOrNull(): JsonArray? = this as? JsonArray
-    private fun JsonObject.obj(k: String): JsonObject? = this[k] as? JsonObject
-    private fun JsonObject.arr(k: String): JsonArray? = this[k] as? JsonArray
-    private fun JsonObject.str(k: String): String = (this[k] as? JsonPrimitive)?.content.orEmpty()
-    private fun JsonObject.int(k: String): Int? = str(k).toIntOrNull()
-    private fun JsonObject.long(k: String): Long? = str(k).toLongOrNull()
-    private fun JsonObject.double(k: String): Double? = str(k).toDoubleOrNull()
-    private fun JsonObject.bool(k: String): Boolean? = when (str(k)) {
-        "true", "1" -> true
-        "false", "0" -> false
-        else -> null
+    private fun resolvePortrait(raw: JsonObject, code: String?, fallback: JsonObject?, catalog: GamekeeBattleRoleCatalog.Snapshot, panels: Map<Long, Panel>): Portrait {
+        val exact = catalog.skin(code)
+        val id = exact?.role?.contentId ?: contentId(raw, code) ?: fallback?.let { contentId(it, it.text("name_code")) }
+        val role = exact?.role ?: catalog.role(id) ?: catalog.roleByIdOrName(raw.int("id"), raw.text("name"))
+        val currentSkin = raw.obj("currentSkin")
+        val style = exact?.skin?.styleTab ?: code?.let(::styleTab)
+        val skin = exact?.skin ?: role?.skins?.firstOrNull { style != null && it.styleTab == style }
+            ?: if (style == null) role?.skins?.firstOrNull { it.name == currentSkin?.text("name") }
+                ?: role?.skins?.singleOrNull() else null
+        val panel = panels[id]
+        val panelCostume = panel?.costumes?.firstOrNull { (code != null && it.nameCode == code) || it.name == skin?.name }
+            ?: if (skin == null && style != null) panel?.costumes?.getOrNull(style - 1) else null
+        val element = role?.element?.takeIf(String::isNotBlank) ?: raw.text("attr") ?: fallback?.text("attr").orEmpty()
+        val name = role?.name ?: listOfNotNull(panel?.name, raw.text("role_name"), currentSkin?.text("role_name"), raw.text("name"), fallback?.text("name"))
+            .firstOrNull(String::isNotBlank) ?: if (id == null) "未知角色" else "角色 #$id"
+        return Portrait(id ?: role?.contentId, skin?.styleTab ?: style, name,
+            skin?.name?.takeIf(String::isNotBlank) ?: currentSkin?.text("name") ?: raw.text("skin_name") ?: panelCostume?.name.orEmpty(),
+            element, role?.elementIcon ?: GamekeeBattleAssets.attrIcon(element).ifEmpty { null },
+            skin?.icon ?: wikiUrl(raw.text("avatar")) ?: wikiUrl(currentSkin?.text("icon")) ?: panelCostume?.icon ?:
+                wikiUrl(fallback?.text("avatar")) ?: role?.icon1 ?: role?.icon,
+            (raw.int("currentLevel") ?: raw.int("level") ?: panelCostume?.level ?: fallback?.int("level"))?.takeIf { it in 0..5 },
+            role?.stars ?: raw.text("star")?.filter(Char::isDigit)?.toIntOrNull()?.takeIf { it in 1..6 })
     }
 
-    private fun esc(s: String): String = s
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
+    private fun contentId(raw: JsonObject, code: String?): Long? =
+        raw.long("content_id")?.takeIf { it > 0 } ?: code?.substringBefore('-')?.toLongOrNull()?.takeIf { it > 0 }
+
+    private fun styleTab(code: String): Int? =
+        code.substringAfter('-', "").toIntOrNull()?.takeIf { it > 0 }
+
+    private fun parsePanels(root: JsonObject?): Map<Long, Panel> = buildMap {
+        for ((key, value) in root.orEmpty()) {
+            val id = key.toLongOrNull()?.takeIf { it > 0 } ?: continue
+            val obj = value as? JsonObject ?: parseObject(value.jsonText()) ?: continue
+            val char = obj.obj("charInfo")
+            val awake = obj.obj("awakeInfo")
+            val stats = STAT_FIELDS.mapNotNull { (field, label, percent) ->
+                obj.double(field)?.let { label to metric(it, percent) }
+            }
+            val costumes = obj.array("costumeList").objects().mapNotNull { costume ->
+                val name = costume.text("nameCn")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                Costume(costume.int("id"), costume.text("name_code"), name, costume.int("level"),
+                    costume.int("skillPotentialNum") ?: costume.int("potentialNum"), wikiUrl(costume.text("icon")))
+            }.sortedBy { it.id ?: Int.MAX_VALUE }
+            val equipment = obj.array("equipmentList").objects().sortedBy { it.int("slotType") ?: Int.MAX_VALUE }.mapNotNull { gear ->
+                val name = gear.text("name")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                val options = listOf("privateOption" to "is-gold", "mainOption" to "is-accent", "subOption" to "").flatMap { (field, tone) ->
+                    gear.array(field).objects().mapNotNull option@{ opt ->
+                        val amount = opt.double("charStatValue") ?: return@option null
+                        val label = EQUIP_STATS[opt.int("charStatType")] ?: "属性"
+                        val prefix = if (field == "privateOption") "专武 · " else ""
+                        tone to "$prefix$label${if (amount >= 0) "+" else ""}${metric(amount, opt.bool("charStatIsPercent") == true)}"
+                    }
+                }
+                Equipment(name, gear.int("level"), options)
+            }
+            put(id, Panel(char?.text("name").orEmpty(), char?.int("level"), awake?.bool("isAwake") == true,
+                (1..3).mapNotNull { awake?.int("imprintSlot${it}Level") }, stats, costumes, equipment, obj.note()))
+        }
+    }
+
+    private fun JsonObject.note() = listOf("remark", "note", "desc").firstNotNullOfOrNull { key -> text(key)?.takeIf(String::isNotBlank) }.orEmpty()
+    private fun metric(number: Double, percent: Boolean): String =
+        String.format(Locale.US, "%.1f", if (percent) number * 100.0 else number).removeSuffix(".0") + if (percent) "%" else ""
+    private fun turn(prior: Int, index: Int): Long = (prior.toLong() + index) * 2 + 1
+    private fun roleHref(id: Long, style: Int? = null) =
+        "${GamekeeApi.BASE_URL}/${GamekeeApi.GAME_ALIAS}/tj/$id.html" + (style?.let { "?style=$it" } ?: "")
+
+    private fun StringBuilder.portraitArt(actor: Portrait, cls: String) {
+        if (actor.art != null) wikiImage(actor.art, cls, actor.name)
+        else append("<span class=\"bv3-placeholder\">").append(esc(actor.name.take(1))).append("</span>")
+    }
+
+    private fun StringBuilder.chip(label: String, tone: String = "") {
+        append("<span class=\"wiki-chip ").append(tone).append("\">").append(esc(label)).append("</span>")
+    }
+
+    private val STAT_FIELDS = listOf(
+        Triple("health", "生命力", false), Triple("physicalDamage", "攻击力", false), Triple("magicDamage", "魔法力", false),
+        Triple("criticalChance", "暴击率", true), Triple("criticalDamage", "暴击伤害", true), Triple("elementDamage", "属性伤害", true),
+        Triple("physicalDefense", "防御力", true), Triple("magicDefense", "魔法抵抗", true), Triple("elementResistance", "属性抵抗", true)
+    )
+    private val EQUIP_STATS = mapOf(0 to "生命", 1 to "攻击", 2 to "魔攻", 3 to "防御", 4 to "魔抗", 5 to "暴击", 6 to "暴伤")
 }

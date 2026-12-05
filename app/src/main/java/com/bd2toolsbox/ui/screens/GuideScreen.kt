@@ -1,22 +1,22 @@
 package com.bd2toolsbox.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.net.Uri
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,59 +24,66 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Article
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bd2toolsbox.data.model.GuideArticle
 import com.bd2toolsbox.data.model.GuideCategory
 import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.feature.guides.render.GuideHtmlRenderer
 import com.bd2toolsbox.ui.viewmodel.GuideViewModel
-import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val GuideCardShape = RoundedCornerShape(16.dp)
+private val GuideThumbnailShape = RoundedCornerShape(12.dp)
+
 /**
- * 「攻略」板块 —— GameKee 棕色尘埃2分区（zsca2）的站内阅读器。
- *
- * 布局沿用「按角色」页的双栏思路：左栏是页面树（gamekee 的 wiki 是一棵由页面
- * 组成的树，叶子条目各绑定一篇文章），点目录展开/收起并把子页面列到右栏，
- * 点叶子直接打开文章；右栏默认显示「最近更新」，也可切到搜索。
- *
- * 正文不嵌 gamekee 的页面（广告/登录墙都不可控），而是拉取接口数据在仓库层
- * 渲染成 HTML，由底部的 [GuideArticleViewer] 全屏展示。WebView 里的站内
- * 文章链接会被拦回应用内继续读，外链交给系统浏览器。
+ * GameKee 站内阅读器。窄屏将分类树作为单独页面，宽屏保留分类与文章双栏。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GuideScreen(viewModel: GuideViewModel) {
-    val context = LocalContext.current
     LaunchedEffect(Unit) { viewModel.initialize() }
 
     val tree by viewModel.tree.collectAsStateWithLifecycle()
@@ -94,45 +101,68 @@ fun GuideScreen(viewModel: GuideViewModel) {
     val cacheUsage by viewModel.cacheUsage.collectAsStateWithLifecycle()
     val detail by viewModel.detail.collectAsStateWithLifecycle()
 
-    // 下拉刷新：重拉分类树（树每次进入也会自动拉新，这是即时的手动入口）
-    // M3 1.3 起「是否在刷新」由调用方持有（旧 state.isRefreshing/endRefresh 已移除）：
-    // 下拉触发后置 true，分类树加载结束（treeLoading 回落）时收起。
+    val narrow = LocalConfiguration.current.screenWidthDp < 600
+    val focusManager = LocalFocusManager.current
+    var treePane by rememberSaveable { mutableStateOf(false) }
+    val expanded = remember { mutableStateListOf<Long>() }
+    val forwardHistory = remember { mutableStateListOf<GuideArticle>() }
+    val readerOpen = detail != GuideViewModel.DetailState.Closed
+
+    LaunchedEffect(readerOpen) {
+        if (!readerOpen) forwardHistory.clear()
+    }
+
+    fun backFromArticle() {
+        val leaving = viewModel.detail.value.articleOrNull() ?: return
+        viewModel.backFromArticle()
+        if (viewModel.detail.value == GuideViewModel.DetailState.Closed) {
+            forwardHistory.clear()
+        } else {
+            forwardHistory.add(leaving)
+        }
+    }
+
+    fun forwardToArticle() {
+        if (viewModel.detail.value !is GuideViewModel.DetailState.Ready) return
+        forwardHistory.removeLastOrNull()?.let { viewModel.openArticle(it) }
+    }
+
     val pullToRefreshState = rememberPullToRefreshState()
     var pullRefreshing by remember { mutableStateOf(false) }
-    // 与 ModScreen 同款：量出内容 Box 距窗口顶端的距离，给容器做锚点补偿。
     var boxTopInWindow by remember { mutableFloatStateOf(10_000f) }
-    LaunchedEffect(treeLoading) {
+    LaunchedEffect(treeLoading, pullRefreshing) {
         if (!treeLoading) pullRefreshing = false
     }
 
-    // 竖屏（手机）走单栏导航：分类树与文章列表各占全屏、来回切换；横屏保留
-    // 双栏 —— 122dp 侧栏在横屏够用，在竖屏却会吃掉三分之一屏宽，分类名
-    // 挤成省略号、正文列表也被压窄，这是「手机上看着不顺手」的根源。
-    val narrow = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
-    // 单栏模式当前页面：false = 文章列表（默认 —— 进来就能读最近更新），
-    // true = 全屏分类树
-    var treePane by remember { mutableStateOf(false) }
-
-    // 树的展开状态。跨 tab 切换要不要记住无所谓，remember 即可；
-    // 默认不摊开任何一级 —— 一进来看全目录，比摊开一大串更好扫。
-    val expanded = remember { mutableStateListOf<Long>() }
-
-    // 返回键按层级回退：正文 → 分类树（竖屏）→ 退出搜索，都关了才交给系统
+    // 返回键按层级回退：正文 → 分类树 → 搜索。
     BackHandler(
-        enabled = detail != GuideViewModel.DetailState.Closed ||
-                (narrow && treePane) || searchActive
+        enabled = readerOpen || (narrow && treePane) || searchActive
     ) {
         when {
-            detail != GuideViewModel.DetailState.Closed -> viewModel.backFromArticle()
+            readerOpen -> backFromArticle()
             narrow && treePane -> treePane = false
             else -> viewModel.setSearchActive(false)
         }
     }
 
-    // 展开后的平铺分类。remember 必须放在 LazyColumn 外面 —— LazyListScope 的
-    // lambda 不是 composable 上下文，状态读取进不去。
     val flat = remember(tree.categories, expanded.toList()) {
         flattenTree(tree.categories, expanded.toSet())
+    }
+    val categoryPath = remember(tree.categories, selectedNode) {
+        findCategoryPath(tree.categories, selectedNode).orEmpty()
+    }
+    val category = categoryPath.lastOrNull()
+    val parentCategory = categoryPath.getOrNull(categoryPath.lastIndex - 1)
+    val chipParent = category?.takeIf { it.children.isNotEmpty() } ?: parentCategory
+
+    fun selectRecent() {
+        viewModel.selectRecent()
+        treePane = false
+    }
+
+    fun selectCategory(node: GuideCategory) {
+        viewModel.selectNode(node)
+        treePane = false
     }
 
     fun onTreeNode(node: FlatNode) {
@@ -140,20 +170,17 @@ fun GuideScreen(viewModel: GuideViewModel) {
             if (node.expanded) expanded.remove(node.category.id)
             else expanded.add(node.category.id)
         }
-        // 进不进列表看有没有可读内容：自己是目录（contentId == 0）且直属子节点也全是
-        // 目录的，selectNode 会拿不到任何文章、进去就是一页空白——这种大类只当抽屉，
-        // 点行只负责展开/收起。自带内容、或直属子节点里有文章的照旧展开并进入。
-        val enterable = node.category.contentId > 0L ||
-                node.category.children.any { it.contentId > 0L }
-        if (!enterable) return
-        viewModel.selectNode(node.category)
-        if (narrow) treePane = false   // 竖屏选完分类即回列表页看内容
+        // 树中纯目录继续展开，不把用户从树里带到没有直连文章的列表。
+        if (node.category.contentId > 0L || node.category.children.any { it.contentId > 0L }) {
+            selectCategory(node.category)
+        }
     }
 
     Box(
         Modifier
             .fillMaxSize()
             .pullToRefresh(
+                enabled = detail == GuideViewModel.DetailState.Closed,
                 isRefreshing = pullRefreshing,
                 state = pullToRefreshState,
                 onRefresh = {
@@ -163,124 +190,118 @@ fun GuideScreen(viewModel: GuideViewModel) {
             )
             .onGloballyPositioned { boxTopInWindow = it.positionInWindow().y }
     ) {
-    if (narrow && treePane) {
-        // ------------------------------------------------ 竖屏：全屏分类树
-        Column(Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 4.dp, end = 14.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+        if (narrow && treePane) {
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(onClick = { treePane = false }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回列表")
+                Surface(shape = GuideCardShape, color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { treePane = false }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回列表")
+                        }
+                        Text(
+                            "全部分类",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
-                Text(
-                    "全部分类",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            CategoryTree(
-                modifier = Modifier.weight(1f),
-                flat = flat,
-                selectedNode = selectedNode,
-                searchActive = searchActive,
-                cacheUsage = cacheUsage,
-                onRecent = {
-                    viewModel.selectRecent()
-                    treePane = false
-                },
-                onNode = ::onTreeNode,
-                onClearCache = { viewModel.clearGuideCache() }
-            )
-        }
-    } else {
-        Row(Modifier.fillMaxSize()) {
-            // ------------------------------------------------------ 左栏：分类
-            if (!narrow) {
                 CategoryTree(
-                    modifier = Modifier.width(122.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                     flat = flat,
                     selectedNode = selectedNode,
                     searchActive = searchActive,
                     cacheUsage = cacheUsage,
-                    onRecent = { viewModel.selectRecent() },
+                    onRecent = ::selectRecent,
                     onNode = ::onTreeNode,
-                    onClearCache = { viewModel.clearGuideCache() }
+                    onClearCache = viewModel::clearGuideCache
                 )
-                VerticalDivider(Modifier.fillMaxHeight().width(1.dp))
             }
-
-            // ------------------------------------------------------ 右栏：列表
-            Column(Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = if (narrow) 4.dp else 14.dp, end = 4.dp, top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (narrow) {
-                        IconButton(onClick = { treePane = true }) {
-                            Icon(Icons.Default.Menu, contentDescription = "选择分类")
-                        }
-                    }
-                    Text(
-                        selectedName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+        } else {
+            Row(Modifier.fillMaxSize()) {
+                if (!narrow) {
+                    CategoryTree(
+                        modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 12.dp)
+                            .width(176.dp).fillMaxHeight(),
+                        flat = flat,
+                        selectedNode = selectedNode,
+                        searchActive = searchActive,
+                        cacheUsage = cacheUsage,
+                        onRecent = ::selectRecent,
+                        onNode = ::onTreeNode,
+                        onClearCache = viewModel::clearGuideCache
                     )
-                    IconButton(onClick = { viewModel.setSearchActive(!searchActive) }) {
-                        Icon(
-                            if (searchActive) Icons.Default.Close else Icons.Default.Search,
-                            contentDescription = if (searchActive) "退出搜索" else "搜索攻略"
+                }
+
+                Column(Modifier.weight(1f)) {
+                    GuideFilterBar(
+                        title = selectedName,
+                        searchActive = searchActive,
+                        onOpenCategories = if (narrow) {
+                            {
+                                focusManager.clearFocus()
+                                treePane = true
+                            }
+                        } else null,
+                        onToggleSearch = {
+                            if (searchActive) focusManager.clearFocus()
+                            viewModel.setSearchActive(!searchActive)
+                        }
+                    )
+                    AnimatedVisibility(searchActive) {
+                        GuideSearchField(
+                            query = searchQuery,
+                            onQueryChange = viewModel::setSearchQuery,
+                            onSearch = {
+                                focusManager.clearFocus()
+                                viewModel.submitSearch()
+                            }
                         )
                     }
-                }
-
-                AnimatedVisibility(searchActive) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { viewModel.setSearchQuery(it) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
-                        placeholder = { Text("搜标题，例如：魔兽 / 潜能 / 抽卡") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { viewModel.submitSearch() }),
-                        trailingIcon = {
-                            IconButton(onClick = { viewModel.submitSearch() }) {
-                                Icon(Icons.Default.Search, "搜索")
-                            }
+                    if (!searchActive) {
+                        key(chipParent?.id) {
+                            CategoryChips(
+                                nodes = chipParent?.children ?: tree.categories,
+                                selectedNode = selectedNode,
+                                parentLabel = if (category != null) {
+                                    parentCategory?.name ?: "最近更新"
+                                } else null,
+                                onParent = {
+                                    if (parentCategory == null) selectRecent()
+                                    else selectCategory(parentCategory)
+                                },
+                                onSelect = {
+                                    if (it.children.isNotEmpty() && it.id !in expanded) expanded.add(it.id)
+                                    selectCategory(it)
+                                }
+                            )
+                        }
+                    }
+                    ArticleList(
+                        articles = articles,
+                        loading = listLoading,
+                        loadingMore = loadingMore,
+                        endReached = endReached,
+                        error = listError,
+                        treeLoading = treeLoading,
+                        treeError = treeError,
+                        searchActive = searchActive,
+                        searchQuery = searchQuery,
+                        hasSubcategories = category?.children?.isNotEmpty() == true,
+                        onLoadMore = viewModel::loadMore,
+                        onRetryList = viewModel::retryList,
+                        onRetryTree = viewModel::refreshTree,
+                        onOpen = {
+                            focusManager.clearFocus()
+                            viewModel.openArticle(it, keepCurrentInHistory = false)
                         }
                     )
                 }
-
-                ArticleList(
-                    articles = articles,
-                    loading = listLoading,
-                    loadingMore = loadingMore,
-                    endReached = endReached,
-                    error = listError,
-                    treeLoading = treeLoading,
-                    treeError = treeError,
-                    searchActive = searchActive,
-                    searchQuery = searchQuery,
-                    narrow = narrow,
-                    onLoadMore = { viewModel.loadMore() },
-                    onRetryList = { viewModel.retryList() },
-                    onRetryTree = { viewModel.refreshTree() },
-                    onOpen = { viewModel.openArticle(it, keepCurrentInHistory = false) }
-                )
             }
         }
-    }
-        // 与 ModScreen 同款：boxTopInWindow 负偏移把锚点补偿到窗口顶端，rest 圆
-        // 藏在屏幕外，下拉时从屏幕顶边连续滑入（M3 原生曲线），松手回弹/转圈。
+
+        // 与 ModScreen 一样，把指示器锚点补偿到窗口顶端。
         PullToRefreshDefaults.Indicator(
             state = pullToRefreshState,
             isRefreshing = pullRefreshing,
@@ -289,90 +310,252 @@ fun GuideScreen(viewModel: GuideViewModel) {
                 .graphicsLayer { translationY = -boxTopInWindow },
         )
 
-        // ---------------------------------------------------------- 阅读层
-        when (val d = detail) {
-            GuideViewModel.DetailState.Closed -> Unit
-            else -> GuideArticleViewer(
-                state = d,
-                onBack = { viewModel.backFromArticle() },
-                onOpenLink = { article -> viewModel.openArticle(article) }
+        val articleState = detail
+        if (articleState != GuideViewModel.DetailState.Closed) {
+            GuideArticleViewer(
+                state = articleState,
+                onBack = ::backFromArticle,
+                onForward = if (forwardHistory.isNotEmpty()) ::forwardToArticle else null,
+                // Reopening the same ID refreshes it without pushing or clearing history.
+                onRefresh = { viewModel.openArticle(it) },
+                onOpenLink = {
+                    forwardHistory.clear()
+                    viewModel.openArticle(it)
+                }
             )
         }
     }
 }
 
-/**
- * 分类树。横屏是左侧 122dp 窄栏；竖屏占满全屏（分类名不用再挤省略号）。
- * 结构：最近更新入口 + 树 + 底部数据来源/缓存（内容每次进入自动拉新，无刷新按钮）。
- */
+@Composable
+private fun GuideFilterBar(
+    title: String,
+    searchActive: Boolean,
+    onOpenCategories: (() -> Unit)?,
+    onToggleSearch: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            modifier = Modifier.weight(1f),
+            shape = GuideCardShape,
+            color = colors.surfaceContainer
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (onOpenCategories == null) Modifier
+                        else Modifier.clickable(role = Role.Button, onClick = onOpenCategories)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(36.dp)
+                        .background(colors.secondaryContainer, GuideThumbnailShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Category,
+                        contentDescription = null,
+                        tint = colors.onSecondaryContainer,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "攻略分类",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant
+                    )
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (onOpenCategories != null) {
+                    Icon(
+                        Icons.Default.ExpandMore,
+                        contentDescription = "选择分类",
+                        tint = colors.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        FilledTonalIconButton(
+            onClick = onToggleSearch,
+            shape = GuideCardShape,
+            modifier = Modifier.size(48.dp)
+        ) {
+            Icon(
+                if (searchActive) Icons.Default.Close else Icons.Default.Search,
+                contentDescription = if (searchActive) "退出搜索" else "搜索攻略"
+            )
+        }
+    }
+}
+
+@Composable
+private fun GuideSearchField(query: String, onQueryChange: (String) -> Unit, onSearch: () -> Unit) {
+    val focusRequester = remember { FocusRequester() }
+    val colors = MaterialTheme.colorScheme
+    TextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            .focusRequester(focusRequester),
+        placeholder = { Text("按标题搜索攻略", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = {
+            TextButton(onClick = onSearch, enabled = query.isNotBlank()) { Text("搜索") }
+        },
+        singleLine = true,
+        shape = GuideCardShape,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = colors.surfaceContainerHigh,
+            unfocusedContainerColor = colors.surfaceContainer,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent
+        ),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { if (query.isNotBlank()) onSearch() })
+    )
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+}
+
+@Composable
+private fun CategoryChips(
+    nodes: List<GuideCategory>,
+    selectedNode: Long,
+    parentLabel: String?,
+    onParent: () -> Unit,
+    onSelect: (GuideCategory) -> Unit
+) {
+    if (nodes.isEmpty() && parentLabel == null) return
+
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (parentLabel != null) {
+            item(key = "parent") {
+                AssistChip(
+                    onClick = onParent,
+                    shape = GuideCardShape,
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer
+                    ),
+                    leadingIcon = {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { CategoryChipLabel(parentLabel) }
+                )
+            }
+        }
+        items(nodes, key = { it.id }) { node ->
+            FilterChip(
+                selected = selectedNode == node.id,
+                onClick = { onSelect(node) },
+                shape = GuideCardShape,
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                label = { CategoryChipLabel(node.name) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CategoryChipLabel(label: String) {
+    Text(
+        label,
+        modifier = Modifier.widthIn(max = 180.dp),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
 @Composable
 private fun CategoryTree(
     modifier: Modifier = Modifier,
     flat: List<FlatNode>,
-    selectedNode: Long?,
+    selectedNode: Long,
     searchActive: Boolean,
     cacheUsage: Pair<Long, Int>,
     onRecent: () -> Unit,
     onNode: (FlatNode) -> Unit,
     onClearCache: () -> Unit
 ) {
-    LazyColumn(
-        modifier = modifier
-            .fillMaxHeight()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+    Surface(
+        modifier = modifier,
+        shape = GuideCardShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
-        item {
-            SideRow(
-                label = "最近更新",
-                depth = 0,
-                selected = selectedNode == GuideViewModel.NODE_RECENT && !searchActive,
-                hasChildren = false,
-                expanded = false,
-                onClick = onRecent
-            )
-        }
-        items(flat, key = { it.category.id }) { node ->
-            SideRow(
-                label = node.category.name,
-                depth = node.depth,
-                selected = selectedNode == node.category.id && !searchActive,
-                hasChildren = node.hasChildren,
-                expanded = node.expanded,
-                onClick = { onNode(node) }
-            )
-        }
-        item {
-            // 底部的说明与缓存入口。树每次进入自动拉新（离线退缓存），无手动刷新按钮。
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 14.dp, bottom = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    "数据来自 GameKee\n棕色尘埃2分区",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            item {
+                CategoryRow(
+                    label = "最近更新",
+                    depth = 0,
+                    selected = selectedNode == GuideViewModel.NODE_RECENT && !searchActive,
+                    hasChildren = false,
+                    expanded = false,
+                    onClick = onRecent
                 )
-                if (cacheUsage.second > 0) {
-                    Spacer(Modifier.height(4.dp))
+            }
+            items(flat, key = { it.category.id }) { node ->
+                CategoryRow(
+                    label = node.category.name,
+                    depth = node.depth,
+                    selected = selectedNode == node.category.id && !searchActive,
+                    hasChildren = node.hasChildren,
+                    expanded = node.expanded,
+                    onClick = { onNode(node) }
+                )
+            }
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text(
-                        "缓存 ${formatCacheSize(cacheUsage.first)} · 点按清空",
+                        "数据来自 GameKee\n棕色尘埃2分区",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .clickable(onClick = onClearCache)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
+                    if (cacheUsage.second > 0) {
+                        TextButton(onClick = onClearCache) {
+                            Text(
+                                "清空缓存 ${formatCacheSize(cacheUsage.first)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
-
-// ---------------------------------------------------------------- 侧栏
 
 private data class FlatNode(
     val category: GuideCategory,
@@ -395,8 +578,17 @@ private fun flattenTree(
     }
 }
 
+private fun findCategoryPath(categories: List<GuideCategory>, id: Long): List<GuideCategory>? {
+    for (category in categories) {
+        if (category.id == id) return listOf(category)
+        val path = findCategoryPath(category.children, id)
+        if (path != null) return listOf(category) + path
+    }
+    return null
+}
+
 @Composable
-private fun SideRow(
+private fun CategoryRow(
     label: String,
     depth: Int,
     selected: Boolean,
@@ -404,32 +596,36 @@ private fun SideRow(
     expanded: Boolean,
     onClick: () -> Unit
 ) {
-    Row(
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .background(
-                if (selected) MaterialTheme.colorScheme.secondaryContainer
-                else Color.Transparent
-            )
-            .padding(start = (10 + depth * 12).dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .semantics { this.selected = selected },
+        shape = GuideCardShape,
+        color = if (selected) colors.secondaryContainer else Color.Transparent,
+        contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        if (hasChildren) {
-            Icon(
-                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
+        Row(
+            modifier = Modifier.heightIn(min = 48.dp)
+                .padding(start = (12 + depth.coerceAtMost(4) * 10).dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            if (hasChildren) {
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }
@@ -447,7 +643,7 @@ private fun ArticleList(
     treeError: String?,
     searchActive: Boolean,
     searchQuery: String,
-    narrow: Boolean = false,
+    hasSubcategories: Boolean,
     onLoadMore: () -> Unit,
     onRetryList: () -> Unit,
     onRetryTree: () -> Unit,
@@ -480,18 +676,23 @@ private fun ArticleList(
         }
         articles.isEmpty() -> {
             EmptyHint(
-                text = if (searchActive) "没有搜到「$searchQuery」相关的攻略"
-                       else if (narrow)
-                           "这个分类下没有可直接阅读的页面\n点左上角「选择分类」看它的子分类"
-                       else "这个分类下没有可直接阅读的页面\n展开左侧的子分类继续找"
+                text = when {
+                    searchActive -> "没有搜到「$searchQuery」相关的攻略"
+                    hasSubcategories -> "这个分类下没有可直接阅读的页面\n可从上方选择子分类"
+                    else -> "暂无可阅读的攻略"
+                }
             )
         }
         else -> {
             val listState = rememberLazyListState()
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 items(articles, key = { it.id }) { article ->
-                    ArticleRow(article = article, onClick = { onOpen(article) })
-                    HorizontalDivider()
+                    ArticleCard(article = article, onClick = { onOpen(article) })
                 }
                 item(key = "footer") {
                     when {
@@ -535,48 +736,61 @@ private fun ArticleList(
 }
 
 @Composable
-private fun ArticleRow(article: GuideArticle, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+private fun ArticleCard(article: GuideArticle, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = GuideCardShape,
+        color = colors.surfaceContainerLow,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f))
     ) {
-        GuideThumb(article)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                article.title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (article.summary.isNotBlank()) {
-                Spacer(Modifier.height(3.dp))
+        Row(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            GuideThumb(article)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    article.summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    article.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-            Spacer(Modifier.height(3.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    formatDate(article.updatedAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (article.comments > 0) {
-                    Spacer(Modifier.width(8.dp))
+                if (article.summary.isNotBlank()) {
                     Text(
-                        "💬 ${article.comments}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        article.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (article.updatedAt > 0 || article.comments > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            remember(article.updatedAt) { formatDate(article.updatedAt) },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 6.dp)
+                        )
+                        Icon(
+                            Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "评论",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            article.comments.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp)
+                        )
+                    }
                 }
             }
         }
@@ -591,25 +805,24 @@ private fun GuideThumb(article: GuideArticle) {
         value = repo.loadThumb(article)
     }
 
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap!!,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(width = 86.dp, height = 60.dp)
-                .clip(RoundedCornerShape(8.dp))
-        )
-    } else {
-        Box(
-            modifier = Modifier
-                .size(width = 86.dp, height = 60.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center
-        ) {
+    Box(
+        modifier = Modifier
+            .size(width = 86.dp, height = 64.dp)
+            .clip(GuideThumbnailShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center
+    ) {
+        val thumbnail = bitmap
+        if (thumbnail != null) {
+            Image(
+                bitmap = thumbnail,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+        } else {
             Icon(
-                Icons.Default.Article,
+                Icons.AutoMirrored.Filled.Article,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -619,200 +832,210 @@ private fun GuideThumb(article: GuideArticle) {
 
 @Composable
 private fun EmptyHint(text: String, action: String? = null, onAction: (() -> Unit)? = null) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (action != null && onAction != null) {
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = onAction) { Text(action) }
+    Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+        Surface(shape = GuideCardShape, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (action != null && onAction != null) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(onClick = onAction) { Text(action) }
+                }
             }
         }
     }
 }
 
-// ---------------------------------------------------------------- 阅读层
+private fun GuideViewModel.DetailState.articleOrNull(): GuideArticle? = when (this) {
+    is GuideViewModel.DetailState.Ready -> detail.article
+    is GuideViewModel.DetailState.Loading -> article
+    is GuideViewModel.DetailState.Failed -> article
+    GuideViewModel.DetailState.Closed -> null
+}
 
-/**
- * 全屏文章阅读器。
- *
- * 用 WebView 而不是把 HTML 解析成 Compose：攻略里有表格、折叠块、双栏布局和
- * 大量行内样式，解析端复刻一遍工作量不可控，WebView 一次到位还自带链接处理。
- * JS 刻意关着 —— 正文是纯静态 HTML，交互组件（阵容模拟器）本来就没法本地跑。
- */
 @Composable
 private fun GuideArticleViewer(
     state: GuideViewModel.DetailState,
     onBack: () -> Unit,
+    onForward: (() -> Unit)?,
+    onRefresh: (GuideArticle) -> Unit,
     onOpenLink: (GuideArticle) -> Unit
 ) {
     val context = LocalContext.current
-    val bgColor = MaterialTheme.colorScheme.background
-    // T47：正文 HTML 缓存里写死浅色配色，深色主题下在**加载时**注入覆盖层，
-    // 旧缓存不用删即可正确展示。
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    var progress by remember { mutableFloatStateOf(1f) }
-    var preferredStyleTab by remember { mutableIntStateOf(0) }
-
-    val rawHtml = (state as? GuideViewModel.DetailState.Ready)?.detail?.html
-    val html = remember(rawHtml, preferredStyleTab) {
-        if (rawHtml != null && preferredStyleTab > 0 && rawHtml.contains("id=\"tj_style_$preferredStyleTab\"")) {
-            rawHtml
-                .replace("id=\"tj_style_0\" checked>", "id=\"tj_style_0\">")
-                .replace("id=\"tj_style_$preferredStyleTab\">", "id=\"tj_style_$preferredStyleTab\" checked>")
-        } else {
-            rawHtml
-        }
+    val colors = MaterialTheme.colorScheme
+    val article = state.articleOrNull() ?: return
+    val preferredStyleTabs = remember { mutableStateMapOf<Long, Int>() }
+    // 返回历史时以该条目的页签为准，不能拿另一次访问同一 ID 的页签覆盖它。
+    SideEffect { preferredStyleTabs[article.id] = article.preferredStyleTab }
+    val browserUrl = remember(article.id, article.preferredStyleTab) {
+        val tab = article.preferredStyleTab
+        Uri.parse(
+            if (tab > 0) "${GameKeeOrigin}zsca2/tj/${article.id}.html?style=$tab"
+            else "${GameKeeOrigin}zsca2/${article.id}.html"
+        )
     }
-    val title = when (state) {
-        is GuideViewModel.DetailState.Ready -> state.detail.article.title
-        is GuideViewModel.DetailState.Loading -> state.article.title
-        is GuideViewModel.DetailState.Failed -> state.article.title
-        GuideViewModel.DetailState.Closed -> ""
-    }
-    val browserUrl = when (state) {
-        is GuideViewModel.DetailState.Ready ->
-            "https://www.gamekee.com/zsca2/${state.detail.article.id}.html"
-        is GuideViewModel.DetailState.Loading ->
-            "https://www.gamekee.com/zsca2/${state.article.id}.html"
-        is GuideViewModel.DetailState.Failed ->
-            "https://www.gamekee.com/zsca2/${state.article.id}.html"
-        GuideViewModel.DetailState.Closed -> null
+    val refresh = {
+        onRefresh(article.copy(preferredStyleTab = preferredStyleTabs[article.id] ?: article.preferredStyleTab))
     }
 
-    Surface(Modifier.fillMaxSize()) {
+    Surface(Modifier.fillMaxSize(), color = colors.background) {
         Column(Modifier.fillMaxSize()) {
-            // 顶栏：返回 │ 标题 │ 刷新 │ 浏览器。缓存正文永远离线可读，
-            // 刷新按钮负责「攻略作者更新了，我要最新的」。
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                }
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (browserUrl != null) {
-                    IconButton(onClick = {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(browserUrl))
-                        )
-                    }) {
+            Surface(color = colors.surfaceContainer) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                    if (onForward != null) {
+                        IconButton(onClick = onForward, enabled = state is GuideViewModel.DetailState.Ready) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "前进")
+                        }
+                    }
+                    Text(
+                        article.title.ifBlank { "攻略正文" },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = refresh, enabled = state !is GuideViewModel.DetailState.Loading) {
+                        Icon(Icons.Default.Refresh, contentDescription = "刷新正文")
+                    }
+                    IconButton(onClick = { context.openGuideBrowser(browserUrl) }) {
                         Icon(Icons.Default.OpenInBrowser, contentDescription = "在浏览器打开")
                     }
                 }
             }
-            if (progress < 1f) {
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
             when (state) {
-                is GuideViewModel.DetailState.Ready -> {
-                    // key 在正文上：换文章就换一个全新 WebView，免去「同一个实例
-                    // 二次 load」的时序判断；站内跳转后的返回也不受残留滚动位置影响。
-                    key(html) {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { ctx ->
-                                WebView(ctx).apply {
-                                    // 底色跟界面走，否则加载前的默认白块会在深色
-                                    // 配色下突兀地闪一下。
-                                    setBackgroundColor(bgColor.toArgb())
-                                    settings.javaScriptEnabled = false
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(
-                                            view: WebView,
-                                            request: WebResourceRequest
-                                        ): Boolean {
-                                            val url = request.url.toString()
-                                            // 站内文章引用（mention-doc）或阵容角色图鉴跳转（/zsca2/tj/600786.html?style=3）→ 拦回应用内打开二级页面
-                                            val inApp = Regex(
-                                                "https?://www\\.gamekee\\.com/zsca2/(?:tj/)?(\\d+)(?:\\.html)?(?:\\?([^#]*))?"
-                                            ).find(url)
-                                            if (inApp != null) {
-                                                val query = inApp.groupValues.getOrNull(2).orEmpty()
-                                                val styleParam = Regex("(?:^|&)style=(?:style)?(\\d+)")
-                                                    .find(query)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                                                preferredStyleTab = styleParam
-                                                onOpenLink(
-                                                    GuideArticle(
-                                                        id = inApp.groupValues[1].toLong(),
-                                                        title = "", summary = "",
-                                                        thumb = null, updatedAt = 0, comments = 0
-                                                    )
-                                                )
-                                                return true
-                                            }
-                                            // 其余外链交给系统浏览器打开，不在无 JS 的阅读器 WebView 内白屏加载
-                                            return try {
-                                                ctx.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                                ); true
-                                            } catch (_: Exception) { true }
-                                        }
-                                    }
-                                    webChromeClient = object : android.webkit.WebChromeClient() {
-                                        override fun onProgressChanged(view: WebView?, p: Int) {
-                                            progress = p / 100f
-                                        }
-                                    }
-                                }
-                            },
-                            update = { web ->
-                                if (html != null) {
-                                    // base 给成 gamekee，正文里的 //cdn... 相对协议图片才能解析
-                                    web.loadDataWithBaseURL(
-                                        "https://www.gamekee.com/",
-                                        GuideHtmlRenderer.render(html, dark),
-                                        "text/html", "utf-8", null
+                is GuideViewModel.DetailState.Ready -> GuideWebContent(
+                    articleId = article.id,
+                    html = state.detail.html,
+                    bgColor = colors.background,
+                    onNavigate = { uri ->
+                        val link = parseGuideLink(uri)
+                        if (link == null) {
+                            context.openGuideBrowser(uri)
+                        } else {
+                            val styleTab = link.styleTab ?: preferredStyleTabs[link.articleId] ?: 0
+                            val sameArticle = article.id == link.articleId
+                            if (!sameArticle || styleTab != article.preferredStyleTab) {
+                                onOpenLink(
+                                    if (sameArticle) article.copy(preferredStyleTab = styleTab)
+                                    else GuideArticle(
+                                        id = link.articleId,
+                                        title = "",
+                                        summary = "",
+                                        thumb = null,
+                                        updatedAt = 0,
+                                        comments = 0,
+                                        preferredStyleTab = styleTab
                                     )
-                                }
-                            }
-                        )
-                    }
-                }
-                is GuideViewModel.DetailState.Loading -> Box(
-                    Modifier.fillMaxSize(), contentAlignment = Alignment.Center
-                ) { CircularProgressIndicator() }
-                is GuideViewModel.DetailState.Failed -> Box(
-                    Modifier.fillMaxSize(), contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            "正文加载失败：${state.message}",
-                            textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row {
-                            OutlinedButton(onClick = { onOpenLink(state.article) }) { Text("重试") }
-                            Spacer(Modifier.width(10.dp))
-                            if (browserUrl != null) {
-                                OutlinedButton(onClick = {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(browserUrl))
-                                    )
-                                }) { Text("网页版") }
+                                )
                             }
                         }
                     }
-                }
+                )
+                is GuideViewModel.DetailState.Loading -> Box(
+                    Modifier.fillMaxSize(), contentAlignment = Alignment.Center
+                ) { CircularProgressIndicator() }
+                is GuideViewModel.DetailState.Failed -> EmptyHint(
+                    text = "正文加载失败：${state.message}",
+                    action = "重试",
+                    onAction = refresh
+                )
                 GuideViewModel.DetailState.Closed -> Unit
             }
         }
+    }
+}
+
+@Composable
+private fun GuideWebContent(
+    articleId: Long,
+    html: String,
+    bgColor: Color,
+    onNavigate: (Uri) -> Unit
+) {
+    val dark = bgColor.luminance() < 0.5f
+    val themedHtml = remember(html, dark) { GuideHtmlRenderer.render(html, dark) }
+    val navigate by rememberUpdatedState(onNavigate)
+    // 仅文章或正文配色变化时重建页面，普通重组不重载正文。
+    key(articleId, themedHtml) {
+        var progress by remember { mutableFloatStateOf(0f) }
+        Column(Modifier.fillMaxSize()) {
+            if (progress < 1f) {
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            }
+            AndroidView(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                factory = { context ->
+                    WebView(context).apply {
+                        setBackgroundColor(bgColor.toArgb())
+                        settings.javaScriptEnabled = false
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView,
+                                request: WebResourceRequest
+                            ): Boolean {
+                                if (!request.isForMainFrame) return false
+                                navigate(request.url)
+                                return true
+                            }
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                progress = newProgress / 100f
+                            }
+                        }
+                        loadDataWithBaseURL(GameKeeOrigin, themedHtml, "text/html", "utf-8", null)
+                    }
+                },
+                onRelease = { web ->
+                    web.stopLoading()
+                    web.destroy()
+                },
+                update = { web ->
+                    web.setBackgroundColor(bgColor.toArgb())
+                }
+            )
+        }
+    }
+}
+
+private const val GameKeeOrigin = "https://www.gamekee.com/"
+private val GameKeeArticleUrl = Regex(
+    """https?://(?:www|m)\.gamekee\.com/zsca2/(?:tj/)?(\d+)(?:\.html)?(?:\?([^#]*))?(?:#.*)?""",
+    RegexOption.IGNORE_CASE
+)
+private val GameKeeStyleQuery = Regex("""(?:style)?(\d+)""", RegexOption.IGNORE_CASE)
+
+private data class GuideLink(val articleId: Long, val styleTab: Int?)
+
+private fun parseGuideLink(url: Uri): GuideLink? {
+    val match = GameKeeArticleUrl.matchEntire(url.toString()) ?: return null
+    val id = match.groupValues[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+    val style = url.getQueryParameter("style")
+        ?.let(GameKeeStyleQuery::matchEntire)?.groupValues?.get(1)?.toIntOrNull()
+    return GuideLink(articleId = id, styleTab = style)
+}
+
+private fun Context.openGuideBrowser(url: Uri) {
+    if (!url.scheme.equals("https", ignoreCase = true) && !url.scheme.equals("http", ignoreCase = true)) return
+    try {
+        startActivity(Intent(Intent.ACTION_VIEW, url))
+    } catch (_: ActivityNotFoundException) {
+        // 没有可用的浏览器时保留当前正文。
+    } catch (_: SecurityException) {
+        // 系统不允许唤起浏览器时不打断阅读。
     }
 }
 

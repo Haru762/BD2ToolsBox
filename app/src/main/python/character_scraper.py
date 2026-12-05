@@ -7,6 +7,7 @@ catalog 的下载由上层（main_script）负责，这里只做抓取与拼装�
 """
 import json
 import os
+import re
 import sys
 
 import requests
@@ -36,6 +37,15 @@ _FALLBACK_METADATA = {
 # 表格里每行的两种形态：5 格完整行（首格角色名）、4 格续行（省略角色名，
 # 沿用上一行）。file_id 一律转小写再当键用。
 _FULL_ROW, CONTINUATION_ROW = 5, 4
+_DATING_STAGE = re.compile(r"(illust_dating\d+)_\d+")
+
+
+def _metadata_for(file_id, metadata):
+    stage = _DATING_STAGE.fullmatch(file_id)
+    base_id = stage.group(1) if stage else file_id
+    return (metadata.get(file_id) or metadata.get(base_id)
+            or _FALLBACK_METADATA.get(file_id) or _FALLBACK_METADATA.get(base_id)
+            or {"character": "Unknown Character", "costume": f"Unknown ({file_id})"})
 
 
 def _scrape_metadata_map():
@@ -106,10 +116,7 @@ def scrape_and_save_from_catalog(output_dir, version, catalog_content):
 
     characters = []
     for file_id, bundles in asset_map.items():
-        meta = metadata.get(file_id) or _FALLBACK_METADATA.get(file_id) or {
-            "character": "Unknown Character",
-            "costume": f"Unknown ({file_id})",
-        }
+        meta = _metadata_for(file_id, metadata)
         for kind in ("idle", "cutscene"):
             hashed_name = bundles.get(kind)
             if hashed_name:

@@ -4,9 +4,7 @@ package com.bd2toolsbox.data.model
  * 「攻略」与「兑换码」板块的数据模型：列表类数据来自 GameKee 棕色尘埃2分区，
  * 兑换动作走游戏官方接口（见 Bd2RedeemRepository）。
  *
- * 放在 data/model 下是有意的：release 构建开了 minify，而 proguard-rules.pro
- * 里已有的 `-keep class com.bd2toolsbox.data.model.**` 正好覆盖 Gson 反序列化
- * 需要保留字段名的类，不用再为攻略单独加规则。
+ * GameKee 的动态 JSON 在仓库层显式解析，界面只依赖这里的结构化数据。
  */
 
 /**
@@ -33,18 +31,21 @@ data class GuideArticle(
     val summary: String,
     val thumb: String?,
     val updatedAt: Long,
-    val comments: Int
+    val comments: Int,
+    /** 服装图鉴链接指定的页签；0 为基础信息。 */
+    val preferredStyleTab: Int = 0
 )
 
 /**
  * 一篇文章的完整内容。[html] 是已经渲染好的完整 HTML 文档（含样式），
- * 由仓库层把 gamekee 的两种正文格式（新版 Slate 块 JSON / 旧版 HTML）统一转出来。
+ * 由仓库统一渲染 Slate、表格图鉴和旧版 HTML。
  */
 data class GuideDetail(
     val article: GuideArticle,
     val html: String,
     /** 正文生成时间（epoch 毫秒），给「缓存于 xx」的提示用。 */
-    val renderedAt: Long
+    val renderedAt: Long,
+    val fromCache: Boolean = false
 )
 
 /**
@@ -97,3 +98,67 @@ data class RedeemRecord(
     /** 给哪个账号换的。单账号时代的老记录为空串，迁移时补上。 */
     val userId: String = ""
 )
+
+/** 可持久化的逐账号、逐码结论。账号错误不属于这两类。 */
+enum class RedeemCodeSettlement { REDEEMED, TERMINAL_FAILURE }
+
+enum class RedeemDisposition {
+    SUCCESS, ALREADY_REDEEMED, TERMINAL_FAILURE, RETRYABLE_FAILURE, NOT_ATTEMPTED, UNKNOWN
+}
+
+fun redemptionDisposition(outcome: RedeemOutcome): RedeemDisposition = when {
+    outcome.success -> RedeemDisposition.SUCCESS
+    outcome.errorCode == "AlreadyUsed" -> RedeemDisposition.ALREADY_REDEEMED
+    outcome.errorCode == "UnknownResult" -> RedeemDisposition.UNKNOWN
+    !outcome.retryable -> RedeemDisposition.TERMINAL_FAILURE
+    else -> RedeemDisposition.RETRYABLE_FAILURE
+}
+
+data class RedeemSummary(
+    val successCount: Int = 0,
+    val alreadyRedeemedCount: Int = 0,
+    val terminalFailureCount: Int = 0,
+    val pendingCount: Int = 0,
+    val unknownCount: Int = 0
+) {
+    val total: Int
+        get() = successCount + alreadyRedeemedCount + terminalFailureCount + pendingCount + unknownCount
+    val settled: Boolean get() = total > 0 && !canRetry
+    val allRedeemed: Boolean get() = total > 0 && successCount + alreadyRedeemedCount == total
+    val canRetry: Boolean get() = pendingCount > 0 || unknownCount > 0
+
+    internal operator fun plus(other: RedeemSummary) = RedeemSummary(
+        successCount + other.successCount, alreadyRedeemedCount + other.alreadyRedeemedCount,
+        terminalFailureCount + other.terminalFailureCount, pendingCount + other.pendingCount,
+        unknownCount + other.unknownCount
+    )
+}
+
+fun countRedemption(dispositions: Iterable<RedeemDisposition>): RedeemSummary {
+    val counts = IntArray(RedeemDisposition.entries.size)
+    for (disposition in dispositions) counts[disposition.ordinal]++
+    fun count(type: RedeemDisposition) = counts[type.ordinal]
+    return RedeemSummary(
+        successCount = count(RedeemDisposition.SUCCESS),
+        alreadyRedeemedCount = count(RedeemDisposition.ALREADY_REDEEMED),
+        terminalFailureCount = count(RedeemDisposition.TERMINAL_FAILURE),
+        pendingCount = count(RedeemDisposition.RETRYABLE_FAILURE) + count(RedeemDisposition.NOT_ATTEMPTED),
+        unknownCount = count(RedeemDisposition.UNKNOWN)
+    )
+}
+
+data class AccountRedeemResult(val accountId: String, val accountName: String, val summary: RedeemSummary)
+
+data class BatchRedeemSummary(val perAccount: List<AccountRedeemResult>) {
+    val aggregate: RedeemSummary get() = perAccount.fold(RedeemSummary()) { acc, row -> acc + row.summary }
+    val retryableAccounts: List<AccountRedeemResult> get() = perAccount.filter { it.summary.canRetry }
+    val canRetry: Boolean get() = perAccount.any { it.summary.canRetry }
+
+    companion object {
+        fun fromOutcomes(outcomes: List<Pair<String, RedeemOutcome>>) = BatchRedeemSummary(
+            outcomes.groupBy({ it.first }, { redemptionDisposition(it.second) })
+                .toSortedMap()
+                .map { (account, results) -> AccountRedeemResult(account, account, countRedemption(results)) }
+        )
+    }
+}

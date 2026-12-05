@@ -1,23 +1,32 @@
 package com.bd2toolsbox.ui.components
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTonalElevationEnabled
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /**
  * 工作台里的一个分组。
  *
- * 抽出来是为了让「以后往工作台加功能」只需在对应分组里追加一个 [WorkbenchRow]，
- * 不必碰布局、也不必操心间距与分割线是否和别处一致。
- *
- * @param showDivider 末尾是否画分割线。最后一组传 false。
+ * @param showDivider 在分组后保留额外间距，不再绘制分割线。最后一组可传 false。
  */
 @Composable
 fun WorkbenchSection(
@@ -25,20 +34,37 @@ fun WorkbenchSection(
     showDivider: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+    ) {
         Text(
             text = title,
             style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)
+            color = scheme.primary,
+            modifier = Modifier
+                .padding(start = 4.dp, end = 4.dp, bottom = 6.dp)
+                .semantics { heading() }
         )
-        content()
+        val tonalElevationEnabled = LocalTonalElevationEnabled.current
+        // Keep the white card face distinct from the slightly tinted sheet.
+        CompositionLocalProvider(LocalTonalElevationEnabled provides false) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = scheme.surface,
+                tonalElevation = 1.dp,
+                shadowElevation = 1.dp
+            ) {
+                CompositionLocalProvider(LocalTonalElevationEnabled provides tonalElevationEnabled) {
+                    Column(content = content)
+                }
+            }
+        }
         if (showDivider) {
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
+            Spacer(Modifier.height(4.dp))
         }
     }
 }
@@ -58,25 +84,50 @@ fun WorkbenchRow(
     onClick: (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null
 ) {
+    WorkbenchRow(
+        title = title,
+        subtitle = subtitle,
+        enabled = enabled,
+        onClick = onClick,
+        leading = null,
+        trailing = trailing
+    )
+}
+
+/** [leading] 可用于放置左侧图标或其他装饰内容。 */
+@Composable
+fun WorkbenchRow(
+    title: String,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    leading: @Composable (() -> Unit)? = null,
+    trailing: @Composable (() -> Unit)? = null
+) {
+    val scheme = MaterialTheme.colorScheme
     val rowModifier = Modifier
         .fillMaxWidth()
-        .let { if (onClick != null && enabled) it.clickable(onClick = onClick) else it }
-        .padding(horizontal = 20.dp, vertical = 10.dp)
+        .let { if (onClick != null) it.clickable(enabled = enabled, onClick = onClick) else it }
+        .heightIn(min = 48.dp)
+        .padding(horizontal = 12.dp, vertical = 8.dp)
 
     Row(modifier = rowModifier, verticalAlignment = Alignment.CenterVertically) {
+        if (leading != null) {
+            leading()
+            Spacer(Modifier.width(12.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.titleMedium,
+                color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = scheme.onSurfaceVariant
                 )
             }
         }

@@ -26,6 +26,9 @@ class FakeImage:
     def save(self, path, compress_level=None):
         pass
 
+    def close(self):
+        pass
+
 
 class FakeTexture:
     """假装 read() 出来的 Texture2D。image 走老路径（非 fast）；fast 路径
@@ -139,13 +142,39 @@ class FastModePageFilterTest(unittest.TestCase):
                 unpacker._export_objects(env, tmp, lambda m: False, fast=True)
         self.assertEqual({"bg_event", "icon_badge"}, set(reads))
 
+    def test_nested_page_names_use_basename_and_compound_assets_are_normalized(self):
+        atlas = FakeTexture("x.Atlas.TXT", script=ATLAS_CONTENT.replace(
+            "illust_x.png", "textures/Illust_X PNG#?.png"))
+        env = FakeEnv([
+            FakeObj("TextAsset", "x.Atlas.TXT", 1, atlas),
+            FakeObj("TextAsset", "x.Skel.Bytes", 2, FakeTexture("x.Skel.Bytes", script=b"skel")),
+            FakeObj("Texture2D", "illust_x png#?", 3, FakeTexture("illust_x png#?")),
+            FakeObj("MonoBehaviour", "y.skel", 4, FakeTexture("y.skel", script=b"ignored")),
+        ])
+        reads = []
+        with mock.patch.object(env.objects[-1], "read", side_effect=AssertionError("read behaviour")) as read:
+            with _patch_seams(reads=reads), tempfile.TemporaryDirectory() as tmp:
+                unpacker._export_objects(env, tmp, lambda m: False, fast=True)
+                self.assertEqual({"x.Atlas", "x.Skel"}, set(os.listdir(tmp)))
+                read.assert_not_called()
+        self.assertEqual(["illust_x png#?"], reads)
+
+    def test_full_mode_reports_failed_texture_and_continues(self):
+        jobs = [(FakeTexture("bad"), "bad", 1), (FakeTexture("good"), "good", 2)]
+        messages = []
+        with mock.patch.object(unpacker, "_export_texture", side_effect=[OSError("bad PNG"), None]) as export:
+            with tempfile.TemporaryDirectory() as tmp:
+                unpacker._export_textures(jobs, tmp, messages.append, fast=False)
+            self.assertEqual(2, export.call_count)
+        self.assertIn("FAILED to export asset 'bad': bad PNG", messages)
+
 
 class ParallelDecodeTest(unittest.TestCase):
     """fast 模式贴图并行解码（方案 1）。"""
 
     def _two_page_env(self):
         atlas = FakeTexture("illust_x.atlas",
-                            script=ATLAS_CONTENT + "illust_y.png\n")
+                            script=ATLAS_CONTENT + "\nillust_y.png\n")
         return FakeEnv([
             FakeObj("TextAsset", "illust_x.atlas", 1, atlas),
             FakeObj("Texture2D", "illust_x", 2, FakeTexture("illust_x")),
@@ -182,7 +211,7 @@ class ParallelDecodeTest(unittest.TestCase):
         # 6 页：足够排队
         atlas = FakeTexture("illust_x.atlas",
                             script=ATLAS_CONTENT + "".join(
-                                "illust_p%d.png\n" % i for i in range(5)))
+                                "\nillust_p%d.png\n" % i for i in range(5)))
         objs = [FakeObj("TextAsset", "illust_x.atlas", 1, atlas)]
         for i in range(6):
             objs.append(FakeObj("Texture2D", "illust_%s" % ("x" if i == 0 else "p%d" % (i - 1)),
@@ -212,7 +241,7 @@ class ParallelDecodeTest(unittest.TestCase):
     def test_one_failed_texture_does_not_kill_the_batch(self):
         """一张图解码失败只报 FAILED，其余照常导出（与老行为一致）。"""
         atlas = FakeTexture("illust_x.atlas",
-                            script=ATLAS_CONTENT + "illust_bad.png\n")
+                            script=ATLAS_CONTENT + "\nillust_bad.png\n")
         messages = []
         env = FakeEnv([
             FakeObj("TextAsset", "illust_x.atlas", 1, atlas),
@@ -244,6 +273,22 @@ class ParallelDecodeTest(unittest.TestCase):
                 with self.assertRaises(unpacker.UnpackCancelled):
                     unpacker._export_objects(env, tmp, lambda m: True, fast=True)
         self.assertEqual([], reads, "取消后不该再读贴图字节")
+
+    def test_duplicate_texture_paths_are_reserved_on_the_main_thread(self):
+        jobs = [(FakeTexture("page"), "page", 9) for _ in range(3)]
+        predicted = []
+        allocate = unpacker._unique_export_path
+
+        def reserve(*args):
+            self.assertIs(threading.current_thread(), threading.main_thread())
+            predicted.append(allocate(*args))
+            return predicted[-1]
+
+        with _patch_seams(), tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(unpacker, "_unique_export_path", side_effect=reserve):
+                unpacker._export_textures(jobs, tmp, lambda m: False, fast=True)
+        self.assertEqual(["page.png", "page #9.png", "page #9_2.png"],
+                         [os.path.basename(path) for path in predicted])
 
 
 if __name__ == "__main__":

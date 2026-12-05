@@ -3,13 +3,16 @@ package com.bd2toolsbox
 import android.annotation.SuppressLint
 import android.content.res.Configuration
 import android.os.Bundle
-import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import com.bd2toolsbox.data.repository.PreviewCacheRepository
 import com.bd2toolsbox.data.repository.SpineRuntimeRepository
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.DataInputStream
 import java.io.File
 import java.net.URLEncoder
 import javax.inject.Inject
@@ -18,7 +21,7 @@ import javax.inject.Inject
  * Spine 动画预览页：WebView 跑 assets 里的 spine-viewer，加载 mod 的
  * skel/atlas。
  *
- * pixi-spine 运行时不随包分发（专有许可与 GPLv3 不兼容），首次预览时从
+ * Spine 运行时不随包分发（专有许可与 GPLv3 不兼容），首次预览时从
  * npm CDN 取一次（SpineRuntimeRepository 管）；取到前先显示提示页。
  */
 @AndroidEntryPoint // T16：接入 Hilt 对象图；T20 补上字段注入，不再经静态 get(context)
@@ -28,7 +31,7 @@ class SpinePreviewActivity : ComponentActivity() {
 
     private var webView: WebView? = null
 
-    /** 预览用的临时目录（解包产物落在里面），onDestroy 时连根清掉。 */
+    /** 仅在退出预览时清理；配置变更后的 Activity 仍然要用。 */
     private var tempDir: File? = null
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -49,43 +52,76 @@ class SpinePreviewActivity : ComponentActivity() {
             settings.apply {
                 javaScriptEnabled = true
                 allowFileAccess = true
-                domStorageEnabled = true
-                // 预览页要从 file:// 里再读本地文件（mod 资产与运行时），两条都要开
+                // Local XHR only; runtime downloads are handled by the repository.
                 allowFileAccessFromFileURLs = true
-                allowUniversalAccessFromFileURLs = true
+                allowUniversalAccessFromFileURLs = false
+                blockNetworkLoads = true
             }
         }
 
-        val runtime = spineRuntimeRepository
-        if (runtime.isReady()) {
-            loadPreview(runtime.file, skelPath, atlasPath)
-        } else {
-            showMessage("正在获取 Spine 运行时…\n\n预览动画需要一个约 1.2 MB 的渲染组件。" +
-                    "它不随安装包分发，只需下载一次。")
-            lifecycleScope.launch {
-                val error = runtime.ensure()
-                // 已经有了就直接进，不多插一帧提示 —— 常态是秒开
-                if (error == null) loadPreview(runtime.file, skelPath, atlasPath)
-                else showMessage(error)
+        lifecycleScope.launch {
+            val (pair, use42) = withContext(Dispatchers.IO) {
+                val skel = File(skelPath)
+                val atlas = File(atlasPath)
+                val parent = skel.parentFile
+                val selected = if (skel.isFile && atlas.isFile &&
+                    PreviewCacheRepository.pairCandidates(listOf(skel.name, atlas.name)).any()
+                ) {
+                    skel to atlas
+                } else {
+                    parent?.let(PreviewCacheRepository::findPair)
+                }
+                val version = selected?.first?.let { readVersion(it) }
+                selected to (version == "4.2" || version?.startsWith("4.2.") == true)
             }
+            if (pair == null) {
+                showMessage("找不到同名的 Spine 骨架与图集。")
+                return@launch
+            }
+            val runtime = spineRuntimeRepository
+            if (!(if (use42) runtime.isWebgl42Ready() else runtime.isReady())) {
+                val size = if (use42) "约 216 KB" else "约 1.2 MB"
+                showMessage("正在获取 Spine 运行时（$size）…\n\n该组件不随安装包分发，只需下载一次。")
+                val error = if (use42) runtime.ensureWebgl42() else runtime.ensure()
+                if (error != null) {
+                    showMessage(error)
+                    return@launch
+                }
+            }
+            loadPreview(pair.first, pair.second)
         }
     }
 
-    private fun loadPreview(runtimeFile: File, skelPath: String, atlasPath: String) {
-        // 路径进 query 前都要编码：mod 名里带空格和中文很常见
-        val skel = URLEncoder.encode(skelPath, "UTF-8")
-        val atlas = URLEncoder.encode(atlasPath, "UTF-8")
-        val rt = URLEncoder.encode("file://${runtimeFile.absolutePath}", "UTF-8")
+    private fun readVersion(file: File): String? {
+        if (file.name.endsWith(".json", true)) return PreviewCacheRepository.spineJsonVersion(file)
+        // 4.x: 8-byte hash and a length-prefixed version (short ASCII string).
+        return runCatching {
+            DataInputStream(file.inputStream().buffered()).use { input ->
+                if (input.skipBytes(8) != 8) return@use null
+                val length = input.readUnsignedByte()
+                if (length !in 2..127) return@use null
+                val version = ByteArray(length - 1)
+                input.readFully(version)
+                String(version, Charsets.UTF_8)
+            }
+        }.getOrNull()
+    }
+
+    private fun loadPreview(skeleton: File, atlas: File) {
+        fun encode(file: File) = URLEncoder.encode(file.absolutePath, "UTF-8")
+        val runtime = spineRuntimeRepository
         // T47：预览控制层与原生容器共享同一明暗模式
         webView?.loadUrl(
             "file:///android_asset/spine-viewer/preview.html" +
-                "?skel=$skel&atlas=$atlas&runtime=$rt&theme=${if (isDarkTheme()) "dark" else "light"}"
+                "?skel=${encode(skeleton)}&atlas=${encode(atlas)}" +
+                "&runtime=${encode(runtime.file)}&runtime42=${encode(runtime.webgl42File)}" +
+                "&theme=${if (isDarkTheme()) "dark" else "light"}"
         )
     }
 
-    /** 当前是否深色主题（跟随系统/应用配置）。 */
     private fun isDarkTheme(): Boolean =
-        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        if (intent.hasExtra("dark_theme")) intent.getBooleanExtra("dark_theme", false)
+        else (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
     /** 运行时下载中的提示与失败原因都走这里。底色与预览页当前主题一致、不闪白。 */
@@ -109,7 +145,6 @@ class SpinePreviewActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        tempDir?.takeIf { it.exists() }?.deleteRecursively()
         // WebView 必须显式拆掉，否则渲染线程泄漏
         webView?.let {
             (it.parent as? android.view.ViewGroup)?.removeView(it)
@@ -117,5 +152,6 @@ class SpinePreviewActivity : ComponentActivity() {
             it.destroy()
         }
         webView = null
+        if (isFinishing) tempDir?.deleteRecursively()
     }
 }

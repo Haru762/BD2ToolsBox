@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import statistics
 import sys
 import tempfile
 import unittest
@@ -66,7 +67,9 @@ class MeasureConversionTest(unittest.TestCase):
     def test_main_reports_self_consistent_numbers(self):
         """端到端跑一次（小规模），断言报告里的规模与中位数自洽。"""
         mod = _load()
-        out = os.path.join(tempfile.mkdtemp(prefix='t59-report-'), 'r.json')
+        temp = tempfile.TemporaryDirectory(prefix='t59-report-')
+        self.addCleanup(temp.cleanup)
+        out = os.path.join(temp.name, 'r.json')
         argv = sys.argv
         sys.argv = ['measure_conversion.py', '--repeat', '2', '--bundles', '3',
                     '--files-per-bundle', '2', '--bones', '4', '--slots', '3',
@@ -76,18 +79,17 @@ class MeasureConversionTest(unittest.TestCase):
         finally:
             sys.argv = argv
         self.assertEqual(rc, 0)
-        report = json.load(io.open(out, encoding='utf-8'))
+        with io.open(out, encoding='utf-8') as f:
+            report = json.load(f)
         self.assertEqual(report['repeat'], 2)
         self.assertEqual(report['input']['bundles'], 3)
         self.assertEqual(len(report['buildFileIndexMs']), 2)
         self.assertEqual(len(report['jsonToSkelMs']), 2)
         self.assertGreater(report['outputSkelBytes'], 0)
-        # 中位数必须落在原始样本区间内 —— 不然报告就是自己编的
+        # Compare with the reported precision, not the unrounded sample bounds.
         for raw_key, median_key in (('buildFileIndexMs', 'buildFileIndexMedianMs'),
                                     ('jsonToSkelMs', 'jsonToSkelMedianMs')):
-            lo, hi = min(report[raw_key]), max(report[raw_key])
-            self.assertGreaterEqual(report[median_key], lo - 1e-6)
-            self.assertLessEqual(report[median_key], hi + 1e-6)
+            self.assertEqual(round(statistics.median(report[raw_key]), 2), report[median_key])
 
     def test_main_rejects_unsupported_spine_version(self):
         """skel 源必须是转换器支持的那一版；换了版本要立刻炸，不能静默出 0 字节。"""

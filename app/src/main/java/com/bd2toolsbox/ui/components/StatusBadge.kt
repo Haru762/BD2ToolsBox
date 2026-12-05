@@ -2,7 +2,7 @@ package com.bd2toolsbox.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,10 +77,10 @@ fun StatusBadge(
         text = text,
         color = content,
         style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         modifier = modifier
-            .background(container.copy(alpha = 1f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .background(container.copy(alpha = 1f), CircleShape)
+            .padding(horizontal = 10.dp, vertical = 3.dp)
             // 语义名称：读屏与测试都能拿到「状态：<文案>」
             .semantics { contentDescription = "状态：$text" }
     )

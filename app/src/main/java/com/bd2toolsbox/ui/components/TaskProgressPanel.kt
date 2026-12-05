@@ -1,10 +1,13 @@
 package com.bd2toolsbox.ui.components
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -51,20 +54,27 @@ fun TaskProgressPanel(
     cancelEnabled: Boolean = false,
     onCancel: (() -> Unit)? = null
 ) {
+    val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .semantics { contentDescription = "任务进度：$title" },
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
-        tonalElevation = 2.dp
+        color = colors.surfaceContainer,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.65f))
     ) {
-        Column(Modifier.padding(12.dp)) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = 16.dp,
+                vertical = if (collapsed) 8.dp else 12.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = colors.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 if (onToggleCollapse != null) {
@@ -81,22 +91,17 @@ fun TaskProgressPanel(
                     Text(
                         detail,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp)
+                        color = colors.onSurfaceVariant
                     )
                 }
                 when {
                     progress == null -> CircularProgressIndicator(
-                        modifier = Modifier
-                            .padding(top = 8.dp)
-                            .size(20.dp),
+                        modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp
                     )
                     else -> LinearProgressIndicator(
                         progress = { progress.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }

@@ -222,13 +222,13 @@ class PrepackService : Service() {
             return START_NOT_STICKY
         }
 
+        cancelRequested = false
         _progress.value = Progress(0, targets.size, "", "准备中…")
         worker = scope.launch { run(targets) }
         return START_NOT_STICKY
     }
 
     private suspend fun run(targets: List<PrepackTarget>) {
-        cancelRequested = false
         val ctx = applicationContext
         try {
             PythonRuntime.ensureStarted(ctx)
@@ -269,7 +269,7 @@ class PrepackService : Service() {
                             var copied = 0L
                             var lastPush = 0L
                             while (true) {
-                                if (!currentCoroutineContext().isActive) break
+                                if (cancelRequested || !currentCoroutineContext().isActive) break
                                 val read = input.read(buf)
                                 if (read <= 0) break
                                 out.write(buf, 0, read)
@@ -286,6 +286,7 @@ class PrepackService : Service() {
                             }
                         }
                     }
+                    if (cancelRequested || !currentCoroutineContext().isActive) break
 
                     val outDir = previewCache.prepareDir(t.bundleName, t.hashDir, t.size)
                     var lastPush = 0L
@@ -303,6 +304,10 @@ class PrepackService : Service() {
                         // 返回取消旗标（lambda 最后一行即返回值；回调跑在
                         // python 线程上，不能查协程 isActive，读旗标）
                         cancelRequested
+                    }
+                    if (cancelRequested || !currentCoroutineContext().isActive) {
+                        prepackExecutor.discard(t)
+                        break
                     }
                     // T24：判定与落地交给执行器（服务只负责跑）。
                     prepackExecutor.commit(

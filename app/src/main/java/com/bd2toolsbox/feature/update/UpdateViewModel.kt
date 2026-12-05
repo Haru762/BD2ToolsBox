@@ -10,6 +10,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,44 +54,63 @@ class UpdateViewModel @Inject constructor(
     private val _betaChannel = MutableStateFlow(repository.isBetaChannelEnabled())
     val betaChannel: StateFlow<Boolean> = _betaChannel.asStateFlow()
 
-    fun setBetaChannel(enabled: Boolean) {
-        repository.setBetaChannelEnabled(enabled)
-        _betaChannel.value = enabled
+    private var checkJob: Job? = null
+    private var downloadJob: Job? = null
+    private var pollJob: Job? = null
+    private var completionJob: Job? = null
+    private var checkGeneration = 0L
+    private var downloadGeneration = 0L
+    private var acceptDownloadEvents = true
+
+    init {
+        monitorDownload()
     }
 
-    /**
-     * 检查更新。
-     *
-     * @param auto 自动检查（冷启动后一次）时**静默**：连不上、已最新都不打扰用户，
-     *   且忽略过的版本不再弹。手动检查会把这两种情况都说出来。
-     */
+    fun setBetaChannel(enabled: Boolean) {
+        if (enabled == _betaChannel.value) return
+        repository.setBetaChannelEnabled(enabled)
+        _betaChannel.value = enabled
+        checkGeneration++
+        checkJob?.cancel()
+        _updateChecking.value = false
+        _latestRelease.value = null
+        downloadJob?.cancel()
+        downloadJob = null
+        dismissUpdateReady()
+    }
+
     fun checkForUpdates(auto: Boolean = false) {
-        if (_updateChecking.value) return
+        if (_updateChecking.value || (auto && _updateApkReady.value != null)) return
+        val generation = ++checkGeneration
+        val channel = _betaChannel.value
         _updateChecking.value = true
-        viewModelScope.launch {
+        checkJob = viewModelScope.launch {
             try {
-                val release = repository.fetchLatest()
+                val release = repository.fetchLatest(channel)
+                if (generation != checkGeneration) return@launch
                 when {
                     release == null ->
                         if (!auto) toast("检查更新失败：连不上 GitHub，请检查网络或代理")
                     !repository.isNewerThanInstalled(release.version) ->
                         if (!auto) toast("已是最新版本（当前 ${repository.installedVersion()}）")
-                    // 自动检查：被忽略的版本不再弹（手动点「检查更新」不受此限）
-                    auto && release.version == ignoredUpdateVersion() -> Unit
+                    auto && (_updateApkReady.value != null || release.version == ignoredUpdateVersion()) -> Unit
                     else -> _latestRelease.value = release
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "检查更新失败", e)
-                if (!auto) toast("检查更新失败：${e.message ?: "未知原因"}")
+                if (generation == checkGeneration) {
+                    Log.w(TAG, "检查更新失败", e)
+                    if (!auto) toast("检查更新失败：${e.message ?: "未知原因"}")
+                }
             } finally {
-                _updateChecking.value = false
+                if (generation == checkGeneration) _updateChecking.value = false
             }
         }
     }
 
-    /** 用户点「忽略此版本」后记录：该版本号不再自动弹更新框。 */
     fun ignoreUpdateVersion(version: String) {
-        _latestRelease.value = null
+        dismissUpdate()
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             ?.edit()?.putString(KEY_IGNORED, version)?.apply()
     }
@@ -99,79 +119,122 @@ class UpdateViewModel @Inject constructor(
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             ?.getString(KEY_IGNORED, "").orEmpty()
 
-    /** 关掉更新弹窗。下次再点「检查更新」重新拉。 */
     fun dismissUpdate() {
         _latestRelease.value = null
     }
 
     fun dismissUpdateReady() {
+        invalidateDownloadObservation()
+        acceptDownloadEvents = false
         _updateApkReady.value = null
     }
 
-    /**
-     * 应用内下载更新包。架构选择在仓库层按本机 ABI 自动做；排队成功 toast 提醒
-     * 进度看通知栏，结果由 DownloadManager 的完成广播接回（见 MainActivity 的
-     * 接收器 → [onUpdateDownloadComplete]）。
-     */
+    private fun invalidateDownloadObservation() {
+        downloadGeneration++
+        pollJob?.cancel()
+        pollJob = null
+        completionJob?.cancel()
+        completionJob = null
+    }
+
     fun downloadUpdate(release: UpdateRepository.Release) {
-        viewModelScope.launch {
-            // 已经下过这个包就直接弹安装，不再重复下载几十 MB
-            if (withContext(io) { repository.isApkDownloaded(release) }) {
-                _updateApkReady.value =
-                    withContext(io) { repository.downloadedApkFile()?.name }
-                return@launch
-            }
-            val started = try {
-                withContext(io) { repository.startApkDownload(release) }
+        val channel = _betaChannel.value
+        if (downloadJob?.isActive == true || (!channel && release.isPrerelease)) return
+        invalidateDownloadObservation()
+        acceptDownloadEvents = true
+        _updateApkReady.value = null
+        val generation = downloadGeneration
+        downloadJob = viewModelScope.launch {
+            try {
+                val ready = withContext(io) {
+                    if (repository.isApkDownloaded(release)) repository.downloadedApkFile()?.name else null
+                }
+                if (generation != downloadGeneration) return@launch
+                if (ready != null) {
+                    showReady(ready)
+                    return@launch
+                }
+                val started = withContext(io) { repository.startApkDownload(release, channel) }
+                if (generation != downloadGeneration) return@launch
+                when {
+                    started != null -> {
+                        if (_updateApkReady.value == null) {
+                            toast("已开始下载 ${started.name}，进度见通知栏")
+                            monitorDownload()
+                        }
+                    }
+                    withContext(io) { repository.hasActiveDownload() } -> {
+                        if (generation != downloadGeneration) return@launch
+                        toast("已有下载在进行中")
+                        monitorDownload()
+                    }
+                    generation == downloadGeneration -> toast("这个版本没有可下载的安装包，请到发布页手动下载")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "下载更新失败", e)
-                toast("下载更新失败：${e.message ?: "未知原因"}")
-                return@launch
-            }
-            if (started != null) {
-                toast("已开始下载 ${started.name}，进度见通知栏")
-                // 轮询兜底：广播接收器在部分 ROM 上不可靠（NOT_EXPORTED 改
-                // EXPORTED 已修一层），这里再直接查状态——双保险，谁先到谁
-                // 触发弹框；已有 _updateApkReady 非空守卫不会弹两次。
-                viewModelScope.launch(io) {
-                    while (_updateApkReady.value == null) {
-                        delay(POLL_INTERVAL_MS)
-                        val id = repository.currentDownloadId()
-                        if (id != -1L && repository.isDownloadSuccessful(id)) {
-                            repository.downloadedApkFile()?.let { f ->
-                                _updateApkReady.value = f.name
-                                break
-                            }
-                        }
-                        // 下载不在了（被取消或超时很久）就停
-                        if (!repository.hasActiveDownload() && !repository.isDownloadSuccessful(id)) {
-                            break
-                        }
-                    }
+                if (generation == downloadGeneration) {
+                    Log.w(TAG, "下载更新失败", e)
+                    toast("下载更新失败：${e.message ?: "未知原因"}")
                 }
-            } else if (withContext(io) { repository.hasActiveDownload() }) {
-                toast("已有下载在进行中")
-            } else {
-                toast("这个版本没有可下载的安装包，请到发布页手动下载")
             }
         }
     }
 
-    /** DownloadManager 完成广播的入口（MainActivity 的接收器调用）。 */
-    fun onUpdateDownloadComplete(id: Long) {
-        viewModelScope.launch {
-            if (id != withContext(io) { repository.currentDownloadId() }) return@launch
-            val ok = withContext(io) { repository.isDownloadSuccessful(id) }
-            if (ok) {
-                _updateApkReady.value =
-                    withContext(io) { repository.downloadedApkFile()?.name }
-                toast("更新包下载完成")
-            } else {
-                toast("更新包下载失败，请检查网络或代理后重试")
+    /** Check once immediately to recover work that finished while the app was closed. */
+    private fun monitorDownload() {
+        pollJob?.cancel()
+        val generation = downloadGeneration
+        pollJob = viewModelScope.launch {
+            try {
+                while (generation == downloadGeneration && acceptDownloadEvents && _updateApkReady.value == null) {
+                    val (ready, active) = withContext(io) {
+                        // Read active first so completion between the two queries is not missed.
+                        val active = repository.hasActiveDownload()
+                        repository.downloadedApkFile()?.name to active
+                    }
+                    if (generation != downloadGeneration) return@launch
+                    if (ready != null) {
+                        showReady(ready)
+                        return@launch
+                    }
+                    if (!active) return@launch
+                    delay(POLL_INTERVAL_MS)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "恢复更新包状态失败", e)
             }
         }
+    }
+
+    fun onUpdateDownloadComplete(id: Long) {
+        if (!acceptDownloadEvents || _updateApkReady.value != null || completionJob?.isActive == true) return
+        val generation = downloadGeneration
+        completionJob = viewModelScope.launch {
+            try {
+                val (current, ready) = withContext(io) {
+                    val current = id >= 0 && id == repository.currentDownloadId()
+                    current to if (current) repository.downloadedApkFile()?.name else null
+                }
+                if (!current || generation != downloadGeneration || _updateApkReady.value != null) return@launch
+                if (ready != null) showReady(ready)
+                else toast("更新包下载失败，请检查网络或代理后重试")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "读取下载完成状态失败", e)
+            }
+        }
+    }
+
+    private fun showReady(name: String) {
+        if (!acceptDownloadEvents || _updateApkReady.value != null) return
+        pollJob?.cancel()
+        pollJob = null
+        _latestRelease.value = null
+        _updateApkReady.value = name
     }
 
     private fun toast(message: String) {

@@ -11,996 +11,679 @@
 # 但本文件源自 ReDustX 的那部分同时仍受 MIT 覆盖。
 # ---------------------------------------------------------------------------
 
+
 import hashlib
 import json
+import os
 import struct
-import threading
+import tempfile
 
-transform_mode = { 'normal': 0, 'onlytranslation': 1, 'norotationorreflection': 2, 'noscale': 3, 'noscaleorreflection': 4 }
-blend_mode = {'normal': 0, 'additive': 1, 'multiply': 2, 'screen': 3 }
-position_mode = { 'fixed': 0, 'percent': 1 }
-spacing_mode = { 'length': 0, 'fixed': 1, 'percent': 2, 'proportional': 3 }
-rotate_mode = { 'tangent': 0, 'chain': 1, 'chainscale': 2 }
-attachment_type = { 'region': 0, 'boundingbox': 1, 'mesh': 2, 'linkedmesh': 3, 'path': 4, 'point': 5, 'clipping': 6, 'sequence': 7 }
-
-timeline_slot_type = { "attachment": 0, "rgba": 1, "rgb": 2, "rgba2": 3, "rgb2": 4, "alpha": 5 }
-timeline_bone_type = { "rotate": 0, "translate": 1, "translatex": 2, "translatey": 3, "scale": 4, "scalex": 5, "scaley": 6, "shear": 7, "shearx": 8, "sheary": 9 }
-timeline_attachment_type = { "deform": 0, "sequence": 1 }
-timeline_path_type = { "position": 0, "spacing": 1, "mix": 2 }
-timeline_curve_type = { "linear": 0, "stepped": 1, "bezier": 2 }
-
-# Global variables for index mappings (used during conversion)
-strings_name_to_index = {}
-bones_name_to_index = {}
-slots_name_to_index = {}
-iks_name_to_index = {}
-transforms_name_to_index = {}
-paths_name_to_index = {}
-skins_name_to_index = {}
-
-# Thread lock to prevent concurrent modifications to global variables
-_conversion_lock = threading.Lock()
+from utils.spine_binary import PHYSICS_KEYS, SPINE_VERSION
 
 
-
-# Main function to convert JSON file to binary
-def json_to_skel(json_file, output_file):
-    """
-    Convert a JSON Spine file to binary .skel format.
-    
-    IMPORTANT: This function uses global variables and is NOT thread-safe.
-    A lock is used to ensure only one conversion runs at a time.
-    """
-    with _conversion_lock:
-        try:
-            with open(json_file, "r", encoding="utf-8") as f:
-                skeleton_data = json.load(f)
-        except UnicodeDecodeError:
-            with open(json_file, "r", encoding="utf-8-sig") as f:
-                skeleton_data = json.load(f)
-        
-        if not skeleton_data.get('skeleton').get('spine').startswith("4.1"):
-            raise Exception("Cannot convert this file, unsupported Spine version.")
-        
-        write_skeleton_data_to_binary(skeleton_data, output_file)
+INHERIT = ('normal', 'onlytranslation', 'norotationorreflection', 'noscale', 'noscaleorreflection')
+BLEND = ('normal', 'additive', 'multiply', 'screen')
+ATTACHMENTS = ('region', 'boundingbox', 'mesh', 'linkedmesh', 'path', 'point', 'clipping')
+SEQUENCE = ('hold', 'once', 'loop', 'pingpong', 'oncereverse', 'loopreverse', 'pingpongreverse')
+SLOT_KEYS = ('attachment', 'rgba', 'rgb', 'rgba2', 'rgb2', 'alpha')
+BONE_KEYS = ('rotate', 'translate', 'translatex', 'translatey', 'scale', 'scalex', 'scaley',
+             'shear', 'shearx', 'sheary', 'inherit')
+PATH_KEYS = ('position', 'spacing', 'mix')
+TRANSFORM_OFFSETS = ('rotation', 'x', 'y', 'scaleX', 'scaleY', 'shearY')
+TRANSFORM_MIXES = ('mixRotate', 'mixX', 'mixY', 'mixScaleX', 'mixScaleY', 'mixShearY')
+CONSTRAINTS = ('ik', 'transform', 'path', 'physics')
 
 
-
-# Function to write skeleton data into binary
-def write_skeleton_data_to_binary(skeleton_data, output_file):
-    global strings_name_to_index
-    global bones_name_to_index
-    global slots_name_to_index
-    global iks_name_to_index
-    global transforms_name_to_index
-    global paths_name_to_index
-    global skins_name_to_index
-    
-    bones = skeleton_data.get('bones', [])
-    bones_name_to_index = {bone['name']: index for index, bone in enumerate(bones)}
-    
-    slots = skeleton_data.get('slots', [])
-    slots_name_to_index = {slot['name']: index for index, slot in enumerate(slots)}
-    
-    iks = skeleton_data.get('ik', [])
-    iks_name_to_index = {ik['name']: index for index, ik in enumerate(iks)}
-    
-    transforms = skeleton_data.get('transform', [])
-    transforms_name_to_index = {transform['name']: index for index, transform in enumerate(transforms)}
-    
-    paths = skeleton_data.get('path', [])
-    paths_name_to_index = {path['name']: index for index, path in enumerate(paths)}
-    
-    skins = skeleton_data.get('skins', [])
-    default_skin = next((s for s in skins if s.get('name') == 'default'), None)
-    other_skins = [s for s in skins if s.get('name') != 'default']
-    skins_in_order = ([default_skin] if default_skin else []) + other_skins
-    skins_name_to_index = {skin.get('name'): index for index, skin in enumerate(skins_in_order) if skin.get('name') is not None}
-    
-    animations = skeleton_data.get('animations', {})
-
-    with open(output_file, 'wb') as binary_file:
-        
-        # Write the hash
-        # I don't know how it's actually generated so I just rehash the
-        # hash string from the JSON file, but it doesn't matter anyway
-        hash_string = skeleton_data.get('skeleton').get('hash', '')
-        hash_bytes = hashlib.sha256(hash_string.encode('utf-8')).digest()
-        hash_int = int.from_bytes(hash_bytes[:8], byteorder='big')
-        write_long(binary_file, hash_int)
-
-        # Write version string
-        write_string(binary_file, skeleton_data.get('skeleton').get('spine', ""))
-
-        # Write basic properties (x, y, width, height)
-        write_float(binary_file, skeleton_data.get('skeleton').get('x', 0.0))
-        write_float(binary_file, skeleton_data.get('skeleton').get('y', 0.0))
-        write_float(binary_file, skeleton_data.get('skeleton').get('width', 0.0))
-        write_float(binary_file, skeleton_data.get('skeleton').get('height', 0.0))
-
-        # We're not writing any on the non-essential data to the file since those aren't needed
-        # write_bool(binary_file, skeleton_data.get('nonessential', False))
-        write_bool(binary_file, False)
-        
-        # This strings_name_to_index thing is wrong but it seems to be working at the moment...
-        # It should actually be a dict for a lot of different strings in the file (attachments, events, etc)
-        # Using just the list of attachments in the skin works for BD2 since they don't have events and such so far
-        temp = []
-
-        # From skins: skin names, attachment names and paths
-        for skin in skins:
-            skin_name = skin.get('name')
-            if skin_name:
-                temp.append(skin_name)
-
-        for skin in skins:
-            for attachment in skin.get('attachments', {}).values():
-                for name, slot in attachment.items():
-                    if name:
-                        temp.append(name)
-                    if isinstance(slot, dict):
-                        if 'path' in slot and slot['path']:
-                            temp.append(slot['path'])
-                        # Linked mesh references may use skin/parent names via string refs
-                        if 'skin' in slot and slot['skin']:
-                            temp.append(slot['skin'])
-                        if 'parent' in slot and slot['parent']:
-                            temp.append(slot['parent'])
-
-        # From slots: default attachment names
-        for slot in slots:
-            att = slot.get('attachment')
-            if att:
-                temp.append(att)
-
-        # From animations: slot attachment timeline names
-        animations = skeleton_data.get('animations', {})
-        for anim in animations.values():
-            slots_timelines = anim.get('slots', {})
-            for _slot_name, timelines in slots_timelines.items():
-                attach_frames = timelines.get('attachment', [])
-                for frame in attach_frames:
-                    name = frame.get('name')
-                    if name:
-                        temp.append(name)
-
-        # Build unique list preserving order
-        strings_name_to_index = {name: index for index, name in enumerate(dict.fromkeys(temp))}
-            
-        write_varint(binary_file, len(strings_name_to_index))
-        for name in strings_name_to_index:
-            write_string(binary_file, name)
+def json_spine_version(data):
+    meta = data.get('skeleton') if isinstance(data, dict) else None
+    version = meta.get('spine') if isinstance(meta, dict) else None
+    return version if isinstance(version, str) else None
 
 
-        # Bones
-        write_varint(binary_file, len(bones))
-        i = 0
-        for bone in bones:
-            # Bone name
-            write_string(binary_file, bone['name'])
-        
-            # Parent bone index
-            if i > 0:
-                parent_index = bones_name_to_index.get(bone.get('parent'), 0)
-                write_varint(binary_file, parent_index)
-                
-            # Bone properties
-            write_float(binary_file, bone.get('rotation', 0.0))
-            write_float(binary_file, bone.get('x', 0.0))
-            write_float(binary_file, bone.get('y', 0.0))
-            write_float(binary_file, bone.get('scaleX', 1.0))
-            write_float(binary_file, bone.get('scaleY', 1.0))
-            write_float(binary_file, bone.get('shearX', 0.0))
-            write_float(binary_file, bone.get('shearY', 0.0))
-            write_float(binary_file, bone.get('length', 0.0))
-            write_varint(binary_file, transform_mode.get(bone.get('transform', 'normal').lower(), 0))
-            write_bool(binary_file, bone.get('skin', False))
-
-            i+=1
-            
-
-        # Slots
-        write_varint(binary_file, len(slots))
-        for slot in slots:
-            # Slot name
-            write_string(binary_file, slot['name'])
-        
-            # Bone index the slot is attached to
-            bone_index = bones_name_to_index.get(slot['bone'], -1)
-            write_varint(binary_file, bone_index)
-        
-            # Slot colors
-            write_rgba(binary_file, slot.get('color'))
-            write_rgba(binary_file, slot.get('dark'))
-        
-            # Attachment name as a reference (index from the strings dict)
-            write_string_ref(binary_file, slot.get('attachment'))
-        
-            # Blend mode
-            write_varint(binary_file, blend_mode.get(slot.get('blend', 'normal').lower(), 0))
-            
-
-        # IK constraints
-        write_varint(binary_file, len(iks))
-        for ik in iks:
-            write_string(binary_file, ik.get('name'))
-            write_varint(binary_file, ik.get('order', 0))
-            write_bool(binary_file, ik.get('skin', False))
-        
-            ik_bones = ik.get('bones', [])
-            write_varint(binary_file, len(ik_bones))
-            for ik_bone in ik_bones:
-                bone_index = bones_name_to_index.get(ik_bone)
-                write_varint(binary_file, bone_index)
-               
-            target_index = bones_name_to_index.get(ik.get('target'))
-            write_varint(binary_file, target_index)
-            
-            write_float(binary_file, ik.get('mix', 1.0))
-            write_float(binary_file, ik.get('softness', 0.0))
-            write_sbyte(binary_file, 1 if ik.get('bendPositive', True) else -1)
-            write_bool(binary_file, ik.get('compress', False))
-            write_bool(binary_file, ik.get('stretch', False))
-            write_bool(binary_file, ik.get('uniform', False))
-            
-
-        # Transform constraints
-        write_varint(binary_file, len(transforms))
-        for transform in transforms:
-            write_string(binary_file, transform.get('name'))
-            write_varint(binary_file, transform.get('order', 0))
-            write_bool(binary_file, transform.get('skin', False))
-        
-            transform_bones = transform.get('bones', [])
-            write_varint(binary_file, len(transform_bones))
-            for transform_bone in transform_bones:
-                bone_index = bones_name_to_index.get(transform_bone)
-                write_varint(binary_file, bone_index)
-               
-            target_index = bones_name_to_index.get(transform.get('target'))
-            write_varint(binary_file, target_index)
-            
-            write_bool(binary_file, transform.get('local', False))
-            write_bool(binary_file, transform.get('relative', False))
-            
-            write_float(binary_file, transform.get('rotation', 0.0))
-            write_float(binary_file, transform.get('x', 0.0))
-            write_float(binary_file, transform.get('y', 0.0))
-            write_float(binary_file, transform.get('scaleX', 0.0))
-            write_float(binary_file, transform.get('scaleY', 0.0))
-            write_float(binary_file, transform.get('shearY', 0.0))
-            
-            write_float(binary_file, transform.get('mixRotate', 1.0))
-            write_float(binary_file, transform.get('mixX', 1.0))
-            write_float(binary_file, transform.get('mixY', transform.get('mixX', 1.0)))
-            write_float(binary_file, transform.get('mixScaleX', 1.0))
-            write_float(binary_file, transform.get('mixScaleY', transform.get('mixScaleX', 1.0)))
-            write_float(binary_file, transform.get('mixShearY', 1.0))
+def json_to_skel(json_file, output_file, target_version=None):
+    """Convert a Spine 4.1/4.2 export; default to its declared binary version."""
+    with open(json_file, 'r', encoding='utf-8-sig') as f:
+        data = json.load(f)
+    write_skeleton_data_to_binary(data, output_file, target_version)
 
 
-        # Path constraints
-        write_varint(binary_file, len(paths))
-        for path in paths:
-            write_string(binary_file, path.get('name'))
-            write_varint(binary_file, path.get('order', 0))
-            write_bool(binary_file, path.get('skin', False))
-        
-            path_bones = path.get('bones', [])
-            write_varint(binary_file, len(path_bones))
-            for path_bone in path_bones:
-                bone_index = bones_name_to_index.get(path_bone)
-                write_varint(binary_file, bone_index)
-               
-            target_index = slots_name_to_index.get(path.get('target'))
-            write_varint(binary_file, target_index)
-            
-            write_varint(binary_file, position_mode.get(path.get('positionMode', 'percent').lower(), 1))
-            write_varint(binary_file, spacing_mode.get(path.get('spacingMode', 'length').lower(), 0))
-            write_varint(binary_file, rotate_mode.get(path.get('rotateMode', 'tangent').lower(), 0))
-            
-            write_float(binary_file, path.get('rotation', 0.0))
-            write_float(binary_file, path.get('position', 0.0))
-            write_float(binary_file, path.get('spacing', 0.0))
-            
-            write_float(binary_file, path.get('mixRotate', 1.0))
-            write_float(binary_file, path.get('mixX', 1.0))
-            write_float(binary_file, path.get('mixY', path.get('mixX', 1.0)))
-            
-        # Skins
-        if default_skin == None:
-            write_varint(binary_file, 0)
+def write_skeleton_data_to_binary(skeleton_data, output_file, target_version=None):
+    source = json_spine_version(skeleton_data)
+    version = source if target_version is None else target_version
+    if not source or not SPINE_VERSION.fullmatch(source):
+        raise ValueError(f"Cannot convert this file, unsupported Spine version: {source!r}")
+    if not isinstance(version, str) or not SPINE_VERSION.fullmatch(version):
+        raise ValueError(f"Cannot convert to unsupported Spine version: {version!r}")
+
+    part = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='wb', dir=os.path.dirname(os.path.abspath(output_file)),
+                                         suffix='.skel.part', delete=False) as f:
+            part = f.name
+            _Writer(f, skeleton_data, version).skeleton()
+        os.replace(part, output_file)
+        part = None
+    finally:
+        if part is not None:
+            os.remove(part)
+
+
+def _index(entries):
+    return {entry['name']: i for i, entry in enumerate(entries)}
+
+
+def _mixes(entry):
+    return (entry.get('mixRotate', 1), entry.get('mixX', 1),
+            entry.get('mixY', entry.get('mixX', 1)), entry.get('mixScaleX', 1),
+            entry.get('mixScaleY', entry.get('mixScaleX', 1)), entry.get('mixShearY', 1))
+
+
+def _path_mixes(entry):
+    return _mixes(entry)[:3]
+
+
+def _enum(values, name):
+    return values.index(name.lower())
+
+
+def _color(value, size=4):
+    if value is None:
+        return b'\xff' * size
+    if len(value) == size * 2:
+        return bytes.fromhex(value)
+    raise ValueError(f"Invalid Spine color {value!r}")
+
+
+def _inherit(entry):
+    return _enum(INHERIT, entry.get('inherit', entry.get('transform', 'normal')))
+
+
+def _curve(frame, components):
+    curve = frame.get('curve')
+    if curve in (None, 'linear'):
+        return 0, ()
+    if curve == 'stepped':
+        return 1, ()
+    if not isinstance(curve, list) or len(curve) != 4 * components:
+        raise ValueError(f"Expected {4 * components} Spine bezier coordinates")
+    return 2, curve
+
+
+class _Writer:
+    def __init__(self, file, data, version):
+        self.write = file.write
+        self.data = data
+        self.version = version
+        self.is_42 = version.startswith('4.2')
+        self.bones = data.get('bones', [])
+        self.slots = data.get('slots', [])
+        self.constraints = {kind: data.get(kind) or [] for kind in CONSTRAINTS}
+        self.constraints_idx = {kind: _index(values) for kind, values in self.constraints.items()}
+        self.bone_idx, self.slot_idx = _index(self.bones), _index(self.slots)
+        skins = data.get('skins') or []
+        self.default = next((s for s in skins if s['name'] == 'default' and s.get('attachments')), None)
+        self.other_skins = [s for s in skins if s['name'] != 'default']
+        self.skins = ([self.default] if self.default else []) + self.other_skins
+        self.skin_idx = _index(self.skins)
+        self.events = data.get('events') or {}
+        self.event_idx = {name: i for i, name in enumerate(self.events)}
+        self.animations = data.get('animations') or {}
+        self.strings = {}
+
+    def byte(self, value):
+        self.write(bytes((value,)))
+
+    def var(self, value, signed=False):
+        if signed:
+            if not -(1 << 31) <= value < (1 << 31):
+                raise ValueError(f"Spine int out of range: {value}")
+            value = (value << 1) ^ (value >> 31)
+        elif not 0 <= value <= 0xFFFFFFFF:
+            raise ValueError(f"Spine varint out of range: {value}")
+        while value >= 128:
+            self.byte((value & 127) | 128)
+            value >>= 7
+        self.byte(value)
+
+    def float(self, *values):
+        if values:
+            self.write(struct.pack(f'>{len(values)}f', *values))
+
+    def string(self, value):
+        if value is None:
+            self.var(0)
         else:
-            skin_attachments = default_skin.get('attachments', {})
-            write_varint(binary_file, len(skin_attachments))
-            for key, entry in skin_attachments.items():
-                write_varint(binary_file, slots_name_to_index.get(key))
-                write_varint(binary_file, len(entry))   
-                for name, attachment in entry.items():
-                    write_string_ref(binary_file, name)
-                    write_attachment(binary_file, attachment, name)
-                    
-        # Other skins
-        write_varint(binary_file, len(other_skins))
-        for skin in other_skins:
-            write_string_ref(binary_file, skin.get('name'))
+            encoded = value.encode('utf-8')
+            self.var(len(encoded) + 1)
+            self.write(encoded)
 
-            skin_bones = skin.get('bones') or []
-            write_varint(binary_file, len(skin_bones))
-            for bone_name in skin_bones:
-                write_varint(binary_file, bones_name_to_index.get(bone_name, 0))
+    def ref(self, value):
+        self.var(self.strings[value] if value else 0)
 
-            skin_ik = skin.get('ik') or []
-            write_varint(binary_file, len(skin_ik))
-            for constraint_name in skin_ik:
-                write_varint(binary_file, iks_name_to_index.get(constraint_name, 0))
+    def add_refs(self, entries):
+        for name in entries:
+            if name and name not in self.strings:
+                self.strings[name] = len(self.strings) + 1
 
-            skin_transform = skin.get('transform') or []
-            write_varint(binary_file, len(skin_transform))
-            for constraint_name in skin_transform:
-                write_varint(binary_file, transforms_name_to_index.get(constraint_name, 0))
+    def indices(self, names, index):
+        self.var(len(names))
+        for name in names:
+            self.var(index[name])
 
-            skin_path = skin.get('path') or []
-            write_varint(binary_file, len(skin_path))
-            for constraint_name in skin_path:
-                write_varint(binary_file, paths_name_to_index.get(constraint_name, 0))
+    def skeleton(self):
+        meta = self.data['skeleton']
+        self.write(hashlib.sha256((meta.get('hash') or '').encode('utf-8')).digest()[:8])
+        self.string(self.version)
+        self.float(*(meta.get(key, 0) for key in ('x', 'y', 'width', 'height')))
+        if self.is_42:
+            self.float(meta.get('referenceScale', 100))
+        self.byte(0)  # omit optional editor-only data
 
-            skin_attachments = skin.get('attachments', {})
-            write_varint(binary_file, len(skin_attachments))
-            for key, entry in skin_attachments.items():
-                write_varint(binary_file, slots_name_to_index.get(key, 0))
-                write_varint(binary_file, len(entry))
-                for name, attachment in entry.items():
-                    write_string_ref(binary_file, name)
-                    write_attachment(binary_file, attachment, name)
-        
-        # Events
-        # o = skeletonData.events.Resize(n = input.ReadInt(true)).Items;
-        # for (int i = 0; i < n; i++) {
-        #     EventData data = new EventData(input.ReadStringRef());
-        #     data.Int = input.ReadInt(false);
-        #     data.Float = input.ReadFloat();
-        #     data.String = input.ReadString();
-        #     data.AudioPath = input.ReadString();
-        #     if (data.AudioPath != null) {
-        #         data.Volume = input.ReadFloat();
-        #         data.Balance = input.ReadFloat();
-        #     }
-        #     o[i] = data;
-        # }
-        # No events, at least with BD2
-        write_varint(binary_file, 0)
-        
-        # Animations
-        # This took a while to reverse
-        write_varint(binary_file, len(animations))
-        for name, animation in animations.items():
-            write_string(binary_file, name)
-            write_animation(binary_file, name, animation)
+        if not self.is_42:
+            self.add_refs(self.skin_idx)
+            self.add_refs(self.events)
+        for skin in self.skins:
+            for slot in skin.get('attachments', {}).values():
+                for name, item in slot.items():
+                    self.add_refs((name, item.get('name'), item.get('path'), item.get('parent')))
+                    if not self.is_42:
+                        self.add_refs((item.get('skin'),))
+        self.add_refs(slot.get('attachment') for slot in self.slots)
+        for anim in self.animations.values():
+            for slot in anim.get('slots', {}).values():
+                self.add_refs(frame.get('name') for frame in slot.get('attachment', ()))
+        self.var(len(self.strings))
+        for name in self.strings:
+            self.string(name)
 
-def count_animation_timelines(animation):
-    count = 0
+        self.var(len(self.bones))
+        for i, bone in enumerate(self.bones):
+            self.string(bone['name'])
+            if i:
+                parent = self.bone_idx[bone['parent']]
+                if parent >= i:
+                    raise ValueError(f"Invalid parent for {bone['name']}")
+                self.var(parent)
+            self.float(bone.get('rotation', 0), bone.get('x', 0), bone.get('y', 0),
+                       bone.get('scaleX', 1), bone.get('scaleY', 1), bone.get('shearX', 0),
+                       bone.get('shearY', 0), bone.get('length', 0))
+            # All inherit enum values fit in one byte (also a single varint in 4.1).
+            self.byte(_inherit(bone))
+            self.byte(bool(bone.get('skin')))
 
-    slots = animation.get('slots', {})
-    if isinstance(slots, dict):
-        for timelines in slots.values():
-            if isinstance(timelines, dict):
-                count += len(timelines)
+        self.var(len(self.slots))
+        for slot in self.slots:
+            self.string(slot['name'])
+            self.var(self.bone_idx[slot['bone']])
+            self.write(_color(slot.get('color')))
+            dark = slot.get('dark')
+            self.write(b'\x00' + _color(dark, 3) if dark else b'\xff' * 4)
+            self.ref(slot.get('attachment'))
+            self.var(_enum(BLEND, slot.get('blend', 'normal')))
 
-    bones = animation.get('bones', {})
-    if isinstance(bones, dict):
-        for timelines in bones.values():
-            if isinstance(timelines, dict):
-                count += len(timelines)
+        self.write_constraints()
+        self.skin_slots(self.default or {})
+        self.var(len(self.other_skins))
+        for skin in self.other_skins:
+            (self.string if self.is_42 else self.ref)(skin['name'])
+            self.indices(skin.get('bones') or [], self.bone_idx)
+            for kind in CONSTRAINTS[:4 if self.is_42 else 3]:
+                self.indices(skin.get(kind) or [], self.constraints_idx[kind])
+            self.skin_slots(skin)
 
-    iks = animation.get('ik', {})
-    if isinstance(iks, dict):
-        count += len(iks)
+        self.var(len(self.events))
+        for name, event in self.events.items():
+            (self.string if self.is_42 else self.ref)(name)
+            self.var(event.get('int', 0), signed=True)
+            self.float(event.get('float', 0))
+            self.string(event.get('string', ''))
+            audio = event.get('audio') or None
+            self.string(audio)
+            if audio:
+                self.float(event.get('volume', 1), event.get('balance', 0))
 
-    transforms = animation.get('transform', {})
-    if isinstance(transforms, dict):
-        count += len(transforms)
+        self.var(len(self.animations))
+        for name, anim in self.animations.items():
+            self.string(name)
+            self.animation(anim)
 
-    paths = animation.get('path', {})
-    if isinstance(paths, dict):
-        for timelines in paths.values():
-            if isinstance(timelines, dict):
-                count += len(timelines)
-
-    attachments = animation.get('attachments', {})
-    if isinstance(attachments, dict):
-        for skin in attachments.values():
-            if not isinstance(skin, dict):
-                continue
-            for slot in skin.values():
-                if not isinstance(slot, dict):
-                    continue
-                for attachment in slot.values():
-                    if isinstance(attachment, dict):
-                        count += len(attachment)
-
-    draw_order = animation.get('drawOrder')
-    if draw_order:
-        count += 1
-
-    events = animation.get('events')
-    if events:
-        count += 1
-
-    return count
-
-def write_animation(binary_file, name, animation):
-    timeline_count = count_animation_timelines(animation)
-    write_varint(binary_file, timeline_count)
-
-    # Slots timelines
-    slots = animation.get('slots', {})
-    write_varint(binary_file, len(slots))
-    for name, slot in slots.items():
-        slot_index = slots_name_to_index.get(name)
-        write_varint(binary_file, slot_index)
-        write_varint(binary_file, len(slot))
-        for ttype, frames in slot.items():
-            timeline_type = timeline_slot_type.get(ttype.lower(), -1)
-            write_varint(binary_file, timeline_type)
-            frames_count = len(frames)
-            write_varint(binary_file, frames_count)
-            
-            if frames_count == 0:
-                continue
-            
-            # attachment
-            if timeline_type == 0:
-                for frame in frames:
-                    write_float(binary_file, frame.get('time', 0.0))
-                    write_string_ref(binary_file, frame.get('name'))
-            # rgba
-            elif timeline_type == 1:
-                bezier = int(sum(len(f.get('curve')) for f in frames if f.get('curve') and not isinstance(f.get('curve'), str)) / 4)
-                write_varint(binary_file, bezier)
-                for index in range(len(frames)):
-                    frame = frames[index]
-                    write_float(binary_file, frame.get('time', 0.0))
-                    write_rgba(binary_file, frame.get('color'))
-                    if index == 0:
-                        continue
-                    previous_frame = frames[index - 1]
-                    curve = previous_frame.get('curve', 'linear')
-                    if isinstance(curve, str):
-                        write_byte(binary_file, timeline_curve_type.get(curve, 0))
-                    else:
-                        write_byte(binary_file, timeline_curve_type.get('bezier'))
-                        for c in curve:
-                            write_float(binary_file, c)
-            # rgb
-            elif timeline_type == 2:
-                bezier = int(sum(len(f.get('curve')) for f in frames if f.get('curve') and not isinstance(f.get('curve'), str)) / 4)
-                write_varint(binary_file, bezier)
-                for index in range(len(frames)):
-                    frame = frames[index]
-                    write_float(binary_file, frame.get('time', 0.0))
-                    write_rgb(binary_file, frame.get('color'))
-                    if index == 0:
-                        continue
-                    previous_frame = frames[index - 1]
-                    curve = previous_frame.get('curve', 'linear')
-                    if isinstance(curve, str):
-                        write_byte(binary_file, timeline_curve_type.get(curve, 0))
-                    else:
-                        write_byte(binary_file, timeline_curve_type.get('bezier'))
-                        for c in curve:
-                            write_float(binary_file, c)
-            # rgba2
-            elif timeline_type == 3:
-                bezier = int(sum(len(f.get('curve')) for f in frames if f.get('curve') and not isinstance(f.get('curve'), str)) / 4)
-                write_varint(binary_file, bezier)
-                for index in range(len(frames)):
-                    frame = frames[index]
-                    write_float(binary_file, frame.get('time', 0.0))
-                    write_rgba(binary_file, frame.get('light'))
-                    write_rgb(binary_file, frame.get('dark'))
-                    if index == 0:
-                        continue
-                    previous_frame = frames[index - 1]
-                    curve = previous_frame.get('curve', 'linear')
-                    if isinstance(curve, str):
-                        write_byte(binary_file, timeline_curve_type.get(curve, 0))
-                    else:
-                        write_byte(binary_file, timeline_curve_type.get('bezier'))
-                        for c in curve:
-                            write_float(binary_file, c)
-
-            # rgb2 (RGB + RGB)
-            elif timeline_type == 4:
-                bezier = int(sum(len(f.get('curve')) for f in frames if f.get('curve') and not isinstance(f.get('curve'), str)) / 4)
-                write_varint(binary_file, bezier)
-                for index in range(len(frames)):
-                    frame = frames[index]
-                    write_float(binary_file, frame.get('time', 0.0))
-                    write_rgb(binary_file, frame.get('light'))
-                    write_rgb(binary_file, frame.get('dark'))
-                    if index == 0:
-                        continue
-                    previous_frame = frames[index - 1]
-                    curve = previous_frame.get('curve', 'linear')
-                    if isinstance(curve, str):
-                        write_byte(binary_file, timeline_curve_type.get(curve, 0))
-                    else:
-                        write_byte(binary_file, timeline_curve_type.get('bezier'))
-                        for c in curve:
-                            write_float(binary_file, c)
-
-            # alpha (binary stores values as 1 byte 0..255)
-            elif timeline_type == 5:
-                bezier = int(sum(len(f.get('curve')) for f in frames if f.get('curve') and not isinstance(f.get('curve'), str)) / 4)
-                write_varint(binary_file, bezier)
-                for index in range(len(frames)):
-                    frame = frames[index]
-                    write_float(binary_file, frame.get('time', 0.0))
-                    val = frame.get('value', 0.0)
-                    try:
-                        b = int(max(0.0, min(1.0, float(val))) * 255 + 0.5)
-                    except Exception:
-                        b = 0
-                    write_byte(binary_file, b)
-                    if index == 0:
-                        continue
-                    previous_frame = frames[index - 1]
-                    curve = previous_frame.get('curve', 'linear')
-                    if isinstance(curve, str):
-                        write_byte(binary_file, timeline_curve_type.get(curve, 0))
-                    else:
-                        write_byte(binary_file, timeline_curve_type.get('bezier'))
-                        for c in curve:
-                            write_float(binary_file, c)
-                            
-    # Bones timelines
-    bones = animation.get('bones', {})
-    write_varint(binary_file, len(bones))
-    for name, bone in bones.items():
-        bone_index = bones_name_to_index.get(name)
-        write_varint(binary_file, bone_index)
-        write_varint(binary_file, len(bone))
-        for ttype, frames in bone.items():
-            timeline_type = timeline_bone_type.get(ttype.lower(), -1)
-            write_varint(binary_file, timeline_type)
-            frames_count = len(frames)
-            write_varint(binary_file, frames_count)
-            
-            bezier = int(sum(len(f.get('curve')) for f in frames if f.get('curve') and not isinstance(f.get('curve'), str)) / 4)
-            write_varint(binary_file, bezier)
-            if frames_count == 0:
-                continue          
-            
-            for index in range(len(frames)):
-                frame = frames[index]
-                write_float(binary_file, frame.get('time', 0.0))
-                
-                # default for scale, scaleX and scaleY is 1.0
-                default_value = 1.0 if timeline_type in [4, 5, 6] else 0.0
-                
-                # translate, scale or shear will use both "x" and "y"
-                if timeline_type in [1, 4, 7]:
-                    write_float(binary_file, frame.get('x', default_value))
-                    write_float(binary_file, frame.get('y', default_value))
-                # rest uses "value"
+    def write_constraints(self):
+        if not self.is_42 and self.constraints['physics']:
+            raise ValueError("Physics constraints require a Spine 4.2 target")
+        for kind in CONSTRAINTS[:4 if self.is_42 else 3]:
+            items = self.constraints[kind]
+            self.var(len(items))
+            for item in items:
+                self.string(item['name'])
+                self.var(item.get('order', 0))
+                skin = bool(item.get('skin'))
+                if not self.is_42 or kind == 'path':
+                    self.byte(skin)
+                if kind != 'physics':
+                    self.indices(item.get('bones', []), self.bone_idx)
+                    self.var((self.slot_idx if kind == 'path' else self.bone_idx)[item['target']])
+                if kind == 'ik':
+                    self.ik_constraint(item, skin)
+                elif kind == 'transform':
+                    self.transform_constraint(item, skin)
+                elif kind == 'path':
+                    self.path_constraint(item)
                 else:
-                    write_float(binary_file, frame.get('value', default_value))
-                
-                # first frame, no curve
-                if index == 0:
-                    continue
-                
-                previous_frame = frames[index - 1]
-                curve = previous_frame.get('curve', 'linear')
-                if isinstance(curve, str):
-                    write_byte(binary_file, timeline_curve_type.get(curve, 0))
-                else:
-                    write_byte(binary_file, timeline_curve_type.get('bezier'))
-                    for c in curve:
-                        write_float(binary_file, c)
-        
-    # IK constraint timelines
-    iks = animation.get('ik', {})
-    write_varint(binary_file, len(iks))
-    for name, ik in iks.items():
-        ik_index = iks_name_to_index.get(name)
-        write_varint(binary_file, ik_index)
-        frames_count = len(ik)
-        write_varint(binary_file, frames_count)
-        
-        bezier = int(sum(len(f.get('curve')) for f in ik if f.get('curve') and not isinstance(f.get('curve'), str)) / 4)
-        write_varint(binary_file, bezier)
-        
-        write_float(binary_file, ik[0].get('time', 0.0))
-        write_float(binary_file, ik[0].get('mix', 1.0))
-        write_float(binary_file, ik[0].get('softness', 0.0))
-        for index in range(frames_count):
-            frame = ik[index]
-            write_sbyte(binary_file, 1 if frame.get('bendPositive', True) else -1)
-            write_bool(binary_file, frame.get('compress', False))
-            write_bool(binary_file, frame.get('stretch', False))
-            
-            if index == frames_count - 1:
-                break
-            
-            next_frame = ik[index + 1]
-            write_float(binary_file, next_frame.get('time', 0.0))
-            write_float(binary_file, next_frame.get('mix', 1.0))
-            write_float(binary_file, next_frame.get('softness', 0.0))
-            
-            curve = frame.get('curve', 'linear')
-            if isinstance(curve, str):
-                write_byte(binary_file, timeline_curve_type.get(curve, 0))
-            else:
-                write_byte(binary_file, timeline_curve_type.get('bezier'))
-                for c in curve:
-                    write_float(binary_file, c)
-                    
-    # Transform constraint timelines
-    transforms = animation.get('transform', {})
-    write_varint(binary_file, len(transforms))
-    for name, transform in transforms.items():
-        transform_index = transforms_name_to_index.get(name)
-        write_varint(binary_file, transform_index)
-        frames_count = len(transform)
-        write_varint(binary_file, frames_count)
-        
-        bezier = int(sum(len(f.get('curve')) for f in transform if f.get('curve') and not isinstance(f.get('curve'), str)) / 4)
-        write_varint(binary_file, bezier)
-        
-        write_float(binary_file, transform[0].get('time', 0.0))
-        write_float(binary_file, transform[0].get('mixRotate', 1.0))
-        write_float(binary_file, transform[0].get('mixX', 1.0))
-        write_float(binary_file, transform[0].get('mixY', transform[0].get('mixX', 1.0)))
-        write_float(binary_file, transform[0].get('mixScaleX', 1.0))
-        write_float(binary_file, transform[0].get('mixScaleY', transform[0].get('mixScaleX', 1.0)))
-        write_float(binary_file, transform[0].get('mixShearY', 1.0))
-        
-        for index in range(frames_count):
-            frame = transform[index]
-            
-            if index == frames_count - 1:
-                break
-            
-            next_frame = transform[index + 1]
-            write_float(binary_file, next_frame.get('time', 0.0))
-            write_float(binary_file, next_frame.get('mixRotate', 1.0))
-            write_float(binary_file, next_frame.get('mixX', 1.0))
-            write_float(binary_file, next_frame.get('mixY', next_frame.get('mixX', 1.0)))
-            write_float(binary_file, next_frame.get('mixScaleX', 1.0))
-            write_float(binary_file, next_frame.get('mixScaleY', next_frame.get('mixScaleX', 1.0)))
-            write_float(binary_file, next_frame.get('mixShearY', 1.0))
-            
-            curve = frame.get('curve', 'linear')
-            if isinstance(curve, str):
-                write_byte(binary_file, timeline_curve_type.get(curve, 0))
-            else:
-                write_byte(binary_file, timeline_curve_type.get('bezier'))
-                for c in curve:
-                    write_float(binary_file, c)
-                    
-    # Path constraint timelines
-    paths = animation.get('path', {})
-    write_varint(binary_file, len(paths))
-    for name, path in paths.items():
-        path_index = paths_name_to_index.get(name)
-        write_varint(binary_file, path_index)
-        write_varint(binary_file, len(path))
-        for ttype, frames in path.items():
-            timeline_type = timeline_path_type.get(ttype.lower(), -1)
-            write_varint(binary_file, timeline_type)
-            frames_count = len(frames)
-            write_varint(binary_file, frames_count)
-            
-            bezier = int(sum(len(f.get('curve')) for f in frames if f.get('curve') and not isinstance(f.get('curve'), str)) / 4)
-            write_varint(binary_file, bezier)
-            
-            for index in range(len(frames)):
-                frame = frames[index]
-                
-                # Position or Spacing
-                if timeline_type == 0 or timeline_type == 1:
-                    write_float(binary_file, frame.get('time', 0.0))
-                    write_float(binary_file, frame.get('value', 0.0))
-                    
-                # Mix
-                elif timeline_type == 2:
-                    write_float(binary_file, frame.get('time', 0.0))
-                    write_float(binary_file, frame.get('mixRotate', 1.0))
-                    write_float(binary_file, frame.get('mixX', 1.0))
-                    write_float(binary_file, frame.get('mixY', frame.get('mixX', 1.0)))
-                    
-                # first frame, no curve
-                if index == 0:
-                    continue
-                
-                previous_frame = frames[index - 1]
-                curve = previous_frame.get('curve', 'linear')
-                if isinstance(curve, str):
-                    write_byte(binary_file, timeline_curve_type.get(curve, 0))
-                else:
-                    write_byte(binary_file, timeline_curve_type.get('bezier'))
-                    for c in curve:
-                        write_float(binary_file, c)
-    
-    # Attachment timelines
-    attachments = animation.get('attachments', {})
-    write_varint(binary_file, len(attachments))
-    for skin_name, skin in attachments.items():
-        skin_index = skins_name_to_index.get(skin_name, 0)
-        write_varint(binary_file, skin_index)
-        write_varint(binary_file, len(skin))
-        for slot_name, slot in skin.items():
-            slot_index = slots_name_to_index.get(slot_name)
-            write_varint(binary_file, slot_index)
-            write_varint(binary_file, len(slot))
-            for name, attachment in slot.items():
-                for ttype, frames in attachment.items():
-                    write_string_ref(binary_file, name)
-                    timeline_type = timeline_attachment_type.get(ttype.lower(), -1)
-                    write_varint(binary_file, timeline_type)
-                    frames_count = len(frames)
-                    write_varint(binary_file, frames_count)
-                    
-                    # Deform
-                    if timeline_type == 0:
-                        bezier = int(sum(len(f.get('curve')) for f in frames if f.get('curve') and not isinstance(f.get('curve'), str)) / 4)
-                        write_varint(binary_file, bezier)
-            
-                        write_float(binary_file, frames[0].get('time', 0.0))
-                        for index in range(len(frames)):
-                            frame = frames[index]
-                            vertices = frame.get('vertices', [])
-                            end = len(vertices)
-                            
-                            write_varint(binary_file, end)
-                            
-                            if end != 0:
-                                start = frame.get('offset', 0)
-                                write_varint(binary_file, start)
-                                for vertex in vertices:
-                                    write_float(binary_file, vertex)
-                                    
-                            if index == frames_count - 1:
-                                break
-                            
-                            write_float(binary_file, frames[index + 1].get('time', 0.0))
-                
-                            curve = frame.get('curve', 'linear')
-                            if isinstance(curve, str):
-                                write_byte(binary_file, timeline_curve_type.get(curve, 0))
-                            else:
-                                write_byte(binary_file, timeline_curve_type.get('bezier'))
-                                for c in curve:
-                                    write_float(binary_file, c)
-                                    
-    # Draw order timelines
-    draw_order = animation.get('drawOrder', {})
-    write_varint(binary_file, len(draw_order))
-    for draw in draw_order:
-        write_float(binary_file, draw.get('time', 0.0))
-        offsets = draw.get('offsets', [])
-        write_varint(binary_file, len(offsets))
-        
-        for offset in offsets:
-            slot_index = slots_name_to_index.get(offset.get('slot'))
-            write_varint(binary_file, slot_index)
-            write_varint(binary_file, int(offset.get('offset')))
-            
-    # Event timelines
-    draw_order = animation.get('events', {})
-    write_varint(binary_file, len(draw_order))
+                    self.physics_constraint(item, skin)
 
-
-
-
-def write_attachment(binary_file, attachment, name):
-    write_string_ref(binary_file, attachment.get('name'))
-    attach_type = attachment_type.get(attachment.get('type', 'region').lower())
-    write_byte(binary_file, attach_type)
-    
-    # Region
-    if attach_type == 0:
-        write_string_ref(binary_file, attachment.get('path'))
-        write_float(binary_file, attachment.get('rotation', 0.0))
-        write_float(binary_file, attachment.get('x', 0.0))
-        write_float(binary_file, attachment.get('y', 0.0))
-        write_float(binary_file, attachment.get('scaleX', 1.0))
-        write_float(binary_file, attachment.get('scaleY', 1.0))
-        write_float(binary_file, attachment.get('width', 32.0))
-        write_float(binary_file, attachment.get('height', 32.0))
-        write_rgba(binary_file, attachment.get('color'))
-        write_sequence(binary_file, attachment.get('sequence'))
-
-    # Boundingbox
-    elif attach_type == 1:
-        vertex_count = attachment.get('vertexCount', 0)
-        write_varint(binary_file, vertex_count)
-        write_vertices(binary_file, attachment, vertex_count)
-    
-    # Mesh
-    elif attach_type == 2:
-        write_string_ref(binary_file, attachment.get('path'))
-        write_rgba(binary_file, attachment.get('color'))
-        
-        uvs = attachment.get('uvs', [])
-        vertex_count = int(len(uvs) / 2)
-        write_varint(binary_file, vertex_count)
-        for uv in uvs:
-            write_float(binary_file, uv)
-        triangles = attachment.get('triangles', [])
-        write_short_array(binary_file, triangles)
-        write_vertices(binary_file, attachment, vertex_count)
-        write_varint(binary_file, attachment.get('hull', 0))
-        write_sequence(binary_file, attachment.get('sequence'))
-        
-    # Linkedmesh
-    elif attach_type == 3:
-        write_string_ref(binary_file, attachment.get('path'))
-        write_rgba(binary_file, attachment.get('color'))
-        write_string_ref(binary_file, attachment.get('skin'))
-        write_string_ref(binary_file, attachment.get('parent'))
-            
-        write_bool(binary_file, attachment.get('timelines', True))
-        write_sequence(binary_file, attachment.get('sequence'))
-    
-    # Path
-    elif attach_type == 4:
-        write_bool(binary_file, attachment.get('closed', False))
-        write_bool(binary_file, attachment.get('constantSpeed', True))
-        vertex_count = attachment.get('vertexCount', 0)
-        write_varint(binary_file, vertex_count)
-        write_vertices(binary_file, attachment, vertex_count)
-        for length in attachment.get('lengths', []):
-            write_float(binary_file, length)
-
-    # Point
-    elif attach_type == 5:
-        write_float(binary_file, attachment.get('rotation', 0.0))
-        write_float(binary_file, attachment.get('x', 0.0))
-        write_float(binary_file, attachment.get('y', 0.0))
-        
-    # Clipping
-    elif attach_type == 6:
-        write_varint(binary_file, slots_name_to_index.get(attachment.get('end'), 0))
-        vertex_count = attachment.get('vertexCount', 0)
-        write_varint(binary_file, vertex_count)
-        write_vertices(binary_file, attachment, vertex_count)
-
-
-
-
-def write_sequence(binary_file, sequence):
-    if sequence == None:
-        write_bool(binary_file, False)
-        return
-    
-    write_bool(binary_file, True)
-    write_varint(binary_file, sequence.get('count'))
-    write_varint(binary_file, sequence.get('start', 1))
-    write_varint(binary_file, sequence.get('digits', 0))
-    write_varint(binary_file, sequence.get('setup', 0))
-    
-
-def write_vertices(binary_file, attachment, vertex_count):
-    vertex_length = vertex_count * 2
-    vertices = attachment.get('vertices', [])
-    if (len(vertices) == vertex_length):
-        write_bool(binary_file, False)
-        for vertex in vertices:
-            write_float(binary_file, vertex)
-    else:
-        write_bool(binary_file, True)
-        i = 0
-        l = len(vertices)
-        while i < l:
-            bone_count = int(vertices[i])
-            i += 1
-            write_varint(binary_file, bone_count)
-            ll = i + bone_count * 4
-            while i < ll:
-                write_varint(binary_file, int(vertices[i]))
-                i += 1
-                write_float(binary_file, vertices[i])
-                i += 1
-                write_float(binary_file, vertices[i])
-                i += 1
-                write_float(binary_file, vertices[i])
-                i += 1
-
-
-def write_rgba(binary_file, color, default='ffffffff'):
-    color = int(color or default, 16)  # Parse the color as a 32-bit hex value
-    r = (color >> 24) & 0xFF  # Extract the red byte
-    g = (color >> 16) & 0xFF  # Extract the green byte
-    b = (color >> 8) & 0xFF   # Extract the blue byte
-    a = color & 0xFF          # Extract the alpha byte
-
-    # Write each byte as a separate value
-    write_byte(binary_file, r)
-    write_byte(binary_file, g)
-    write_byte(binary_file, b)
-    write_byte(binary_file, a)
-    
-def write_rgb(binary_file, color, default='ffffff'):
-    color = int(color or default, 16)  # Parse the color as a 24-bit hex value
-    
-    # Extract RGB components
-    r = (color >> 16) & 0xFF  # Extract the red byte
-    g = (color >> 8) & 0xFF   # Extract the green byte
-    b = color & 0xFF          # Extract the blue byte
-
-    # Write each byte as a separate value
-    write_byte(binary_file, r)
-    write_byte(binary_file, g)
-    write_byte(binary_file, b)
-
-    
-# Write strings with length prefix
-def write_string(binary_file, string):
-    if string is None:
-        write_varint(binary_file, 0)
-    elif string == "":
-        write_varint(binary_file, 1)
-    else:
-        byte_string = string.encode('utf-8')
-        write_varint(binary_file, len(byte_string) + 1)
-        binary_file.write(byte_string)
-        
-# Write index to the string dictionary
-def write_string_ref(binary_file, string):
-    if string is None:
-        write_varint(binary_file, 0)
-    else:
-        index = strings_name_to_index.get(string, -1) + 1
-        write_varint(binary_file, index)
-    
-def write_byte(binary_file, value):
-    binary_file.write(struct.pack('B', value))
-    
-def write_sbyte(binary_file, value):
-    if not -128 <= value <= 127:
-        raise ValueError("Value out of range for sbyte: must be between -128 and 127")
-    binary_file.write(struct.pack('b', value))
-    
-def write_bool(binary_file, value):
-    binary_file.write(struct.pack('>?', value))
-    
-def write_int(binary_file, value):
-    if value > 0x7FFFFFFF:
-        value -= 0x100000000
-    binary_file.write(struct.pack('>i', value))
-        
-def write_varint(binary_file, value, optimize_positive=True):
-    if not optimize_positive:
-        value = (value << 1) ^ (value >> 31)
-    value &= 0xFFFFFFFF
-
-    while True:
-        byte = value & 0x7F
-        value >>= 7
-        if value:
-            binary_file.write(struct.pack('B', byte | 0x80))
+    def ik_constraint(self, item, skin):
+        mix, softness = item.get('mix', 1), item.get('softness', 0)
+        bend = item.get('bendPositive', True)
+        compress, stretch, uniform = (bool(item.get(key)) for key in ('compress', 'stretch', 'uniform'))
+        if self.is_42:
+            flags = skin | (bool(bend) << 1) | (compress << 2) | (stretch << 3) | (uniform << 4)
+            self.byte(flags | (32 if mix else 0) | (64 if mix not in (0, 1) else 0)
+                      | (128 if softness else 0))
+            if mix not in (0, 1):
+                self.float(mix)
+            if softness:
+                self.float(softness)
         else:
-            binary_file.write(struct.pack('B', byte))
-            break
+            self.float(mix, softness)
+            self.write(bytes((1 if bend else 255, compress, stretch, uniform)))
 
-def write_short_array(binary_file, short_array):
-    # Write the length of the array as a varint
-    write_varint(binary_file, len(short_array))
+    def transform_constraint(self, item, skin):
+        local, relative = bool(item.get('local')), bool(item.get('relative'))
+        offsets = tuple(item.get(key, 0) for key in TRANSFORM_OFFSETS)
+        mixes = _mixes(item)
+        if self.is_42:
+            self.optional_floats(skin | (local << 1) | (relative << 2), 3, offsets[:5])
+            self.optional_floats(0, 0, offsets[5:] + mixes)
+        else:
+            self.write(bytes((local, relative)))
+            self.float(*offsets, *mixes)
 
-    for value in short_array:
-        if not -32768 <= value <= 32767:
-            raise ValueError(f"Value out of range for short: {value}")
-        binary_file.write(struct.pack('>H', value & 0xFFFF))
-        
-def write_long(binary_file, value):
-    if value >= (1 << 63):
-        value -= (1 << 64)
-    binary_file.write(struct.pack('>q', value))
-    
-# Helper function to write floats
-# Spine doesn't save floats with the same precision between JSON and Skel
-# So out file will be a little bit different than if it was actually exported with Spine      
-def write_float(binary_file, value):
-    binary_file.write(struct.pack('>f', value))
+    def optional_floats(self, flags, start, values):
+        for i, value in enumerate(values, start):
+            if value:
+                flags |= 1 << i
+        self.byte(flags)
+        self.float(*(value for value in values if value))
+
+    def path_constraint(self, item):
+        position = _enum(('fixed', 'percent'), item.get('positionMode', 'percent'))
+        spacing = _enum(('length', 'fixed', 'percent', 'proportional'), item.get('spacingMode', 'length'))
+        rotate = _enum(('tangent', 'chain', 'chainscale'), item.get('rotateMode', 'tangent'))
+        rotation = item.get('rotation', 0)
+        if self.is_42:
+            self.byte(position | (spacing << 1) | (rotate << 3) | (128 if rotation else 0))
+            if rotation:
+                self.float(rotation)
+        else:
+            self.write(bytes((position, spacing, rotate)))
+            self.float(rotation)
+        self.float(item.get('position', 0), item.get('spacing', 0), *_path_mixes(item))
+
+    def physics_constraint(self, item, skin):
+        self.var(self.bone_idx[item['bone']])
+        controls = tuple(item.get(key, 0) for key in ('x', 'y', 'rotate', 'scaleX', 'shearX'))
+        limit, mass = item.get('limit', 5000), item.get('mass', 1)
+        has_limit, has_mass = limit != 5000, mass != 1
+        flags = skin | (64 if has_limit else 0) | (128 if has_mass else 0)
+        self.optional_floats(flags, 1, controls)
+        if has_limit:
+            self.float(limit)
+        fps = int(item.get('fps', 60))
+        if not 1 <= fps <= 255 or mass <= 0:
+            raise ValueError("Invalid Spine physics fps or mass")
+        self.byte(fps)
+        self.float(item.get('inertia', 1), item.get('strength', 100), item.get('damping', 1))
+        if has_mass:
+            self.float(1 / mass)
+        self.float(item.get('wind', 0), item.get('gravity', 0))
+        flags = sum(1 << i for i, key in enumerate(('inertia', 'strength', 'damping', 'mass',
+                                                    'wind', 'gravity', 'mix'))
+                    if item.get(key + 'Global'))
+        mix = item.get('mix', 1)
+        self.byte(flags | (128 if mix != 1 else 0))
+        if mix != 1:
+            self.float(mix)
+
+    def skin_slots(self, skin):
+        slots = skin.get('attachments') or {}
+        self.var(len(slots))
+        for name, attachments in slots.items():
+            self.var(self.slot_idx[name])
+            self.var(len(attachments))
+            for name, item in attachments.items():
+                self.ref(name)
+                self.attachment(item)
+
+    def attachment(self, item):
+        kind = _enum(ATTACHMENTS, item.get('type', 'region'))
+        name, path, color = item.get('name'), item.get('path'), item.get('color')
+        seq = item.get('sequence')
+        rotation = item.get('rotation', 0)
+        coords = (item.get('x', 0), item.get('y', 0))
+        size = (item.get('width', 32), item.get('height', 32))
+        inherit = bool(item.get('timelines', True))
+        vertices = item.get('vertices') or []
+        uvs = item.get('uvs') or []
+        count = len(uvs) // 2 if kind == 2 else item.get('vertexCount', 0)
+        weighted = len(vertices) != 2 * count
+
+        if self.is_42:
+            flags = kind | (8 if name else 0)
+            if kind in (0, 2, 3):
+                flags |= (16 if path else 0) | (32 if color else 0) | (64 if seq is not None else 0)
+                flags |= 128 if (rotation if kind == 0 else weighted if kind == 2 else inherit) else 0
+            elif kind == 4:
+                flags |= (16 if item.get('closed') else 0) | (32 if item.get('constantSpeed', True) else 0)
+                flags |= 64 if weighted else 0
+            elif kind in (1, 6) and weighted:
+                flags |= 16
+            self.byte(flags)
+            if name:
+                self.ref(name)
+            if kind in (0, 2, 3):
+                if path:
+                    self.ref(path)
+                if color:
+                    self.write(_color(color))
+                if seq is not None:
+                    self.sequence(seq)
+        else:
+            self.ref(name)
+            self.byte(kind)
+
+        if kind == 0:
+            if not self.is_42:
+                self.ref(path)
+            if not self.is_42 or rotation:
+                self.float(rotation)
+            self.float(*coords, item.get('scaleX', 1), item.get('scaleY', 1), *size)
+            if not self.is_42:
+                self.write(_color(color))
+        elif kind == 2:
+            if len(uvs) % 2:
+                raise ValueError("Invalid Spine mesh UVs")
+            triangles, hull = item.get('triangles', []), item.get('hull', 0)
+            if self.is_42:
+                if len(triangles) != (2 * count - hull - 2) * 3:
+                    raise ValueError("Invalid Spine 4.2 mesh triangle count")
+                self.var(hull)
+                self.var(count)
+                self.vertices(vertices, count, weighted)
+                self.float(*uvs)
+                for value in triangles:
+                    self.var(value)
+            else:
+                self.ref(path)
+                self.write(_color(color))
+                self.var(count)
+                self.float(*uvs)
+                self.var(len(triangles))
+                self.write(struct.pack(f'>{len(triangles)}H', *triangles))
+                self.byte(weighted)
+                self.vertices(vertices, count, weighted)
+                self.var(hull)
+        elif kind == 3:
+            if self.is_42:
+                self.var(self.skin_idx[item.get('skin') or 'default'])
+                self.ref(item['parent'])
+            else:
+                self.ref(path)
+                self.write(_color(color))
+                self.ref(item.get('skin'))
+                self.ref(item['parent'])
+                self.byte(inherit)
+        elif kind == 5:
+            self.float(rotation, *coords)
+        else:
+            if kind == 4 and not self.is_42:
+                self.write(bytes((bool(item.get('closed')), bool(item.get('constantSpeed', True)))))
+            if kind == 6:
+                self.var(self.slot_idx[item['end']] if item.get('end') else 0)
+            self.var(count)
+            if not self.is_42:
+                self.byte(weighted)
+            self.vertices(vertices, count, weighted)
+            if kind == 4:
+                lengths = item.get('lengths') or [0] * (count // 3)
+                if len(lengths) != count // 3:
+                    raise ValueError("Invalid Spine path lengths")
+                self.float(*lengths)
+        if not self.is_42 and kind in (0, 2, 3):
+            self.byte(seq is not None)
+            if seq is not None:
+                self.sequence(seq)
+
+    def sequence(self, sequence):
+        self.var(sequence['count'])
+        for key, default in (('start', 1), ('digits', 0), ('setup', 0)):
+            self.var(sequence.get(key, default))
+
+    def vertices(self, vertices, count, weighted):
+        if not weighted:
+            self.float(*vertices)
+            return
+        pos = 0
+        for _ in range(count):
+            bones = int(vertices[pos])
+            self.var(bones)
+            pos += 1
+            for _ in range(bones):
+                self.var(int(vertices[pos]))
+                self.float(*vertices[pos + 1:pos + 4])
+                pos += 4
+        if pos != len(vertices):
+            raise ValueError("Invalid Spine vertex weights")
+
+    def animation(self, anim):
+        slots = self.groups(anim.get('slots'))
+        bones = self.groups(anim.get('bones'))
+        ik = [(name, frames) for name, frames in anim.get('ik', {}).items() if frames]
+        transform = [(name, frames) for name, frames in anim.get('transform', {}).items() if frames]
+        paths = self.groups(anim.get('path') or anim.get('paths'))
+        physics = self.groups(anim.get('physics'))
+        attachments = self.attachment_groups(anim.get('attachments') or {})
+        draw = anim.get('drawOrder') or anim.get('draworder') or []
+        events = anim.get('events') or []
+        if physics and not self.is_42:
+            raise ValueError("Physics timelines require a Spine 4.2 target")
+        total = sum(len(t) for groups in (slots, bones, paths, physics) for _, t in groups)
+        total += sum(len(items) for slot_groups in attachments.values() for items in slot_groups.values())
+        self.var(total + len(ik) + len(transform) + bool(draw) + bool(events))
+
+        self.timeline_group(slots, self.slot_idx, self.slot_timeline)
+        self.timeline_group(bones, self.bone_idx, self.bone_timeline)
+        self.var(len(ik))
+        for name, frames in ik:
+            self.var(self.constraints_idx['ik'][name])
+            self.var(len(frames))
+            self.ik_timeline(frames)
+        self.var(len(transform))
+        for name, frames in transform:
+            self.var(self.constraints_idx['transform'][name])
+            self.var(len(frames))
+            self.curved_frames(frames, 6, _mixes)
+        self.timeline_group(paths, self.constraints_idx['path'], self.path_timeline)
+        if self.is_42:
+            indices = {name: i + 1 for name, i in self.constraints_idx['physics'].items()}
+            indices[''] = 0  # timeline of all physics constraints
+            self.timeline_group(physics, indices, self.physics_timeline)
+        self.write_attachment_groups(attachments)
+
+        self.var(len(draw))
+        for frame in draw:
+            self.float(frame.get('time', 0))
+            offsets = frame.get('offsets') or []
+            self.var(len(offsets))
+            for offset in sorted(offsets, key=lambda x: self.slot_idx[x['slot']]):
+                self.var(self.slot_idx[offset['slot']])
+                self.var(int(offset.get('offset', 0)) & 0xFFFFFFFF)
+        self.var(len(events))
+        for frame in events:
+            name = frame['name']
+            defaults = self.events[name]
+            self.float(frame.get('time', 0))
+            self.var(self.event_idx[name])
+            self.var(frame.get('int', defaults.get('int', 0)), signed=True)
+            self.float(frame.get('float', defaults.get('float', 0)))
+            if not self.is_42:
+                self.byte(frame.get('string') is not None)
+            if self.is_42 or frame.get('string') is not None:
+                self.string(frame.get('string'))
+            if defaults.get('audio'):
+                self.float(frame.get('volume', 1), frame.get('balance', 0))
+
+    @staticmethod
+    def groups(data):
+        groups = []
+        for name, timelines in (data or {}).items():
+            populated = [(kind.lower(), frames) for kind, frames in timelines.items() if frames]
+            if populated:
+                groups.append((name, populated))
+        return groups
+
+    def timeline_group(self, groups, index, write):
+        self.var(len(groups))
+        for name, timelines in groups:
+            self.var(index[name])
+            self.var(len(timelines))
+            for kind, frames in timelines:
+                write(kind, frames)
+
+    def curved_frames(self, frames, components, values, byte_values=False):
+        curves = [_curve(frame, components) for frame in frames[:-1]]
+        self.var(sum(len(values) // 4 for _, values in curves))
+        for i, frame in enumerate(frames):
+            self.float(frame.get('time', 0))
+            data = values(frame)
+            if byte_values:
+                self.write(data)
+            else:
+                self.float(*data)
+            if i:
+                curve, points = curves[i - 1]
+                self.byte(curve)
+                self.float(*points)
+
+    def slot_timeline(self, kind, frames):
+        index = SLOT_KEYS.index(kind)
+        self.byte(index)
+        self.var(len(frames))
+        if kind == 'attachment':
+            for frame in frames:
+                self.float(frame.get('time', 0))
+                self.ref(frame.get('name'))
+        else:
+            size = (0, 4, 3, 7, 6, 1)[index]
+
+            def values(frame):
+                if kind == 'alpha':
+                    return bytes((int(max(0, min(1, frame.get('value', 0))) * 255 + 0.5),))
+                if size > 4:
+                    return _color(frame.get('light'), size - 3) + _color(frame.get('dark'), 3)
+                return _color(frame.get('color'), size)
+
+            self.curved_frames(frames, size, values, byte_values=True)
+
+    def bone_timeline(self, kind, frames):
+        index = BONE_KEYS.index(kind)
+        self.byte(index)
+        self.var(len(frames))
+        if kind == 'inherit':
+            if not self.is_42:
+                raise ValueError("Inherit timelines require a Spine 4.2 target")
+            for frame in frames:
+                self.float(frame.get('time', 0))
+                self.byte(_inherit(frame))
+            return
+        default = 1 if kind.startswith('scale') else 0
+        keys = ('x', 'y') if kind in ('translate', 'scale', 'shear') else ('value',)
+        self.curved_frames(frames, len(keys), lambda f: tuple(f.get(k, default) for k in keys))
+
+    def ik_timeline(self, frames):
+        curves = [_curve(frame, 2) for frame in frames[:-1]]
+        self.var(sum(len(points) // 4 for _, points in curves))
+        for i, frame in enumerate(frames):
+            time, mix, softness = frame.get('time', 0), frame.get('mix', 1), frame.get('softness', 0)
+            bend = frame.get('bendPositive', True)
+            compress, stretch = bool(frame.get('compress')), bool(frame.get('stretch'))
+            curve, values = curves[i - 1] if i else (0, ())
+            if self.is_42:
+                flags = ((1 if mix else 0) | (2 if mix not in (0, 1) else 0) | (4 if softness else 0)
+                         | (8 if bend else 0) | (16 if compress else 0) | (32 if stretch else 0))
+                self.byte(flags | (curve << 6))
+                self.float(time)
+                if mix not in (0, 1):
+                    self.float(mix)
+                if softness:
+                    self.float(softness)
+                self.float(*values)
+            else:
+                self.float(time, mix, softness)
+                if i:
+                    self.byte(curve)
+                    self.float(*values)
+                self.write(bytes((1 if bend else 255, compress, stretch)))
+
+    def path_timeline(self, kind, frames):
+        self.byte(PATH_KEYS.index(kind))
+        self.var(len(frames))
+        if kind == 'mix':
+            self.curved_frames(frames, 3, _path_mixes)
+        else:
+            self.curved_frames(frames, 1, lambda f: (f.get('value', 0),))
+
+    def physics_timeline(self, kind, frames):
+        self.byte(PHYSICS_KEYS[kind])
+        self.var(len(frames))
+        if kind == 'reset':
+            for frame in frames:
+                self.float(frame.get('time', 0))
+        else:
+            self.curved_frames(frames, 1, lambda f: (f.get('value', 0),))
+
+    @staticmethod
+    def attachment_groups(attachments):
+        groups = {}
+        for skin, slots in attachments.items():
+            for slot, items in slots.items():
+                for name, timelines in items.items():
+                    for kind, frames in timelines.items():
+                        if frames:
+                            groups.setdefault(skin, {}).setdefault(slot, []).append((name, kind, frames))
+        return groups
+
+    def write_attachment_groups(self, groups):
+        self.var(len(groups))
+        for skin, slots in groups.items():
+            self.var(self.skin_idx[skin])
+            self.var(len(slots))
+            for slot, items in slots.items():
+                self.var(self.slot_idx[slot])
+                self.var(len(items))
+                for name, kind, frames in items:
+                    self.ref(name)
+                    self.byte(('deform', 'sequence').index(kind))
+                    self.var(len(frames))
+                    if kind == 'sequence':
+                        delay = 0
+                        for frame in frames:
+                            delay = frame.get('delay', delay)
+                            self.float(frame.get('time', 0))
+                            packed = (_enum(SEQUENCE, frame.get('mode', 'hold'))
+                                      | (int(frame.get('index', 0)) << 4))
+                            self.write(struct.pack('>i', packed))
+                            self.float(delay)
+                    else:
+                        curves = [_curve(frame, 1) for frame in frames[:-1]]
+                        self.var(sum(len(values) // 4 for _, values in curves))
+                        self.float(frames[0].get('time', 0))
+                        for i, frame in enumerate(frames):
+                            vertices = frame.get('vertices') or []
+                            self.var(len(vertices))
+                            if vertices:
+                                self.var(frame.get('offset', 0))
+                                self.float(*vertices)
+                            if i < len(curves):
+                                self.float(frames[i + 1].get('time', 0))
+                                self.byte(curves[i][0])
+                                self.float(*curves[i][1])

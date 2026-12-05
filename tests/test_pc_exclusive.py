@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import struct
@@ -35,7 +37,9 @@ def _skel_str(s: str | None) -> bytes:
     return _uvarint(len(raw) + 1) + raw
 
 
-def _build_minimal_skel(version: str, slot_attachment_names: list[str], anim_names: list[str], nonessential: bool = False) -> bytes:
+def _build_minimal_skel(version: str, slot_attachment_names: list[str], anim_names: list[str],
+                        nonessential: bool = False, records: bytes = b"",
+                        first_animation: bytes = b"") -> bytes:
     """Constructs a clean synthetic Spine 4.1 / 4.2 binary .skel up through animations."""
     is_42 = version.startswith("4.2")
     buf = bytearray()
@@ -81,15 +85,15 @@ def _build_minimal_skel(version: str, slot_attachment_names: list[str], anim_nam
     if is_42 and nonessential:
         buf.append(1)
 
-    # Constraints (0 IK, 0 transform, 0 path, + 0 physics if 4.2) + 0 skins + 0 events
-    for _ in range(6 if is_42 else 5):
-        buf.extend(_uvarint(0))
+    # IK, transform, path, (physics), default skin, other skins, events.
+    buf.extend(records or bytes(7 if is_42 else 6))
 
     # Animations section
     buf.extend(_uvarint(len(anim_names)))
-    for anim in anim_names:
+    for i, anim in enumerate(anim_names):
         buf.extend(_skel_str(anim))
-        buf.extend(_uvarint(0))  # 0 timelines
+        # Timeline allocation hint followed by the actual arrays.
+        buf.extend(first_animation if i == 0 and first_animation else bytes(10 if is_42 else 9))
     return bytes(buf)
 
 
@@ -144,6 +148,56 @@ class PcExclusiveEngineTest(unittest.TestCase):
         patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
         self.assertEqual({}, promoted)
         self.assertEqual(raw, patched)
+
+    def test_skel_follows_records_instead_of_matching_strings_in_events_or_skins(self):
+        for version in ("4.1.24", "4.2.43"):
+            is_42 = version.startswith("4.2")
+            ik = (b"\x01" + _skel_str("idle_v3") + b"\x00"
+                  + (b"\x01\x00\x00\xe2" + bytes(8) if is_42
+                     else b"\x00\x01\x00\x00" + bytes(12)))
+            transform = b"\x01" + _skel_str("idle") + b"\x01"
+            transform += (b"\x01\x00\x00\x88" + bytes(8) + b"\x45" + bytes(12)
+                          if is_42 else b"\x00\x01\x00\x00" + bytes(50))
+            path = b"\x01" + _skel_str("path") + b"\x02\x00\x01\x00\x00"
+            path += (b"\x80" if is_42 else bytes(3)) + bytes(24)
+            physics = (b"\x01" + _skel_str("physics") + b"\x03\x00\xfe"
+                       + bytes(49) + b"\x80" + bytes(4)) if is_42 else b""
+            # Default skin uses an unweighted bounding box, another skin has no slots.
+            default = b"\x01\x00\x01\x01" + (b"\x01\x02" if is_42 else b"\x00\x01\x02\x00")
+            default += bytes(16 + 4)
+            skin = b"\x01" + (_skel_str("idle_v3") + bytes(4) if is_42 else b"\x02")
+            skin += b"\x01\x00" + bytes(5 if is_42 else 4)
+            event = (b"\x01" + (_skel_str("idle_v3") if is_42 else b"\x02")
+                     + bytes(5) + _skel_str("idle") + _skel_str("event.ogg") + bytes(8))
+            # The first animation has an event with a value that looks like its name.
+            timeline = b"\x01" + bytes(8 if is_42 else 7) + b"\x01" + bytes(10)
+            timeline += (b"" if is_42 else b"\x01") + _skel_str("idle_v3") + bytes(8)
+            raw = _build_minimal_skel(version, ["region", "idle_v3"], ["idle", "idle_v3"], True,
+                                      ik + transform + path + physics + default + skin + event,
+                                      timeline)
+            with self.subTest(version=version):
+                offset = pc_exclusive.find_skel_animations_offset(raw)
+                self.assertEqual(raw[offset:offset + 1 + len(_skel_str("idle"))],
+                                 b"\x02" + _skel_str("idle"))
+                patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
+                self.assertEqual({"idle_v3": "idle"}, promoted)
+                self.assertEqual(raw[:offset], patched[:offset])
+                self.assertEqual([name for name, _, _ in pc_exclusive.animation_name_spans(patched)],
+                                 ["idle_v0", "idle"])
+                self.assertEqual(patched[offset:],
+                                 b"\x02" + _skel_str("idle_v0") + timeline + _skel_str("idle")
+                                 + bytes(10 if is_42 else 9))
+                with self.assertRaises(ValueError):
+                    pc_exclusive.patch_skel_v3_animations(raw[:-1])
+
+    def test_skel_long_utf8_animation_names_keep_varint_boundaries(self):
+        base = "caf\u00e9" * 25
+        raw = _build_minimal_skel("4.2.43", [], [base, base + "_v3"])
+        patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
+        self.assertEqual({base + "_v3": base}, promoted)
+        self.assertEqual(len(raw), len(patched))
+        self.assertEqual([base + "_v0", base],
+                         [name for name, _, _ in pc_exclusive.animation_name_spans(patched)])
 
     def test_animation_reference_asset_rewrites_target_animation_keeping_asset_name(self):
         header = (b"\x00" * 12) + struct.pack("<i", 1) + struct.pack("<iq", 0, 123456789)

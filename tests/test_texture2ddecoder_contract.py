@@ -45,7 +45,7 @@ class TestTexture2DDecoderContract(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, f"return code {result}"):
                     self.wrapper.decode_astc(bytes(16), 4, 4, 4, 4)
 
-    def test_bgra_to_rgba_channel_swap(self):
+    def test_only_astc_swaps_bgra_to_rgba(self):
         def fill(*args):
             # Generic output pointer is fourth; ASTC output pointer is last.
             out = ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_ubyte))
@@ -54,7 +54,11 @@ class TestTexture2DDecoderContract(unittest.TestCase):
             return 1
         self.library.decode_bc1.side_effect = fill
         self.library.decode_astc.side_effect = fill
-        self.assertEqual(self.wrapper.decode_bc1(bytes(8), 1, 1), bytes((3, 2, 1, 4)))
+        self.library.decode_etc2.side_effect = fill
+        self.library.decode_pvrtc.side_effect = lambda data, w, h, out, extra: fill(out)
+        self.assertEqual(self.wrapper.decode_bc1(bytes(8), 1, 1), bytes((1, 2, 3, 4)))
+        self.assertEqual(self.wrapper.decode_etc2(bytes(8), 1, 1), bytes((1, 2, 3, 4)))
+        self.assertEqual(self.wrapper.decode_pvrtc(bytes(8), 1, 1, False), bytes((1, 2, 3, 4)))
         self.assertEqual(self.wrapper.decode_astc(bytes(16), 1, 1, 4, 4), bytes((3, 2, 1, 4)))
 
     def test_missing_library(self):

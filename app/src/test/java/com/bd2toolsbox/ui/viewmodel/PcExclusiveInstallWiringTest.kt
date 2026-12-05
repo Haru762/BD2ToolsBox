@@ -6,10 +6,12 @@ import android.os.Environment
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
+import com.bd2toolsbox.core.model.PcExclusiveCatalogResult
 import com.bd2toolsbox.core.model.PcExclusiveCategory
 import com.bd2toolsbox.core.model.PcExclusivePlanState
 import com.bd2toolsbox.core.model.PcExclusiveTarget
 import com.bd2toolsbox.core.model.pcExclusiveUriFor
+import com.bd2toolsbox.core.python.PythonRuntime
 import com.bd2toolsbox.core.storage.JvmTestStagingIdentity
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.StagingDirectoryLease
@@ -31,6 +33,7 @@ import com.bd2toolsbox.feature.install.DirectMoveCommitHost
 import com.bd2toolsbox.feature.install.InstallExecutor
 import com.bd2toolsbox.feature.install.UninstallExecutor
 import com.bd2toolsbox.feature.mods.DirectScanRunHost
+import com.bd2toolsbox.service.InstallService
 import com.bd2toolsbox.service.ShizukuManager
 import io.mockk.Runs
 import io.mockk.coEvery
@@ -47,6 +50,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -69,6 +73,7 @@ class PcExclusiveInstallWiringTest {
     private lateinit var scope: CoroutineScope
     private lateinit var vm: MainViewModel
     private lateinit var repo: InstalledModRepository
+    private lateinit var context: Context
     private lateinit var access: GameFileAccess
     private lateinit var engine: com.bd2toolsbox.core.engine.ModEngine
     private lateinit var shared: File
@@ -91,7 +96,7 @@ class PcExclusiveInstallWiringTest {
         val files = temp.newFolder("files")
         every { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) } returns downloads
 
-        val context = mockk<Context>(relaxed = true)
+        context = mockk(relaxed = true)
         every { context.filesDir } returns files
         every { context.externalCacheDir } returns cache
         every { context.getExternalFilesDir(null) } returns temp.newFolder("external-files")
@@ -226,7 +231,6 @@ class PcExclusiveInstallWiringTest {
 
         // 4. Targeted restore of PC-exclusive bundle removes only pc_exclusive:// record, keeping user_bundle
         stageData("pc_bundle", "RESTORED_PRISTINE")
-        setField("pendingUninstallTargetHashes", setOf("pc_bundle"))
         jobs().value = listOf(
             InstallJob(
                 job = RepackJob("pc_bundle", emptyList()),
@@ -281,6 +285,48 @@ class PcExclusiveInstallWiringTest {
         joinMove()
         assertTrue(vm.moveState.value is MoveState.Success)
         assertEquals(setOf("content://mods/custom_zenith"), repo.load().keys)
+    }
+
+    @Test
+    fun externallyModifiedBundleIsSkippedByDefaultEvenWithoutLedgerRecords() = runTest(dispatcher) {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        val raw = PcExclusiveTarget("external", "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
+        every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returns
+            (true to PcExclusiveCatalogResult("v1", false, listOf(raw)))
+        every { engine.getBundleMeta(any(), "HD", any()) } returns (mapOf("external" to (100L to "hash")) to false)
+        coEvery { ShizukuManager.listGameBundles() } returns mapOf("external" to ("hash" to 42L))
+
+        vm.openPcExclusiveDialog()
+        val ready = vm.pcExclusiveState.first { it !is PcExclusivePlanState.Loading } as PcExclusivePlanState.Ready
+        assertTrue(repo.load().isEmpty())
+        assertEquals(listOf("external"), ready.conflictingTargets.map { it.bundleName })
+        assertTrue(ready.effectiveTargets.isEmpty())
+        assertEquals(0L, ready.estimatedDownloadBytes)
+    }
+
+    @Test
+    fun removingTheLastOrdinaryModKeepsPcExclusiveUnlessItWasAlsoSelectedForRemoval() = runTest(dispatcher) {
+        mockkObject(InstallService.Companion)
+        every { InstallService.start(context, 1) } returns false
+        val user = InstalledModRecord("content://mods/user", "User", "family", "b", "HD", false, 1L)
+        val pc = user.copy(modUri = pcExclusiveUriFor("b"), modName = "PC")
+        assertEquals(LedgerWrite.Written, repo.putAll(listOf(user, pc)))
+
+        vm.removeModUrisFromBundle(context, "b", setOf(user.modUri))
+        joinMove()
+        val kept = vm.installJobs.value.single()
+        assertTrue(kept.pcExclusive)
+        assertEquals("PC", kept.pcExclusiveLabel)
+        assertTrue(kept.job.modsToInstall.isEmpty())
+        assertEquals(setOf(user.modUri, pc.modUri), repo.load().keys)
+
+        vm.removeModUrisFromBundle(context, "b", setOf(user.modUri, pc.modUri))
+        joinMove()
+        val restore = vm.installJobs.value.single()
+        assertFalse(restore.pcExclusive)
+        assertTrue(restore.job.modsToInstall.isEmpty())
+        assertEquals(setOf(user.modUri, pc.modUri), repo.load().keys)
     }
 
     @Test

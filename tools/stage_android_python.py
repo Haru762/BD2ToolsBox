@@ -15,7 +15,7 @@
     归档造成不可复现差异）；输出 JSON 里不出现绝对路径；
   · **清单防腐烂**：清单里每条路径必须在源树里真实命中，否则直接失败退出
     （避免「排除条目悄悄失效、东西又打回包里」）；
-  · **不做按扩展名/整目录的粗暴删除**：只删清单点名的路径。
+  · **不暂存解释器缓存**：跳过 __pycache__、.pyc 和 .pyo，其余按清单处理。
 
 用法：
   python tools/stage_android_python.py --source app/src/main/python \\
@@ -91,7 +91,7 @@ def plan(source_root, excludes):
     included = []
     hits = {entry: 0 for entry in excludes}
     for dirpath, dirnames, filenames in os.walk(source_root):
-        dirnames.sort()
+        dirnames[:] = sorted(name for name in dirnames if name != "__pycache__")
         rel_dir = _normalise(os.path.relpath(dirpath, source_root))
         if rel_dir == ".":
             rel_dir = ""
@@ -100,7 +100,7 @@ def plan(source_root, excludes):
             matched = _is_excluded(rel, excludes)
             if matched is not None:
                 hits[matched] += 1
-            else:
+            elif not name.lower().endswith((".pyc", ".pyo")):
                 included.append(rel)
     return included, hits
 

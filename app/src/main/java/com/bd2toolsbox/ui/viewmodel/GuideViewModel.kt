@@ -10,10 +10,15 @@ import com.bd2toolsbox.data.repository.GamekeeRepository
 import com.bd2toolsbox.feature.guides.RequestGeneration
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 「攻略」板块的状态。刻意独立于 [MainViewModel]：那一个已经两千多行、全与 mod
@@ -35,6 +40,9 @@ class GuideViewModel @Inject constructor(
 
         /** 侧栏第一项「最近更新」的虚拟节点 id。真实分类 id 都是正数，不会撞上。 */
         const val NODE_RECENT = -1L
+        private const val CATEGORY_DEBOUNCE_MS = 160L
+        private const val MAX_EMPTY_PAGES = 5
+        private const val HISTORY_LIMIT = 24
     }
 
     // ---------------------------------------------------------------- 分类树
@@ -53,8 +61,8 @@ class GuideViewModel @Inject constructor(
     private val _treeError = MutableStateFlow<String?>(null)
     val treeError: StateFlow<String?> = _treeError.asStateFlow()
 
-    /** 条目 id → 父条目的直接子节点列表，用于把右栏填成「同级的可读页面」。 */
-    private var childrenOf: Map<Long, List<GuideCategory>> = emptyMap()
+    private var nodesById: Map<Long, GuideCategory> = emptyMap()
+    private var siblingsById: Map<Long, List<GuideArticle>> = emptyMap()
 
     // ---------------------------------------------------------------- 右栏列表
 
@@ -83,6 +91,8 @@ class GuideViewModel @Inject constructor(
     private var searchPage = 1
     private var searchKeyword = ""
     private var searching = false
+    private var searchJob: Job? = null
+    private var searchFailedPage: Int? = null
 
     // ---------------------------------------------------------------- 搜索
 
@@ -109,6 +119,7 @@ class GuideViewModel @Inject constructor(
 
     /** T30：正文请求代次 —— 只有仍对应当前阅读意图的结果可提交。 */
     private val detailGeneration = RequestGeneration()
+    private var detailJob: Job? = null
 
     /** T30：搜索/列表请求代次 —— 退出搜索或重新搜索后，旧页结果不得覆盖新状态。 */
     private val searchGeneration = RequestGeneration()
@@ -144,23 +155,23 @@ class GuideViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val t = repo.loadTree()
-                childrenOf = buildMap {
-                    fun walk(nodes: List<GuideCategory>) {
-                        for (n in nodes) {
-                            getOrPut(n.id) { emptyList() }
-                            put(n.id, n.children)
-                            walk(n.children)
-                        }
+                val nodes = HashMap<Long, GuideCategory>()
+                val siblings = HashMap<Long, List<GuideArticle>>()
+                fun walk(group: List<GuideCategory>) {
+                    val readable = group.asReadableArticles()
+                    for (node in group) {
+                        nodes[node.id] = node
+                        siblings[node.id] = readable
+                        walk(node.children)
                     }
-                    walk(t.categories)
                 }
+                walk(t.categories)
+                nodesById = nodes
+                siblingsById = siblings
                 _tree.value = TreeState(t.categories, t.recent)
-                // 「最近更新」是默认节点：树到了就把它填上，用户一进来
-                // 就有内容可看，不用再发一次请求
-                if (_selectedNode.value == NODE_RECENT && !searching) {
-                    _articles.value = t.recent
-                    _endReached.value = true
-                }
+                if (!searching) showCategory(nodesById[_selectedNode.value])
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "分类树加载失败", e)
                 _treeError.value = e.message ?: "加载失败"
@@ -174,23 +185,14 @@ class GuideViewModel @Inject constructor(
 
     /** 把一组树节点转成右栏条目：绑定了文章的叶子才可读，图标用条目自带的那张。 */
     private fun List<GuideCategory>.asReadableArticles(): List<GuideArticle> =
-        filter { it.contentId > 0 }
-            .map {
-                GuideArticle(
-                    id = it.contentId, title = it.name, summary = "",
-                    thumb = it.icon,
-                    updatedAt = 0, comments = 0
-                )
-            }
+        filter { it.contentId > 0 }.map { it.toArticle() }.distinctBy { it.id }
+
+    private fun GuideCategory.toArticle(): GuideArticle = GuideArticle(contentId, name, "", icon, 0, 0)
 
     fun selectRecent() {
-        if (_selectedNode.value == NODE_RECENT && !searchActive.value) return
-        exitSearch()
-        _selectedNode.value = NODE_RECENT
-        _selectedName.value = "最近更新"
-        _listError.value = null
-        _articles.value = _tree.value.recent
-        _endReached.value = true
+        stopSearch()
+        dismissArticle()
+        showCategory(null)
     }
 
     /**
@@ -199,57 +201,76 @@ class GuideViewModel @Inject constructor(
      * 目录 → 展开交给界面处理，右栏列出它的子页面；两者都没有则给空态提示。
      */
     fun selectNode(node: GuideCategory) {
-        exitSearch()
-        _selectedNode.value = node.id
-        _selectedName.value = node.name
-        _listError.value = null
-        val readable = if (node.contentId > 0) {
-            childrenOf.entries.firstOrNull { node.id in it.value.map { c -> c.id } }
-                ?.value.orEmpty().asReadableArticles()
-                .ifEmpty { listOf(GuideArticle(node.contentId, node.name, "", null, 0, 0)) }
-        } else {
-            node.children.asReadableArticles()
-        }
-        _articles.value = readable
-        _endReached.value = true
+        stopSearch()
+        val current = nodesById[node.id] ?: node
+        showCategory(current)
+        if (current.contentId > 0) requestArticle(current.toArticle(), keepCurrentInHistory = false, debounce = true)
+        else dismissArticle()
+    }
 
-        if (node.contentId > 0) {
-            openArticle(_articles.value.firstOrNull { it.id == node.contentId }
-                ?: GuideArticle(node.contentId, node.name, "", null, 0, 0),
-                keepCurrentInHistory = false)
+    private fun showCategory(node: GuideCategory?) {
+        _selectedNode.value = node?.id ?: NODE_RECENT
+        _selectedName.value = node?.name ?: "最近更新"
+        _listError.value = null
+        _articles.value = when {
+            node == null -> _tree.value.recent.distinctBy { it.id }
+            node.contentId <= 0 -> node.children.asReadableArticles()
+            else -> siblingsById[node.id].orEmpty().ifEmpty { listOf(node.toArticle()) }
         }
+        _endReached.value = true
     }
 
     fun retryList() {
-        if (searching) loadSearchPage(reset = true) else selectRecent()
+        if (searching) {
+            if (searchJob?.isActive != true) loadSearchPage(reset = false)
+        } else refreshTree()
     }
 
     fun loadMore() {
-        if (!searching || _listLoading.value || _loadingMore.value || _endReached.value) return
+        if (!searching || searchJob?.isActive == true || _endReached.value) return
         loadSearchPage(reset = false)
     }
 
     private fun loadSearchPage(reset: Boolean) {
-        val pageToLoad = if (reset) 1 else searchPage
-        // T30：reset 开启新一代；加载更多沿用当前代。回来时代次不符则不提交。
-        val token = if (reset) searchGeneration.next() else searchGeneration.current()
+        var pageToLoad = if (reset) 1 else searchFailedPage ?: searchPage
+        val keyword = searchKeyword
+        val token = searchGeneration.next()
+        searchJob?.cancel()
+        searchFailedPage = null
+        _listError.value = null
         if (reset) {
+            _articles.value = emptyList()
+            _endReached.value = false
+            _loadingMore.value = false
             _listLoading.value = true
-            _listError.value = null
+        } else if (_articles.value.isEmpty()) {
+            _listLoading.value = true
         } else {
             _loadingMore.value = true
         }
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             try {
-                val page = repo.searchArticles(searchKeyword, pageToLoad)
-                if (!searchGeneration.isCurrent(token)) return@launch
-                _articles.value = if (reset) page.articles else _articles.value + page.articles
-                _endReached.value = !page.hasMore
-                searchPage = pageToLoad + 1
+                val seen = _articles.value.mapTo(HashSet()) { it.id }
+                repeat(MAX_EMPTY_PAGES) {
+                    val page = repo.searchArticles(keyword, pageToLoad)
+                    if (!searchGeneration.isCurrent(token)) return@launch
+                    val usable = page.articles.filter { seen.add(it.id) }
+                    searchPage = ++pageToLoad
+                    _endReached.value = !page.hasMore
+                    if (usable.isNotEmpty() || !page.hasMore) {
+                        _articles.value = _articles.value + usable
+                        return@launch
+                    }
+                    // Full raw pages can contain no usable or new rows. There is no load-more
+                    // footer in the empty UI, so advance the cursor here.
+                }
+                if (_articles.value.isEmpty()) _listError.value = "当前几页没有可显示的结果，重试可继续搜索"
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "搜索失败", e)
                 if (!searchGeneration.isCurrent(token)) return@launch
-                if (reset) _articles.value = emptyList()
+                Log.w(TAG, "搜索失败", e)
+                searchFailedPage = pageToLoad
                 _listError.value = e.message ?: "加载失败"
             } finally {
                 if (searchGeneration.isCurrent(token)) {
@@ -263,8 +284,10 @@ class GuideViewModel @Inject constructor(
     // ---------------------------------------------------------------- 搜索
 
     fun setSearchActive(active: Boolean) {
-        _searchActive.value = active
-        if (!active) exitSearch()
+        if (active) _searchActive.value = true else {
+            stopSearch()
+            showCategory(nodesById[_selectedNode.value])
+        }
     }
 
     fun setSearchQuery(q: String) {
@@ -275,53 +298,57 @@ class GuideViewModel @Inject constructor(
     fun submitSearch() {
         val q = _searchQuery.value.trim()
         if (q.isEmpty()) return
+        if (searching && searchKeyword == q && searchJob?.isActive == true) return
+        _searchActive.value = true
         searching = true
         searchKeyword = q
-        searchPage = 1
         _selectedName.value = "搜索：$q"
         loadSearchPage(reset = true)
     }
 
-    /** 退出搜索态并回到进入搜索前的节点内容。 */
-    private fun exitSearch() {
+    private fun stopSearch() {
         _searchActive.value = false
         _searchQuery.value = ""
-        if (!searching) return
         searching = false
-        // T30：作废在途搜索页，避免退出后旧结果又填回列表
         searchGeneration.invalidate()
+        searchJob?.cancel()
+        searchJob = null
+        searchFailedPage = null
         _listLoading.value = false
         _loadingMore.value = false
-        if (_selectedNode.value == NODE_RECENT) {
-            _articles.value = _tree.value.recent
-            _selectedName.value = "最近更新"
-            _endReached.value = true
-        } else {
-            // 找回当前节点，按目录/叶子重新填充（纯本地，无网络）
-            _tree.value.categories.firstOrNull { it.id == _selectedNode.value }?.let {
-                selectNode(it)
-            } ?: selectRecent()
-        }
     }
 
     // ---------------------------------------------------------------- 正文阅读
 
     fun openArticle(article: GuideArticle, keepCurrentInHistory: Boolean = true) {
+        requestArticle(article, keepCurrentInHistory, debounce = false)
+    }
+
+    private fun requestArticle(article: GuideArticle, keepCurrentInHistory: Boolean, debounce: Boolean) {
         val current = _detail.value
-        if (keepCurrentInHistory && current is DetailState.Ready) {
+        if (!keepCurrentInHistory) detailHistory.clear()
+        if (current is DetailState.Loading && current.article.id == article.id &&
+            current.article.preferredStyleTab == article.preferredStyleTab) return
+        if (keepCurrentInHistory && current is DetailState.Ready &&
+            current.detail.article.id != article.id) {
+            if (detailHistory.size >= HISTORY_LIMIT) detailHistory.removeFirst()
             detailHistory.addLast(current.detail)
         }
         // T30：每次打开开启新一代；旧请求迟到时不提交（也不会重开已关闭的文章）。
         val token = detailGeneration.next()
+        detailJob?.cancel()
         _detail.value = DetailState.Loading(article)
-        viewModelScope.launch {
+        detailJob = viewModelScope.launch {
             try {
+                if (debounce) delay(CATEGORY_DEBOUNCE_MS)
                 val detail = repo.loadArticleDetail(article)
                 if (!detailGeneration.isCurrent(token)) return@launch
-                _detail.value = DetailState.Ready(detail, fromCache = false)
+                _detail.value = DetailState.Ready(detail, fromCache = detail.fromCache)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "正文加载失败: ${article.id}", e)
                 if (!detailGeneration.isCurrent(token)) return@launch
+                Log.w(TAG, "正文加载失败: ${article.id}", e)
                 _detail.value = DetailState.Failed(article, e.message ?: "加载失败")
             }
         }
@@ -332,8 +359,7 @@ class GuideViewModel @Inject constructor(
      * 返回 true 表示消费了这次返回（还有东西可退）。
      */
     fun backFromArticle(): Boolean {
-        // T30：无论退回还是关闭，都作废在途正文请求
-        detailGeneration.invalidate()
+        cancelDetailRequest()
         val prev = detailHistory.removeLastOrNull()
         if (prev != null) {
             _detail.value = DetailState.Ready(prev, fromCache = true)
@@ -345,23 +371,35 @@ class GuideViewModel @Inject constructor(
     }
 
     fun dismissArticle() {
-        detailGeneration.invalidate()
+        cancelDetailRequest()
         detailHistory.clear()
         _detail.value = DetailState.Closed
+    }
+
+    private fun cancelDetailRequest() {
+        detailGeneration.invalidate()
+        detailJob?.cancel()
+        detailJob = null
     }
 
     // ---------------------------------------------------------------- 缓存
 
     fun refreshCacheUsage() {
-        viewModelScope.launch {
-            _cacheUsage.value = repo.usage()
+        cacheUsageJob?.cancel()
+        cacheUsageJob = viewModelScope.launch {
+            _cacheUsage.value = withContext(Dispatchers.IO) { repo.usage() }
         }
     }
 
+    private var cacheUsageJob: Job? = null
+
     fun clearGuideCache() {
-        viewModelScope.launch {
-            repo.clearCache()
-            _cacheUsage.value = 0L to 0
+        cacheUsageJob?.cancel()
+        cacheUsageJob = viewModelScope.launch {
+            _cacheUsage.value = withContext(Dispatchers.IO) {
+                repo.clearCache()
+                repo.usage()
+            }
         }
     }
 }

@@ -7,7 +7,6 @@ import com.bd2toolsbox.core.storage.JournalTarget
 /**
  * Journal-gated Download/Shared submission. Unknown partial moves retain intent;
  * only a successful move and ledger commit may close the recovery window.
- * Empty/legacy target lists retain the existing batch-uninstall contract.
  */
 class MoveInstallSubmitter(private val repository: InstalledModRepository) {
     suspend fun submit(
@@ -15,6 +14,32 @@ class MoveInstallSubmitter(private val repository: InstalledModRepository) {
         targets: List<JournalTarget>,
         moveFiles: suspend () -> Pair<Boolean, String>,
         commitLedger: suspend () -> OperationError?
+    ): ConvertedSubmitResult = submitWithWrites(operationId, targets, commitLedger) {
+        markIntent(targets)?.let { return@submitWithWrites it }
+        performWrite(null, moveFiles)
+    }
+
+    suspend fun submitTargets(
+        operationId: String,
+        targets: List<JournalTarget>,
+        validate: (JournalTarget) -> OperationError?,
+        replace: suspend (JournalTarget) -> Pair<Boolean, String>,
+        commitLedger: suspend () -> OperationError?
+    ): ConvertedSubmitResult = submitWithWrites(operationId, targets, commitLedger) {
+        for (target in targets) {
+            validate(target)?.let { return@submitWithWrites it }
+            // No intent for untouched targets: recovery must not infer "unchanged" from a SHA mismatch.
+            markIntent(listOf(target))?.let { return@submitWithWrites it }
+            performWrite(target.bundleName) { replace(target) }?.let { return@submitWithWrites it }
+        }
+        null
+    }
+
+    private suspend fun submitWithWrites(
+        operationId: String,
+        targets: List<JournalTarget>,
+        commitLedger: suspend () -> OperationError?,
+        writes: suspend WriteAttempt.() -> OperationError?
     ): ConvertedSubmitResult {
         val gate = repository.beginSubmit(operationId, targets)
         if (gate != null) {
@@ -22,7 +47,7 @@ class MoveInstallSubmitter(private val repository: InstalledModRepository) {
                 filesReplaced = false,
                 error = gate,
                 message = gate.message,
-                requiresReconciliation = true
+                requiresReconciliation = repository.submitBlockRequiresRecovery(gate)
             )
         }
 
@@ -38,26 +63,14 @@ class MoveInstallSubmitter(private val repository: InstalledModRepository) {
                 )
             }
 
-            val intentError = repository.markTargetReplacing(targets)
-            if (intentError != null) {
+            val attempt = WriteAttempt()
+            val writeError = attempt.writes()
+            if (writeError != null) {
                 return ConvertedSubmitResult(
-                    filesReplaced = false,
-                    error = intentError,
-                    message = "写前意图记录失败，未触碰游戏文件：" + intentError.message,
-                    requiresReconciliation = false
-                )
-            }
-
-            val (replaced, replaceMessage) = moveFiles()
-            if (!replaced) {
-                return ConvertedSubmitResult(
-                    filesReplaced = false,
-                    error = OperationError(
-                        kind = OperationErrorKind.IO,
-                        message = replaceMessage.ifBlank { "装入未完成，请先核对游戏文件" }
-                    ),
-                    message = replaceMessage.ifBlank { "装入未完成，请先核对游戏文件" },
-                    requiresReconciliation = true
+                    filesReplaced = attempt.anyReplaced,
+                    error = writeError,
+                    message = attempt.intentFailureMessage ?: writeError.message,
+                    requiresReconciliation = attempt.hasIntent
                 )
             }
 
@@ -85,12 +98,43 @@ class MoveInstallSubmitter(private val repository: InstalledModRepository) {
             return ConvertedSubmitResult(
                 filesReplaced = true,
                 error = null,
-                message = replaceMessage,
+                message = attempt.message,
                 requiresReconciliation = false
             )
         } finally {
             // Propagate exceptions/cancellation unchanged; release only this operation.
             if (!released) repository.releaseSubmit(operationId)
+        }
+    }
+
+    private inner class WriteAttempt {
+        var hasIntent = false
+            private set
+        var anyReplaced = false
+            private set
+        var message = ""
+            private set
+        var intentFailureMessage: String? = null
+            private set
+
+        fun markIntent(targets: List<JournalTarget>): OperationError? {
+            val error = repository.markTargetReplacing(targets)
+            if (error == null) {
+                hasIntent = true
+                return null
+            }
+            intentFailureMessage = "写前意图记录失败：" + error.message
+            return error
+        }
+
+        suspend fun performWrite(target: String?, write: suspend () -> Pair<Boolean, String>): OperationError? {
+            val (replaced, detail) = write()
+            if (!replaced) return OperationError(
+                OperationErrorKind.IO, detail.ifBlank { "装入未完成，请先核对游戏文件" }, target = target
+            )
+            anyReplaced = true
+            message = detail
+            return null
         }
     }
 }

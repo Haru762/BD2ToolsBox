@@ -1,7 +1,7 @@
 package com.bd2toolsbox.ui.screens
 
 import android.widget.Toast
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,552 +12,569 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bd2toolsbox.data.model.CdkItem
 import com.bd2toolsbox.data.model.RedeemRecord
-import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.feature.cdk.BatchRedeemSummary
+import com.bd2toolsbox.feature.cdk.CdkCodeStatus
+import com.bd2toolsbox.feature.cdk.CdkUiState
 import com.bd2toolsbox.feature.cdk.CdkViewModel
-import com.bd2toolsbox.feature.cdk.RedeemSummary
 import com.bd2toolsbox.feature.cdk.resultLabel
 import com.bd2toolsbox.ui.components.RedeemAccountResultRow
 import com.bd2toolsbox.ui.components.StatusBadge
 import com.bd2toolsbox.ui.components.StatusTone
 import com.bd2toolsbox.ui.components.batchResultText
+import com.bd2toolsbox.ui.theme.AppTheme
+import com.bd2toolsbox.ui.theme.appColorScheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 兑换码板块 —— 独立于攻略的第三个 tab。
- *
- * 列表来自 GameKee 的 CDK 接口（国际服），一次请求即全量（官方列表也就十来条）。
- * 点条目即复制。添加过游戏昵称（可多个、本地持久化、删掉才停）后，每次拉到
- * 新兑换码都会自动走游戏官方兑换接口，奖励由官方直发游戏内邮箱，不用登录任何
- * 账号、不用进游戏。已过期的沉底置灰留着 —— 留着能看出「这个用过了，不是新码
- * 失效」；全部账号都处理完（成功或终局失败，如在官网已换过）的码标「已兑换」、
- * 不留兑换按钮（官方没有查询接口，只能自己记）。
- */
 @Composable
 fun CdkScreen(viewModel: CdkViewModel) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     val state by viewModel.ui.collectAsStateWithLifecycle()
 
-    // T31：屏幕不再自己建仓储/持状态，全部读 viewModel.ui；T45：结果按账号维度展示。
-    var newAccount by remember { mutableStateOf("") }
-    var showHistory by remember { mutableStateOf(false) }
-    var showBatchResult by remember { mutableStateOf(false) }
+    var newAccount by rememberSaveable { mutableStateOf("") }
+    var manualInput by rememberSaveable { mutableStateOf("") }
+    var manualRedeeming by remember { mutableStateOf(false) }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
+    var batchResult by remember { mutableStateOf<BatchRedeemSummary?>(null) }
 
-    suspend fun load() {
-        viewModel.loadItems()
-        // 拉到清单就自动兑换：每个账号没处理完的码补一遍（与原实现一致）。
-        // 终局失败不重复提交；没有账号或全处理完时静默。
-        val items = viewModel.ui.value.items.orEmpty()
-        if (items.isEmpty() || viewModel.ui.value.accounts.isEmpty()) return
-        val summary = runCatching { viewModel.redeemAll(items) }.getOrNull() ?: return
-        if (summary.total > 0) showBatchResult = true
+    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
+    suspend fun <T> submit(silent: Boolean = false, redeem: suspend () -> T): T? = try {
+        redeem()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if (!silent) toast("兑换失败：${e.message ?: "未知原因"}")
+        null
+    }
+
+    suspend fun redeemListed(items: List<CdkItem>, silent: Boolean) {
+        val summary = submit(silent) { viewModel.redeemAll(items) } ?: return
+        if (!silent || summary.successCount > 0) {
+            batchResult = viewModel.ui.value.lastBatch ?: BatchRedeemSummary(emptyList())
+        }
+    }
+
+    suspend fun redeemPending(silent: Boolean) {
+        val current = viewModel.ui.value
+        if (current.busy || manualRedeeming || current.accounts.isEmpty()) return
+        val pending = current.pendingItems()
+        if (pending.isNotEmpty()) redeemListed(pending, silent)
     }
 
     LaunchedEffect(Unit) {
-        viewModel.refreshAccounts()
-        load()
+        if (viewModel.ui.value.items == null) {
+            viewModel.refreshAccounts()
+            if (viewModel.loadItems().isFailure) return@LaunchedEffect
+        }
+        redeemPending(silent = true)
     }
 
-    /** 单码手动兑换：所有还没处理完该码的账号各来一次；入口只对未处理完的码出现。 */
-    fun redeemOne(item: CdkItem) {
+    fun refresh() {
         scope.launch {
-            val summary = runCatching { viewModel.redeemOne(item) }.getOrNull()
-            val msg = when {
-                summary == null -> "兑换失败：${viewModel.ui.value.error ?: "未知原因"}"
-                summary.total == 0 -> "这个码所有账号都处理完了"
-                else -> summary.resultLabel() + "（成功 ${summary.successCount}、已兑换 " +
-                    "${summary.alreadyRedeemedCount}、失败 ${summary.terminalFailureCount}、" +
-                    "待重试 ${summary.pendingCount}、未知 ${summary.unknownCount}）"
+            if (viewModel.ui.value.busy || manualRedeeming) return@launch
+            val result = viewModel.loadItems()
+            if (result.isSuccess) {
+                redeemPending(silent = true)
+            } else if (viewModel.ui.value.items != null) {
+                toast("刷新失败：${viewModel.ui.value.error ?: "未知原因"}")
             }
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
     }
 
-    /** 一键兑换 = 手动触发同一套自动逻辑，结果弹层逐条展示。 */
-    fun redeemAll() {
+    fun addAccount() {
+        if (viewModel.ui.value.busy || manualRedeeming) return
+        if (!viewModel.addAccount(newAccount)) {
+            toast("昵称为空，或已经添加过了")
+            return
+        }
+        newAccount = ""
+        // A newly bound nickname might still need codes settled for every previous nickname.
+        val available = viewModel.ui.value.items.orEmpty().filterNot { it.expired }
+        if (available.isNotEmpty()) {
+            scope.launch { redeemListed(available, silent = true) }
+        }
+    }
+
+    fun redeemManual() {
         scope.launch {
-            runCatching { viewModel.redeemAll(viewModel.ui.value.items.orEmpty()) }
-            showBatchResult = true
-        }
-    }
-
-    val items = state.items
-    val accounts = state.accounts
-    val settledAll = state.settledCodes
-    val loading = state.loading
-    val error = state.error
-    val busy = state.busy
-    val redeemingCode = state.redeemingCode
-
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 4.dp, top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "兑换码",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    "来自 GameKee",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(onClick = { scope.launch { load() } }, enabled = !loading) {
-                Icon(Icons.Default.Refresh, contentDescription = "刷新")
-            }
-        }
-
-        // ---- 官方兑换区 ----
-        // 有兑换在跑（含拉清单后的自动兑换那一段）时收起全部单码按钮，避免并发触发官方限流
-        val busy = state.busy
-        val pending = items.orEmpty().filterNot { it.expired || it.code in settledAll }
-
-        OfficialRedeemSection(
-            accounts = accounts,
-            newAccount = newAccount,
-            onNewAccount = { newAccount = it.take(24) },
-            onAddAccount = {
-                if (viewModel.addAccount(newAccount)) {
-                    newAccount = ""
-                    viewModel.refreshMarks()
-                    // 刚加的账号对这一页的码多半还没换过：直接把同一套兑换跑起来（弹层
-                    // 给结果），不用等下次进页的自动兑换
-                    if (items.orEmpty().any { !it.expired && it.code !in settledAll }) {
-                        redeemAll()
-                    }
-                } else {
-                    Toast.makeText(context, "账号为空，或已经添加过了", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onRemoveAccount = { acc ->
-                scope.launch {
-                    viewModel.removeAccount(acc)
-                    viewModel.refreshMarks()
-                }
-            },
-            pendingCount = pending.size,
-            canRedeemAll = accounts.isNotEmpty() && pending.isNotEmpty(),
-            busy = busy,
-            batchRedeeming = state.batchRedeeming,
-            autoRunning = loading && items != null,
-            onRedeemAll = { redeemAll() },
-            onShowHistory = {
-                viewModel.loadHistory()
-                showHistory = true
-            }
-        )
-
-        if (showBatchResult) {
-            BatchResultDialog(
-                batch = state.lastBatch,
-                summary = state.lastSummary,
-                onDismiss = { showBatchResult = false }
-            )
-        }
-        if (showHistory) {
-            HistoryDialog(state.history) { showHistory = false }
-        }
-
-        when {
-            loading && items == null -> Box(
-                Modifier.fillMaxSize(), contentAlignment = Alignment.Center
-            ) { CircularProgressIndicator() }
-            error != null && items == null -> Box(
-                Modifier.fillMaxSize(), contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        "加载失败：$error",
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(onClick = { scope.launch { load() } }) { Text("重试") }
-                }
-            }
-            items.isNullOrEmpty() -> Box(
-                Modifier.fillMaxSize(), contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    "当前没有可用的兑换码",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            else -> {
-                val valid = items!!.filterNot { it.expired }
-                val expired = items!!.filter { it.expired }
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(valid, key = { it.code }) { cdk ->
-                        CdkRow(
-                            cdk = cdk,
-                            redeemable = accounts.isNotEmpty() && (!busy || redeemingCode == cdk.code),
-                            redeeming = redeemingCode == cdk.code,
-                            redeemed = cdk.code in settledAll,
-                            onClick = {
-                                clipboard.setText(AnnotatedString(cdk.code))
-                                Toast.makeText(context, "已复制 ${cdk.code}", Toast.LENGTH_SHORT).show()
-                            },
-                            onRedeem = { redeemOne(cdk) }
-                        )
-                        HorizontalDivider()
-                    }
-                    if (expired.isNotEmpty()) {
-                        item(key = "expired-head") {
-                            Text(
-                                "已过期（留着对照，不能再换）",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp)
-                            )
-                        }
-                        items(expired, key = { "e-" + it.code }) { cdk ->
-                            CdkRow(cdk, enabled = false)
-                            HorizontalDivider()
-                        }
-                    }
-                    item(key = "footer") {
-                        Text(
-                            "数据来自 GameKee 棕色尘埃2分区 · 兑换走游戏官方接口",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
+            if (viewModel.ui.value.busy || manualRedeeming || manualInput.isBlank()) return@launch
+            manualRedeeming = true
+            try {
+                val result = submit { viewModel.redeemManualCodes(manualInput) } ?: return@launch
+                val summary = result.aggregate
+                if (summary.successCount > 0 && summary.allRedeemed) manualInput = ""
+                batchResult = result
+            } finally {
+                manualRedeeming = false
             }
         }
     }
-}
 
-@Composable
-private fun CdkRow(
-    cdk: CdkItem,
-    enabled: Boolean = true,
-    redeemable: Boolean = false,
-    redeeming: Boolean = false,
-    redeemed: Boolean = false,
-    onClick: () -> Unit = {},
-    onRedeem: () -> Unit = {}
-) {
-    val expiry = if (cdk.endAt <= 0) "长期有效" else "有效期至 ${formatDate(cdk.endAt)}"
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
+    fun redeemOne(cdk: CdkItem) {
+        scope.launch {
+            if (viewModel.ui.value.busy || manualRedeeming) return@launch
+            val summary = submit { viewModel.redeemOne(cdk) } ?: return@launch
+            if (summary.total == 0) {
+                toast("这个码所有账号都处理完了")
+            } else {
+                Toast.makeText(
+                    context,
+                    summary.resultLabel() + "（成功 ${summary.successCount}、已兑换 " +
+                        "${summary.alreadyRedeemedCount}、失败 ${summary.terminalFailureCount}、" +
+                        "待重试 ${summary.pendingCount}、未知 ${summary.unknownCount}）",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    val codes = state.items
+    val pendingCount = state.pendingItems().size
+    val busy = state.busy || manualRedeeming
+    val hasAccounts = state.accounts.isNotEmpty()
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Icon(
-            Icons.Default.CardGiftcard,
-            contentDescription = null,
-            tint = if (enabled) MaterialTheme.colorScheme.primary
-                   else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(end = 12.dp)
-        )
-        Column(Modifier.weight(1f)) {
-            Text(
-                cdk.code,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = if (enabled) Color.Unspecified else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (cdk.reward.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    cdk.reward,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                expiry,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        item(key = "accounts") {
+            NicknameCard(
+                accounts = state.accounts,
+                newAccount = newAccount,
+                onNewAccount = { newAccount = it.take(24) },
+                onAddAccount = ::addAccount,
+                onRemoveAccount = { account -> scope.launch { viewModel.removeAccount(account) } },
+                pendingCount = pendingCount,
+                busy = busy,
+                refreshing = state.loading,
+                batchRedeeming = state.batchRedeeming && !manualRedeeming,
+                onRedeemAll = { scope.launch { redeemPending(silent = false) } },
+                onShowHistory = {
+                    viewModel.loadHistory()
+                    showHistory = true
+                },
+                onRefresh = ::refresh
             )
         }
-        if (enabled) {
-            if (redeemed) {
-                // T45：行级标签走与账号级同一套语义（「已兑换」只在真有兑换时出现）。
-                StatusBadge(
-                    text = RedeemSummary(alreadyRedeemedCount = 1).resultLabel(),
-                    tone = StatusTone.SUCCESS
-                )
-                Spacer(Modifier.width(6.dp))
-            } else if (redeemable) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.clickable(enabled = !redeeming, onClick = onRedeem)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+        item(key = "manual") {
+            ManualRedeemCard(
+                input = manualInput,
+                onInputChange = { manualInput = it },
+                onPaste = {
+                    val copied = clipboard.getText()?.text.orEmpty().trim()
+                    if (copied.isNotEmpty()) {
+                        manualInput = if (manualInput.isBlank()) copied else "$manualInput\n$copied"
+                    } else {
+                        toast("剪贴板没有可粘贴的文字")
+                    }
+                },
+                onRedeem = ::redeemManual,
+                hasAccounts = hasAccounts,
+                busy = busy,
+                redeeming = manualRedeeming
+            )
+        }
+        if (codes.isNullOrEmpty()) {
+            item(key = "list-state") {
+                val loadingList = codes == null && state.loading
+                val error = state.error.takeIf { codes == null && !loadingList }
+                CdkCard(cornerRadius = 16.dp) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (redeeming) {
-                            CircularProgressIndicator(
-                                Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "兑换中",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        } else {
-                            Text(
-                                "兑换",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
+                        if (loadingList) {
+                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        }
+                        Text(
+                            when {
+                                loadingList -> "正在获取兑换码…"
+                                error != null -> "加载失败：$error"
+                                codes == null -> "尚未获取兑换码"
+                                else -> "当前没有可用的兑换码"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (codes == null && !loadingList) {
+                            TextButton(onClick = ::refresh, enabled = !busy) { Text("重试") }
                         }
                     }
                 }
-                Spacer(Modifier.width(6.dp))
             }
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Default.ContentCopy, contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        "复制",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
+        } else {
+            val (expired, active) = codes.partition { it.expired }
+            items(active + expired, key = { "cdk-${it.code}" }) { cdk ->
+                CdkTicket(
+                    cdk = cdk,
+                    status = state.codeStatuses[cdk.code] ?: CdkCodeStatus.PENDING,
+                    hasAccounts = hasAccounts,
+                    busy = busy,
+                    redeeming = state.redeemingCode == cdk.code,
+                    onCopy = {
+                        clipboard.setText(AnnotatedString(cdk.code))
+                        toast("已复制 ${cdk.code}")
+                    },
+                    onRedeem = { redeemOne(cdk) }
+                )
             }
         }
     }
+
+    if (showHistory) {
+        HistoryDialog(state.history) { showHistory = false }
+    } else {
+        batchResult?.let { batch -> BatchResultDialog(batch) { batchResult = null } }
+    }
 }
 
-/** 右侧小胶囊（「已兑换」这类静态标签用）。 */
+private fun CdkUiState.pendingItems(): List<CdkItem> = items.orEmpty().filter {
+    !it.expired && codeStatuses[it.code] == CdkCodeStatus.PENDING
+}
+
 @Composable
-private fun RedeemChip(text: String, emphasized: Boolean) {
+private fun CdkCard(cornerRadius: Dp, content: @Composable () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = if (emphasized) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (emphasized) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(cornerRadius),
+        color = scheme.surface,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.65f)),
+        content = content
+    )
 }
 
-private fun formatDate(epochSeconds: Long): String {
-    val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-    return dateFormat.format(Date(epochSeconds * 1000))
-}
-
-/**
- * 官方兑换区：账号列表（可多个，本地持久化，删了才停）+ 一键兑换 + 记录入口。
- * 添加过账号后，每次拉到新兑换码都会自动兑换，奖励由官方直发游戏内邮箱，不用
- * 登录、不用进游戏。兑换中或没有可换的码时按钮收起/置灰。
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OfficialRedeemSection(
+private fun NicknameCard(
     accounts: List<String>,
     newAccount: String,
     onNewAccount: (String) -> Unit,
     onAddAccount: () -> Unit,
     onRemoveAccount: (String) -> Unit,
     pendingCount: Int,
-    canRedeemAll: Boolean,
     busy: Boolean,
+    refreshing: Boolean,
     batchRedeeming: Boolean,
-    autoRunning: Boolean,
     onRedeemAll: () -> Unit,
-    onShowHistory: () -> Unit
+    onShowHistory: () -> Unit,
+    onRefresh: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-    ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(
-                "自动兑换",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            if (accounts.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    accounts.forEach { acc ->
-                        AccountChip(
-                            name = acc,
-                            enabled = !busy,
-                            onRemove = { onRemoveAccount(acc) }
-                        )
+    val scheme = MaterialTheme.colorScheme
+    CdkCard(cornerRadius = 18.dp) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(Icons.Default.Person, scheme.primaryContainer, scheme.onPrimaryContainer)
+                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                    Text("绑定游戏昵称", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        "新码自动兑换，奖励发送至游戏内邮箱",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onRefresh, enabled = !busy) {
+                    if (refreshing) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = "刷新兑换码")
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (accounts.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    accounts.forEach { account ->
+                        AccountChip(account, enabled = !busy, onRemove = { onRemoveAccount(account) })
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = newAccount,
                     onValueChange = onNewAccount,
+                    modifier = Modifier.weight(1f),
                     singleLine = true,
-                    placeholder = {
-                        Text("游戏内昵称，可添加多个", style = MaterialTheme.typography.bodySmall)
-                    },
-                    modifier = Modifier.weight(1f)
+                    label = { Text("游戏内昵称") },
+                    shape = RoundedCornerShape(12.dp)
                 )
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(
-                    onClick = onAddAccount,
-                    enabled = !busy && newAccount.isNotBlank()
-                ) { Text("添加") }
+                OutlinedButton(onClick = onAddAccount, enabled = !busy && newAccount.isNotBlank()) { Text("添加") }
             }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = onRedeemAll, enabled = canRedeemAll && !busy) {
-                    // 手动一键与进页自动兑换都给转圈——自动那段最长可达几十秒，不指示
-                    // 的话用户只会看到按钮全部消失，像卡死
-                    if (batchRedeeming || autoRunning) {
-                        CircularProgressIndicator(
-                            Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("兑换中…")
-                    } else if (pendingCount > 0) {
-                        Text("一键兑换（$pendingCount 个可用）")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = onRedeemAll,
+                    modifier = Modifier.weight(1f),
+                    enabled = !busy && accounts.isNotEmpty() && pendingCount > 0,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    if (batchRedeeming) {
+                        RedeemProgress()
                     } else {
-                        Text("没有待兑换的码")
+                        Text("一键兑换可用码" + if (pendingCount > 0) " ($pendingCount)" else "")
                     }
                 }
-                Spacer(Modifier.width(10.dp))
                 TextButton(onClick = onShowHistory) { Text("兑换记录") }
             }
         }
     }
 }
 
-/** 已存账号胶囊：点右侧 × 删除（删了该账号才停止自动兑换）。兑换进行中禁用。 */
 @Composable
 private fun AccountChip(name: String, enabled: Boolean, onRemove: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(shape = CircleShape, color = scheme.secondaryContainer) {
+        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 name,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                color = scheme.onSecondaryContainer,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 160.dp)
+                modifier = Modifier.widthIn(max = 145.dp)
             )
-            Icon(
-                Icons.Default.Close,
-                contentDescription = "删除账号 $name",
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = enabled) { onRemove() }
-                    .padding(8.dp)
-            )
+            IconButton(onClick = onRemove, enabled = enabled, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "删除账号 $name", modifier = Modifier.size(15.dp))
+            }
         }
     }
 }
 
-/** 批量兑换的结果：逐条 账号 + 码 + 成功/失败原因。 */
-/**
- * 兑换结果弹层（T31 宿主 + T45 语义）。
- *
- * **按账号逐行展示**成功/失败/待处理的数量与原因；全终局失败时不会出现任何成功字样，
- * 也不把「已处理完」渲染成「已兑换」。
- */
 @Composable
-private fun BatchResultDialog(
-    batch: BatchRedeemSummary?,
-    summary: RedeemSummary,
-    onDismiss: () -> Unit
+private fun ManualRedeemCard(
+    input: String,
+    onInputChange: (String) -> Unit,
+    onPaste: () -> Unit,
+    onRedeem: () -> Unit,
+    hasAccounts: Boolean,
+    busy: Boolean,
+    redeeming: Boolean
 ) {
+    val scheme = MaterialTheme.colorScheme
+    CdkCard(cornerRadius = 18.dp) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(Icons.Default.Edit, scheme.tertiaryContainer, scheme.onTertiaryContainer)
+                Column(Modifier.padding(start = 10.dp)) {
+                    Text("手动兑换", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (hasAccounts) "多个兑换码可用换行、空格或逗号分隔" else "请先添加游戏昵称",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = input,
+                onValueChange = onInputChange,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !redeeming,
+                minLines = 2,
+                maxLines = 5,
+                label = { Text("输入或粘贴兑换码") },
+                shape = RoundedCornerShape(12.dp)
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onPaste, enabled = !redeeming) { Text("粘贴") }
+                Spacer(Modifier.weight(1f))
+                Button(
+                    onClick = onRedeem,
+                    enabled = hasAccounts && input.isNotBlank() && !busy,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    if (redeeming) RedeemProgress() else Text("立即兑换")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IconTile(icon: ImageVector, color: Color, tint: Color, size: Dp = 36.dp) {
+    Surface(modifier = Modifier.size(size), shape = RoundedCornerShape(11.dp), color = color) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(21.dp))
+        }
+    }
+}
+
+@Composable
+private fun CdkTicket(
+    cdk: CdkItem,
+    status: CdkCodeStatus,
+    hasAccounts: Boolean,
+    busy: Boolean,
+    redeeming: Boolean,
+    onCopy: () -> Unit,
+    onRedeem: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val expiry = if (cdk.endAt <= 0) "长期有效" else "有效期至 ${formatDate(cdk.endAt)}"
+    CdkCard(cornerRadius = 16.dp) {
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClickLabel = "复制兑换码", onClick = onCopy)
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconTile(
+                        Icons.Default.CardGiftcard,
+                        if (cdk.expired) scheme.surfaceVariant else scheme.primaryContainer,
+                        if (cdk.expired) scheme.onSurfaceVariant else scheme.onPrimaryContainer,
+                        size = 44.dp
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            cdk.code,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = if (cdk.expired) scheme.onSurfaceVariant else scheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (cdk.reward.isNotBlank()) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = scheme.surfaceContainerHigh) {
+                                Text(
+                                    cdk.reward,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onCopy,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("复制")
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    expiry,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant
+                )
+                when {
+                    status == CdkCodeStatus.REDEEMED || status == CdkCodeStatus.TERMINAL_FAILURE ->
+                        CdkSettlementBadge(status)
+                    cdk.expired -> StatusBadge(text = "已过期")
+                    hasAccounts -> Button(
+                        onClick = onRedeem,
+                        enabled = !busy,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                    ) {
+                        if (redeeming) RedeemProgress() else Text("兑换")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CdkSettlementBadge(status: CdkCodeStatus) {
+    val redeemed = status == CdkCodeStatus.REDEEMED
+    val scheme = MaterialTheme.colorScheme
+    val badgeScheme = remember(scheme, redeemed) {
+        val accent = appColorScheme(
+            theme = if (redeemed) AppTheme.GREEN else AppTheme.ORANGE,
+            dark = scheme.background.luminance() < 0.5f
+        )
+        if (redeemed) {
+            scheme.copy(tertiaryContainer = accent.primaryContainer, onTertiaryContainer = accent.onPrimaryContainer)
+        } else {
+            scheme.copy(secondaryContainer = accent.primaryContainer, onSecondaryContainer = accent.onPrimaryContainer)
+        }
+    }
+    MaterialTheme(colorScheme = badgeScheme) {
+        if (redeemed) StatusBadge(text = "已兑换", tone = StatusTone.SUCCESS)
+        else StatusBadge(text = "已失效", tone = StatusTone.WARNING)
+    }
+}
+
+@Composable
+private fun RedeemProgress() {
+    CircularProgressIndicator(Modifier.size(14.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+    Spacer(Modifier.width(6.dp))
+    Text("兑换中…")
+}
+
+private fun formatDate(epochSeconds: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(epochSeconds * 1000))
+
+@Composable
+private fun BatchResultDialog(batch: BatchRedeemSummary, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        // M3 1.2.1 的 AlertDialog 默认底色取自 colorScheme.surface，这里显式给不透明的
+        shape = RoundedCornerShape(24.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = { Text("兑换结果") },
         text = {
-            Column {
-                Text(
-                    batchResultText(batch ?: BatchRedeemSummary(emptyList())),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                if (summary.successCount + summary.alreadyRedeemedCount > 0) {
-                    Spacer(Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(batchResultText(batch), style = MaterialTheme.typography.bodyMedium)
+                if (batch.aggregate.successCount > 0) {
                     Text(
                         "成功的奖励已发往游戏内邮箱，重启游戏后查收。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (batch != null && batch.perAccount.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
+                if (batch.perAccount.isNotEmpty()) {
                     LazyColumn(Modifier.heightIn(max = 320.dp)) {
                         items(batch.perAccount, key = { it.accountId }) { row ->
                             RedeemAccountResultRow(row)
@@ -570,37 +587,24 @@ private fun BatchResultDialog(
     )
 }
 
-/** 本地兑换记录。官方没有查询接口，只记成功记录（新 → 旧）。 */
 @Composable
-private fun HistoryDialog(history: List<RedeemRecord>?, onDismiss: () -> Unit) {
+private fun HistoryDialog(history: List<RedeemRecord>, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        // 同上：壁纸模式下默认底色是透明的，显式给不透明容器色
+        shape = RoundedCornerShape(24.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = { Text("兑换记录") },
         text = {
-            when {
-                history == null -> Box(
-                    Modifier.size(200.dp),
-                    contentAlignment = Alignment.Center
-                ) { CircularProgressIndicator(Modifier.size(32.dp)) }
-                history.isEmpty() -> Text("还没有成功兑换的记录")
-                else -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    items(history, key = { "${it.at}-${it.code}-${it.userId}" }) { e ->
-                        Row(Modifier.padding(vertical = 4.dp)) {
-                            Column(Modifier.weight(1f)) {
-                                Text(e.code, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                                if (e.reward.isNotBlank() || e.userId.isNotBlank()) {
-                                    Text(
-                                        listOf(e.reward, e.userId).filter { it.isNotBlank() }
-                                            .joinToString(" · "),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
+            if (history.isEmpty()) {
+                Text("还没有成功兑换的记录")
+            } else {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(history, key = { "${it.at}-${it.code}-${it.userId}" }) { record ->
+                        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(record.code, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                formatDate(e.at),
+                                listOf(record.reward, record.userId, formatDate(record.at))
+                                    .filter { it.isNotBlank() }.joinToString(" · "),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

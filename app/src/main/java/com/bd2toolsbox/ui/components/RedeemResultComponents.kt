@@ -1,16 +1,21 @@
 package com.bd2toolsbox.ui.components
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.feature.cdk.AccountRedeemResult
 import com.bd2toolsbox.feature.cdk.BatchRedeemSummary
@@ -44,26 +49,39 @@ fun RedeemAccountResultRow(
     result: AccountRedeemResult,
     modifier: Modifier = Modifier
 ) {
-    val label = result.label()
-    Row(
+    val scheme = MaterialTheme.colorScheme
+    val description = result.describe()
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
-            .semantics { contentDescription = "兑换结果：${result.describe()}" },
-        verticalAlignment = Alignment.CenterVertically
+            .padding(vertical = 4.dp)
+            .semantics { contentDescription = "兑换结果：$description" },
+        shape = RoundedCornerShape(16.dp),
+        color = scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f))
     ) {
-        StatusBadge(text = label, tone = toneFor(result.summary))
-        Column(Modifier.padding(start = 8.dp)) {
-            Text(
-                result.accountName,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                result.describe().substringAfter("："),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    result.accountName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface
+                )
+                Text(
+                    description.substringAfter("："),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            StatusBadge(text = result.label(), tone = toneFor(result.summary))
         }
     }
 }

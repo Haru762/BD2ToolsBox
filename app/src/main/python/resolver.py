@@ -21,8 +21,7 @@
 
 3. 两条都没有 → 判 UNKNOWN，交给上层提示去扫描。
 
-流程分三步：每文件查候选 → catalog 映射收窄多命中 → 全部文件求公共
-bundle。返回结构保持与 Kotlin 层的契约不变。
+先对完整候选求公共 bundle，再用 catalog 打破平局。返回结构与 Kotlin 契约不变。
 """
 import re
 from pathlib import Path
@@ -31,11 +30,7 @@ from pathlib import Path
 #   catalog 惯例：.skel.bytes/.atlas.txt 是 catalog 的写法，bundle m_Name 只带首段
 #   json 动画：mod 提供的 .json 在 bundle 里是 .skel TextAsset
 #   （.skel.txt 不是已知惯例，不桥接 —— 与老实现行为一致）
-_EXTENSION_BRIDGES = (
-    ('.json',       ('.skel',)),
-    ('.skel.bytes', ('.skel',)),
-    ('.atlas.txt',  ('.atlas',)),
-)
+_EXTENSION_GROUPS = (('.skel.bytes', '.skel', '.json'), ('.atlas.txt', '.atlas'))
 
 _COMPOUND_EXTS = ('.skel.bytes', '.atlas.txt')
 
@@ -139,6 +134,24 @@ SPECIAL_ILLUST_ADDRESS_TO_ASSET = {
 }
 
 
+def asset_name_candidates(base_name, with_cutscene=True):
+    """Names shared by the resolver and the bundle replacement planner."""
+    lowered = (base_name or "").strip().lower()
+    if not lowered:
+        return []
+    candidates = [lowered]
+    for group in _EXTENSION_GROUPS:
+        suffix = next((ext for ext in group if lowered.endswith(ext)), None)
+        if suffix:
+            stem = lowered[:-len(suffix)]
+            candidates.extend(stem + ext for ext in reversed(group)
+                              if ext != suffix and ext != '.json')
+            break
+    if with_cutscene and not lowered.startswith('cutscene_'):
+        candidates += ['cutscene_' + name for name in candidates]
+    return candidates
+
+
 def _expand_candidates(base_name):
     """mod 文件名 → 索引里可能登记过的资产名列表（全部小写）。
 
@@ -149,25 +162,8 @@ def _expand_candidates(base_name):
     catalog 地址末段带前缀（cutscene_char066401.skel.bytes）。对没有
     前缀的候选补一个带前缀的变体，让这类 mod 也能在 catalog 里找到目标。
     """
-    lowered = (base_name or "").strip().lower()
-    if not lowered:
-        return []
-    candidates = [lowered]
-    for suffix, targets in _EXTENSION_BRIDGES:
-        if not lowered.endswith(suffix):
-            continue
-        stem = lowered[:-len(suffix)]
-        for t in targets:
-            bridged = stem + t
-            if bridged and bridged not in candidates:
-                candidates.append(bridged)
-    # 前缀桥接：char066401.atlas → 也试 cutscene_char066401.atlas
-    expanded = list(candidates)
-    for c in candidates:
-        if not c.startswith('cutscene_'):
-            prefixed = 'cutscene_' + c
-            if prefixed not in expanded:
-                expanded.append(prefixed)
+    candidates = asset_name_candidates(base_name, with_cutscene=False)
+    expanded = asset_name_candidates(base_name)
     # 约会 prefab 桥：illust_dating11.atlas → 也试 illust_dating11.prefab。
     # catalog 里约会 spine 只登记为 prefab 地址（char/datingillust/
     # illust_datingNN.prefab），atlas/skel/png 名一概没有 —— 没有本地扫描
@@ -213,15 +209,10 @@ def primary_candidate_keys(file_names):
         lowered = (Path(name).name or "").strip().lower()
         if not lowered:
             continue
-        keys.add(lowered)
-        for suffix, targets in _EXTENSION_BRIDGES:
-            if not lowered.endswith(suffix):
-                continue
-            stem = lowered[:-len(suffix)]
-            for t in targets:
-                bridged = stem + t
-                if bridged:
-                    keys.add(bridged)
+        # Coverage asks whether the input is represented locally, not whether
+        # the scanner stored every alternate spelling of the same asset.
+        keys.update(name for name in asset_name_candidates(lowered, with_cutscene=False)
+                    if name == lowered or not name.endswith(_COMPOUND_EXTS))
         stem = lowered.split('.', 1)[0]
         if lowered.endswith('.png') and stem in SPECIAL_ILLUST_ADDRESS_TO_ASSET:
             keys.add(SPECIAL_ILLUST_ADDRESS_TO_ASSET[stem] + '.png')
@@ -266,6 +257,29 @@ def _infer_asset_type(file_name):
     return 'Unknown'
 
 
+def _paired_spine_candidates(matches):
+    """Intersect paired stems and any standalone binary skeletons or atlases."""
+    groups = {}
+    standalone_required = set()
+    for match in matches:
+        name = match['fileName'].lower()
+        for kind, suffixes in enumerate(_EXTENSION_GROUPS):
+            suffix = next((ext for ext in suffixes if name.endswith(ext)), None)
+            if suffix:
+                stem = name[:-len(suffix)]
+                group = groups.setdefault(stem, [set(), set()])
+                group[kind].update(match['bundles'])
+                if suffix != '.json':  # An unpaired JSON may just be mod metadata.
+                    standalone_required.add(stem)
+                break
+    complete = [skel & atlas for skel, atlas in groups.values() if skel and atlas]
+    if not complete:
+        return None
+    standalone = [skel or atlas for stem, (skel, atlas) in groups.items()
+                  if stem in standalone_required and not (skel and atlas)]
+    return set.intersection(*complete, *standalone)
+
+
 def resolve_mod_folder(mod_file_names, local_index):
     """把一个 mod 的全部文件名解析到它们共同所属的 bundle。
 
@@ -293,71 +307,22 @@ def resolve_mod_folder(mod_file_names, local_index):
         base_name = Path(file_name).name
         candidates = _expand_candidates(base_name)
 
-        hit_candidate = None
-        bundles = set()
-        if catalog_only:
-            # catalog 地址末段与 m_Name 同套命名，候选名可直接查表；
-            # 地址是权威登记，同一个名字落在多个 bundle 时无法再收窄，
-            # 全收下来交给下面的公共 bundle 求交集
+        by_bundle = {}
+        strategy = 'LOCAL_SCAN'
+        for index in (asset_to_bundles, catalog_asset_to_bundle):
             for candidate in candidates:
-                found = _as_bundle_names(catalog_asset_to_bundle.get(candidate))
-                if not found:
-                    continue
-                if hit_candidate is None:
-                    hit_candidate = candidate
-                bundles.update(found)
+                for bundle in _as_bundle_names(index.get(candidate)):
+                    by_bundle.setdefault(bundle, candidate)
+            if by_bundle:
+                break
             strategy = 'CATALOG_ONLY'
-        else:
-            for candidate in candidates:
-                found = asset_to_bundles.get(candidate)
-                if found:
-                    if hit_candidate is None:
-                        hit_candidate = candidate
-                    bundles.update(found)
 
-            # 多命中时用 catalog 权威映射收窄到其中一个。
-            # 取到的值可能是裸字符串（扫描索引的消解表原生形状），也可能是列表
-            # （catalog 兜底表 / 合并后的表）—— 一律先归成集合再与本地候选求交，
-            # 直接拿列表做 `in set` 会抛 TypeError: unhashable type: 'list'，
-            # 而那个异常会冒到 resolve_mod_batch 的兜底 except，整批 mod 一起塌。
-            # 只有交集唯一时才收窄；交集为空或仍有多个都保持保守，不任选。
-            if len(bundles) > 1:
-                for candidate in candidates:
-                    narrowed = bundles & set(
-                        _as_bundle_names(catalog_asset_to_bundle.get(candidate)))
-                    if len(narrowed) == 1:
-                        bundles = narrowed
-                        strategy = 'CATALOG_FILTERED'
-                        break
-                else:
-                    strategy = 'LOCAL_SCAN'
-            else:
-                strategy = 'LOCAL_SCAN'
-
-            # 本地一个都没命中 —— 索引是**部分**扫出来的（用户中途停了扫描 / 这份
-            # 资源没下过 / 该 bundle 解包失败）。此时才回退 catalog 权威映射，
-            # 且只补未命中：上面本地已有的单命中、多命中消歧结果原样不动。
-            #
-            # 此前这个分支里 catalog 只用于「收窄多命中」，未命中一律留 UNKNOWN ——
-            # 结果是有本地索引反而更差：扫了一半的用户比完全没扫的识别得还少
-            # （没索引时走 catalog_only 主路径反而是全的）。
-            if not bundles:
-                for candidate in candidates:
-                    found = _as_bundle_names(catalog_asset_to_bundle.get(candidate))
-                    if not found:
-                        continue
-                    if hit_candidate is None:
-                        hit_candidate = candidate
-                    bundles.update(found)
-                if bundles:
-                    strategy = 'CATALOG_ONLY'
-
-        if hit_candidate and bundles:
+        if by_bundle:
             matches.append({
                 'fileName': base_name,
                 'candidates': candidates,
-                'candidate': hit_candidate,
-                'bundles': bundles,
+                'by_bundle': by_bundle,
+                'bundles': set(by_bundle),
                 'strategy': strategy,
             })
         else:
@@ -374,57 +339,59 @@ def resolve_mod_folder(mod_file_names, local_index):
                             if catalog_only else 'No matching bundle found in local index')
         }
 
-    # 全部文件求公共 bundle；文件本身命中多个时按字典序取（确定性）
-    intersection = set(matches[0]['bundles'])
-    for m in matches[1:]:
-        intersection &= m['bundles']
-    union = set()
+    # A single catalog entry can point to an idle/cutscene sibling without
+    # the other half of the pair. Never narrow individual files before this.
+    intersection = set.intersection(*(m['bundles'] for m in matches))
+    paired = _paired_spine_candidates(matches)
+    if paired is not None:
+        intersection = (intersection & paired) or paired
+    elif not intersection:
+        skeleton_matches = [m['bundles'] for m in matches
+                            if _infer_asset_type(m['fileName']) in ('TextAsset', 'JsonSkeleton')]
+        if skeleton_matches:
+            intersection = set.intersection(*skeleton_matches)
+    if not intersection:
+        return {
+            'targetHash': None,
+            'resolvedFamilyKey': None,
+            'resolvedTargets': [_target(m) for m in matches],
+            'unresolvedFiles': unresolved,
+            'resolutionState': 'INVALID',
+            'errorReason': 'Mod files map to different bundles'
+        }
+
+    votes = {}
+    if len(intersection) > 1:
+        for m in matches:
+            if m['strategy'] != 'LOCAL_SCAN':
+                continue
+            possible = intersection & m['bundles']
+            if len(possible) < 2:
+                continue
+            for candidate in m['candidates']:
+                narrowed = possible & set(
+                    _as_bundle_names(catalog_asset_to_bundle.get(candidate)))
+                if len(narrowed) == 1:
+                    bundle = narrowed.pop()
+                    votes[bundle] = votes.get(bundle, 0) + 1
+                    m['catalog_vote'] = bundle
+                    break
+    def preference(bundle):
+        # Retain direct-name precedence when there is no catalog or sibling evidence.
+        rank = sum(m['candidates'].index(m['by_bundle'][bundle])
+                   if bundle in m['by_bundle'] else len(m['candidates']) for m in matches)
+        return -votes.get(bundle, 0), rank, bundle
+
+    target_bundle = min(intersection, key=preference)
+    resolved = []
     for m in matches:
-        union |= m['bundles']
-
-    if len(intersection) == 1:
-        target_bundle = next(iter(intersection))
-    elif len(intersection) > 1:
-        target_bundle = sorted(intersection)[0]
-    elif len(union) == 1:
-        target_bundle = next(iter(union))
-    else:
-        # 各文件没有公共包。**先别急着判 INVALID**：贴图分页（_2.png/_back1.png
-        # 之类）可能被两种情况误伤 —— 前缀桥接把它指向过场包（游戏里该分页只有
-        # cutscene 版），或多包同名消歧挑了贴图集包。装哪个包由骨架文件
-        # （skel/atlas/prefab）说了算：以骨架文件的公共包为目标，与它不相交的
-        # 贴图分页降级 unresolved —— 一个分页不该绑架整个 mod（真机案例：
-        # char020801 立绘被 _2.png 拖成 INVALID、specialillust65 被 png 的
-        # 四包歧义拖成 INVALID，其余文件全都能落到同一个包）。
-        skeleton_matches = [m for m in matches
-                            if _infer_asset_type(m['fileName']) in
-                            ('TextAsset', 'JsonSkeleton')]
-        base = skeleton_matches or matches
-        base_intersection = set(base[0]['bundles'])
-        for m in base[1:]:
-            base_intersection &= m['bundles']
-
-        if base_intersection:
-            target_bundle = sorted(base_intersection)[0]
-            # 与骨架公共包不相交的命中降级 unresolved：桥接误伤的分页、
-            # 消歧到别的包的 png 都在这里出列。骨架文件必须自己命中目标包。
-            demoted = []
-            for m in matches:
-                if target_bundle not in m['bundles']:
-                    demoted.append(m)
-                    unresolved.append(m['fileName'])
-            for m in demoted:
-                matches.remove(m)
+        if target_bundle not in m['bundles']:
+            unresolved.append(m['fileName'])
         else:
-            # 骨架文件自己也分家 —— 那是真的装不进一个目标
-            return {
-                'targetHash': None,
-                'resolvedFamilyKey': None,
-                'resolvedTargets': [_target(m) for m in matches],
-                'unresolvedFiles': unresolved,
-                'resolutionState': 'INVALID',
-                'errorReason': 'Mod files map to different bundles'
-            }
+            if m.get('catalog_vote') == target_bundle:
+                m['strategy'] = 'CATALOG_FILTERED'
+            resolved.append(m)
+    matches = resolved
 
     stems = {_stem_of(m['fileName']) for m in matches}
     stems.discard(None)
@@ -446,7 +413,7 @@ def _target(match, target_bundle=None):
     return {
         'originalFileName': match['fileName'],
         'normalizedCandidates': match['candidates'],
-        'resolvedAssetKey': match['candidate'],
+        'resolvedAssetKey': match['by_bundle'].get(bundle_name),
         'resolvedBundleName': bundle_name,
         'assetType': _infer_asset_type(match['fileName']),
         'targetHash': bundle_name,

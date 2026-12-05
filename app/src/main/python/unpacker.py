@@ -2,7 +2,7 @@
 
 解压解码全部交给 UnityPy（ASTC 解码落到 vendored 的
 texture2ddecoder 绑定），本模块只负责遍历对象与落盘。预览模式
-（fast=True）走两处捷径：只处理三类预览用得上的对象、PNG 用
+（fast=True）走两处捷径：只处理两类预览用得上的对象、PNG 用
 最低压缩写盘 —— 预览文件看完即删，换速度划算。
 
 本模块同时是 vendored UnityPy 的 ASTC 解码入口 decompress_astc_ctypes
@@ -13,6 +13,8 @@ except 分支 —— 之后每张 ASTC 贴图都静默变成纯黑占位图。
 import gc
 import os
 import sys
+
+from utils.atlas_operations import atlas_page_indices
 
 # 加载 vendored UnityPy
 vendor_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor")
@@ -80,8 +82,8 @@ except ImportError:
     print(f"Error: Could not import UnityPy. Make sure it exists in '{vendor_path}'")
     sys.exit(1)
 
-# 预览模式只处理这三类（预览 = png + atlas + skel）
-PREVIEW_TYPES = ("Texture2D", "TextAsset", "MonoBehaviour")
+# 预览模式只处理贴图和文本（预览 = png + atlas + skel）
+PREVIEW_TYPES = ("Texture2D", "TextAsset")
 
 # 对象循环里的 gc 间隔。历史值是 10（为贴图解码内存设的），但贴图解码
 # 已挪到 _export_textures 的独立批量路径（那里按张回收）—— 循环里只剩
@@ -159,7 +161,7 @@ def _require_within(output_dir, dest_path):
     return dest_path
 
 
-def _unique_export_path(output_dir, base_name, extension, path_id):
+def _unique_export_path(output_dir, base_name, extension, path_id, reserved=None):
     """导出路径；同名冲突时追加 #path_id（Unity 对象的 path_id 天然唯一）。
 
     T06 加固：`base_name` 先过 `_safe_export_name`（消掉 `/`、`\\`、NUL 与盘符前缀），
@@ -168,19 +170,27 @@ def _unique_export_path(output_dir, base_name, extension, path_id):
     """
     safe_name = _safe_export_name(base_name)
     dest = os.path.join(output_dir, f"{safe_name}{extension}")
-    if not os.path.exists(dest):
-        return _require_within(output_dir, dest)
-    return _require_within(
-        output_dir, os.path.join(output_dir, f"{safe_name} #{path_id}{extension}")
-    )
+    suffix = f" #{path_id}"
+    count = 1
+    while os.path.lexists(dest) or (reserved is not None and os.path.normcase(dest) in reserved):
+        ending = suffix if count == 1 else f"{suffix}_{count}"
+        dest = os.path.join(output_dir, f"{safe_name}{ending}{extension}")
+        count += 1
+    _require_within(output_dir, dest)
+    if reserved is not None:
+        reserved.add(os.path.normcase(dest))
+    return dest
 
 
 def _export_texture(data, dest_path, fast):
     img = data.image
-    if fast:
-        img.save(dest_path, compress_level=1)
-    else:
-        img.save(dest_path)
+    try:
+        if fast:
+            img.save(dest_path, compress_level=1)
+        else:
+            img.save(dest_path)
+    finally:
+        img.close()
 
 
 def _export_text(data, dest_path):
@@ -197,17 +207,18 @@ def _is_atlas_asset(name):
 
 
 def _atlas_page_stems(content):
-    """atlas 文本里的登记页名（去掉 .png）：顶格、以 .png 结尾的行。"""
+    """Atlas references may be relative; Unity texture names are flat."""
+    lines = content.splitlines()
     stems = []
-    for line in content.splitlines():
-        entry = line.strip()
-        if entry and not line[:1].isspace() and entry.lower().endswith(".png"):
+    for index in atlas_page_indices(lines):
+        entry = os.path.basename(lines[index].strip().lstrip('\ufeff').replace('\\', '/'))
+        if entry.lower().endswith(".png"):
             stems.append(entry[:-4])
     return stems
 
 
-def _collect_atlas_pages(env):
-    """预扫 atlas：返回 (页名小写 → 登记名, path_id → 已读的 TextAsset)。
+def _collect_atlas_pages(objects):
+    """预扫 atlas：返回 (页名小写 → 登记名, 对象 ID → 已读的 TextAsset)。
 
     Android 的文件系统区分大小写：atlas 登记 "CutScene_Char000203.png" 而包里
     的 Texture2D 对象叫 "cutscene_char000203" 时，导出文件名差一个字母，Spine
@@ -216,7 +227,7 @@ def _collect_atlas_pages(env):
     """
     pages = {}
     cached = {}
-    for obj in env.objects:
+    for obj in objects:
         if obj.type.name != "TextAsset":
             continue
         try:
@@ -228,7 +239,7 @@ def _collect_atlas_pages(env):
                 content = content.decode("utf-8", "surrogateescape")
             for stem in _atlas_page_stems(content):
                 pages[stem.lower()] = stem
-            cached[obj.path_id] = data
+            cached[id(obj)] = data
         except Exception:
             continue
     return pages, cached
@@ -237,7 +248,7 @@ def _collect_atlas_pages(env):
 def unpack_bundle(bundle_path, output_dir, progress_callback=print, fast=False):
     """把 bundle 里的资源导出到 output_dir。返回 (成功, 消息)。
 
-    fast=True 是预览模式：只处理 Texture2D/TextAsset/MonoBehaviour（其余
+    fast=True 是预览模式：只处理 Texture2D/TextAsset（其余
     类型连 obj.read() 都不做——完整反序列化对用不上的对象是纯浪费），
     PNG 用 compress_level=1 换写盘速度，且**只解码 atlas 登记过的页**
     （表情差分/小图标预览用不上，解码占实测耗时的 8 成）。
@@ -326,23 +337,24 @@ def _export_objects(env, output_dir, progress_callback, fast):
     """遍历 env.objects 导出。fast 模式两件事省时间（见 unpack_bundle 文档）：
     跳过非预览类型、只解码 atlas 登记页，贴图并行解码。"""
     global _current_asset_name
-    total = len(env.objects)
+    objects = env.objects
+    total = len(objects)
     progress_callback(f"Successfully loaded bundle. Found {total} assets.")
 
-    pages_by_lower, atlas_cache = _collect_atlas_pages(env)
+    pages_by_lower, atlas_cache = _collect_atlas_pages(objects)
 
     # fast 模式的贴图先攒名单：读字节留主线程（串行），解码+落盘丢线程池
     # （C 扩展释放 GIL）。其余类型（atlas/skel 文本）串行导出 —— 毫秒级，
     # 并行没意义还要抢队列。文本先走，贴图最后并行。
     texture_jobs = []
 
-    for i, obj in enumerate(env.objects):
+    for i, obj in enumerate(objects):
         data = None
         try:
             if fast and obj.type.name not in PREVIEW_TYPES:
                 continue
-            if obj.type.name == "TextAsset" and obj.path_id in atlas_cache:
-                data = atlas_cache[obj.path_id]  # 预扫 atlas 时已读过
+            if obj.type.name == "TextAsset" and id(obj) in atlas_cache:
+                data = atlas_cache[id(obj)]  # 预扫 atlas 时已读过
             else:
                 data = obj.read()
             name = getattr(data, 'm_Name', None)
@@ -350,17 +362,16 @@ def _export_objects(env, output_dir, progress_callback, fast):
                 continue
             dest_name = name.replace('/', '_')
             if obj.type.name == "Texture2D":
+                stem = name[:-4] if name.lower().endswith('.png') else name
                 # fast 模式只解 atlas 登记页：预览 = spine 渲染，没登记的页
                 # （表情差分/小图标/背景碎片）解了也白解 —— 解码占实测
                 # 耗时 8 成，这一刀对 spine 类大包立竿见影。
                 # atlas 为空的包（纯立绘合集）保持全解：没有登记表可对照。
-                if fast and pages_by_lower and name.lower() not in pages_by_lower:
+                if fast and pages_by_lower and stem.lower() not in pages_by_lower:
                     continue
                 # 贴图名与 atlas 登记名只差大小写时，按登记名落盘（Android
                 # 区分大小写，差一个字母 Spine 就找不到页文件）
-                registered = pages_by_lower.get(name.lower())
-                if registered:
-                    dest_name = registered.replace('/', '_')
+                dest_name = pages_by_lower.get(stem.lower(), stem)
                 path_id = getattr(obj, 'path_id', 'dup')
                 _current_asset_name = dest_name
                 if progress_callback(f"Processing asset {i + 1}/{total}: {dest_name}"):
@@ -376,6 +387,8 @@ def _export_objects(env, output_dir, progress_callback, fast):
                 # MonoBehaviour 只导 .skel（骨架存这类对象里）
                 if obj.type.name == "MonoBehaviour" and ".skel" not in dest_name.lower():
                     continue
+                if fast and dest_name.lower().endswith(('.atlas.txt', '.skel.bytes')):
+                    dest_name = dest_name.rsplit('.', 1)[0]
                 _export_text(data, _unique_export_path(output_dir, dest_name, "", path_id))
         except UnpackCancelled:
             raise
@@ -397,27 +410,38 @@ def _export_objects(env, output_dir, progress_callback, fast):
 def _export_textures(texture_jobs, output_dir, progress_callback, fast):
     """贴图批量导出。fast 走「主线程读字节 + 工作线程解码」的流水线，
     非 fast 保持老路径（串行 .image 直出，供 repacker 用）。"""
-    if not fast:
-        for data, dest_name, path_id in texture_jobs:
-            _export_texture(data, _unique_export_path(output_dir, dest_name, ".png", path_id), fast)
-            gc.collect()
-        return
+    reserved = set()
+    jobs = []
+    for tex, dest_name, path_id in texture_jobs:
+        try:
+            dest = _unique_export_path(output_dir, dest_name, ".png", path_id, reserved)
+            jobs.append((tex, dest_name, dest))
+        except (OSError, ValueError) as e:
+            progress_callback(f"FAILED to export asset '{dest_name}': {e}")
 
     def _decode_and_save(job):
-        tex, raw, dest_name, path_id = job
+        tex, raw, dest = job
         img = _decode_texture(tex, raw)
-        img.save(_unique_export_path(output_dir, dest_name, ".png", path_id),
-                 compress_level=1)
+        try:
+            img.save(dest, compress_level=1)
+        finally:
+            img.close()
 
-    use_pool = FAST_DECODE_WORKERS > 1 and len(texture_jobs) > 1
+    use_pool = fast and FAST_DECODE_WORKERS > 1 and len(jobs) > 1
     if not use_pool:
-        # 少量贴图开池不划算；主线程直接走同一条读+解路径
-        for tex, dest_name, path_id in texture_jobs:
+        for tex, dest_name, dest in jobs:
+            if progress_callback(f"Decoding texture: {dest_name}"):
+                raise UnpackCancelled()
             try:
-                raw = _read_texture_bytes(tex)
-                _decode_and_save((tex, raw, dest_name, path_id))
+                if fast:
+                    _decode_and_save((tex, _read_texture_bytes(tex), dest))
+                else:
+                    _export_texture(tex, dest, fast)
             except Exception as e:
                 progress_callback(f"FAILED to export asset '{dest_name}': {e}")
+            finally:
+                if not fast:
+                    gc.collect()
         gc.collect()
         return
 
@@ -432,9 +456,9 @@ def _export_textures(texture_jobs, output_dir, progress_callback, fast):
             try:
                 if job is None:
                     return
-                _decode_and_save(job)
+                _decode_and_save(job[:3])
             except Exception as e:
-                failures.append((job[2], e))
+                failures.append((job[3], e))
             finally:
                 q.task_done()
 
@@ -443,8 +467,8 @@ def _export_textures(texture_jobs, output_dir, progress_callback, fast):
     for t in threads:
         t.start()
     try:
-        n = len(texture_jobs)
-        for idx, (tex, dest_name, path_id) in enumerate(texture_jobs):
+        n = len(jobs)
+        for idx, (tex, dest_name, dest) in enumerate(jobs):
             # 取消在喂料口检查：返回 True 就不再喂，工作线程把在手里的
             # 做完即收（与老行为「下一张贴图前停手」等价）
             if progress_callback(f"Decoding texture {idx + 1}/{n}: {dest_name}"):
@@ -455,7 +479,7 @@ def _export_textures(texture_jobs, output_dir, progress_callback, fast):
                 progress_callback(f"FAILED to export asset '{dest_name}': {e}")
                 continue
             # 队列满时阻塞 —— 原始字节的驻留量被 _DECODE_QUEUE_DEPTH 封顶
-            q.put((tex, raw, dest_name, path_id))
+            q.put((tex, raw, dest, dest_name))
     finally:
         for _ in threads:
             q.put(None)

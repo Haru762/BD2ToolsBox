@@ -1,6 +1,7 @@
 package com.bd2toolsbox.data.repository
 
 import android.content.Context
+import com.bd2toolsbox.core.storage.JournalMoveFacts
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.OperationJournalStore
 import com.bd2toolsbox.core.storage.StreamingDigest
@@ -161,6 +162,46 @@ class JournalRecoveryApplyTest {
         assertTrue("mismatch must not apply, actual $result", result is RecoveryApplyResult.NotApplied)
         assertTrue(repo.load().isEmpty())
         assertArrayEquals(beforeJournal, repo.journalFile().readBytes())
+    }
+
+    @Test
+    fun verifiedRestoreClearsOnlyItsBundleAndReadFailureKeepsTheJournalForRetry() {
+        val repo = repo()
+        val unrelated = seedUnrelatedRecord(repo)
+        val restored = InstalledModRecord("uri-restored", "Restored", "family", "bundle-r", "HD", false, 1L)
+        val unread = InstalledModRecord("uri-unread", "Unread", "family", "bundle-u", "HD", false, 1L)
+        assertEquals(LedgerWrite.Written, repo.putAll(listOf(restored, unread)))
+        val shared = temp.newFolder("Shared")
+        fun restoreTarget(bundle: String) = "$bundle/hash-a/__data".let { relative ->
+            val data = File(shared, relative).apply { parentFile!!.mkdirs(); writeText("original $bundle") }
+            JournalMoveFacts.target(shared, bundle, relative, emptyList(), emptyList()).also {
+                assertEquals(StreamingDigest.sha256().digest(data), it.recoveryFacts?.expectedContentSha256)
+            }
+        }
+        val targets = listOf(restoreTarget("bundle-r"), restoreTarget("bundle-u"))
+        assertNull(repo.beginSubmit("op-a", targets))
+        assertNull(repo.markTargetReplacing())
+        repo.releaseSubmit("op-a")
+        val pending = repo.journalFile().readBytes()
+
+        fun matchingTarget(index: Int) = targets[index].let {
+            observed(requireNotNull(it.recoveryFacts).expectedContentSha256, bundleName = it.bundleName)
+        }
+        assertNull(repo.beginRecovery())
+        val partial = repo.applyContentRecovery(listOf(
+            matchingTarget(0),
+            TargetObservation.ReadFailed("op-a", "bundle-u", "hash-a", "disconnected")
+        ))
+        assertTrue(partial is RecoveryApplyResult.NotApplied)
+        assertEquals(setOf(unread.modUri, unrelated.modUri), repo.load().keys)
+        assertArrayEquals(pending, repo.journalFile().readBytes())
+        assertNotNull(repo.checkSubmitAllowed())
+
+        assertNull(repo.beginRecovery())
+        assertEquals(RecoveryApplyResult.Applied(listOf("op-a")),
+            repo.applyContentRecovery(listOf(matchingTarget(0), matchingTarget(1))))
+        assertEquals(setOf(unrelated.modUri), repo.load().keys)
+        assertNull(repo.checkSubmitAllowed())
     }
 
     @Test

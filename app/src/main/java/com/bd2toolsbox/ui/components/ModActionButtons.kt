@@ -2,11 +2,13 @@ package com.bd2toolsbox.ui.components
 
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -32,34 +34,42 @@ fun ModActionButtons(
     previewEnabled: Boolean = true,
     previewDisabledReason: String? = null
 ) {
+    val colors = MaterialTheme.colorScheme
     Row(modifier = modifier) {
         val previewDescription = if (previewEnabled) {
             "预览"
         } else {
             "预览不可用：" + (previewDisabledReason ?: "该资源暂不支持直接预览")
         }
-        IconButton(
+        FilledTonalIconButton(
             onClick = onPreview,
             enabled = previewEnabled,
-            modifier = Modifier.semantics { contentDescription = previewDescription }
+            modifier = Modifier.semantics { contentDescription = previewDescription },
+            shape = CircleShape,
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = colors.secondaryContainer,
+                contentColor = colors.onSecondaryContainer
+            )
         ) {
             Icon(
                 Icons.Default.Visibility,
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = if (previewEnabled) MaterialTheme.colorScheme.onSurfaceVariant
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                modifier = Modifier.size(20.dp)
             )
         }
-        IconButton(
+        FilledTonalIconButton(
             onClick = onMore,
-            modifier = Modifier.semantics { contentDescription = "更多操作" }
+            modifier = Modifier.semantics { contentDescription = "更多操作" },
+            shape = CircleShape,
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = colors.surfaceContainerHigh,
+                contentColor = colors.onSurfaceVariant
+            )
         ) {
             Icon(
                 Icons.Default.MoreVert,
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                modifier = Modifier.size(20.dp)
             )
         }
     }

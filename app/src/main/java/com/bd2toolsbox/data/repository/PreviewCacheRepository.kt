@@ -2,7 +2,11 @@ package com.bd2toolsbox.data.repository
 
 import android.content.Context
 import com.bd2toolsbox.core.model.PurgeOutcome
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
+import java.util.Locale
 
 /**
  * 已解包素材的持久缓存。
@@ -35,7 +39,7 @@ class PreviewCacheRepository(private val context: Context) {
          * 旧的黑图缓存会一直被当作有效命中继续显示。换代即整体失效，下次
          * 预解包重新生成。解码逻辑再改必须 bump。
          */
-        private const val CACHE_GENERATION = 4
+        private const val CACHE_GENERATION = 5
         private const val DIR_NAME = "preview_cache"
         private const val SRC_SIZE_FILE = ".srcsize"
 
@@ -46,6 +50,53 @@ class PreviewCacheRepository(private val context: Context) {
          * 标记后预解包的目标筛选跳过；换产物（size 变）自动失效。
          */
         private const val NO_PREVIEW_FILE = ".nopreview"
+
+        private val skeletonSuffixes = listOf(".skel.bytes", ".skel", ".json")
+        private val atlasSuffixes = listOf(".atlas.txt", ".atlas")
+
+        private fun stem(name: String, suffixes: List<String>): String? {
+            val lower = name.lowercase(Locale.ROOT)
+            val suffix = suffixes.firstOrNull { lower.endsWith(it) } ?: return null
+            return lower.removeSuffix(suffix).takeIf { it.isNotEmpty() }
+        }
+
+        internal fun hasSkeleton(name: String): Boolean = stem(name, skeletonSuffixes) != null
+        internal fun hasAtlas(name: String): Boolean = stem(name, atlasSuffixes) != null
+
+        private fun stemPriority(stem: String): Int = when {
+            stem.startsWith("cutscene_char") -> 0
+            stem.startsWith("char") -> 1
+            stem.startsWith("illust_") -> 2
+            else -> 3
+        }
+
+        internal fun pairCandidates(names: Collection<String>): Sequence<Pair<String, String>> {
+            val atlases = names.sortedWith(compareBy({ !it.endsWith(".atlas", true) }, { it }))
+                .mapNotNull { name -> stem(name, atlasSuffixes)?.let { it to name } }
+                .groupBy({ it.first }, { it.second })
+            return names.mapNotNull { name -> stem(name, skeletonSuffixes)?.let { it to name } }
+                .filter { it.first in atlases }
+                .sortedWith(compareBy({ stemPriority(it.first) }, { it.first },
+                    { it.second.endsWith(".json", true) }, { it.second }))
+                .asSequence()
+                .map { (stem, name) -> name to atlases.getValue(stem).first() }
+        }
+
+        internal fun spineJsonVersion(file: File): String? = runCatching {
+            val root = Json.parseToJsonElement(file.readText().removePrefix("\uFEFF")) as? JsonObject
+            val skeleton = root?.get("skeleton") as? JsonObject
+            val spine = skeleton?.get("spine") as? JsonPrimitive
+            spine?.takeIf { it.isString && it.content.isNotBlank() }?.content
+        }.getOrNull()
+
+        internal fun findPair(dir: File): Pair<File, File>? {
+            val files = dir.listFiles()?.filter { it.isFile }?.associateBy { it.name } ?: return null
+            return pairCandidates(files.keys).map { (skel, atlas) ->
+                files.getValue(skel) to files.getValue(atlas)
+            }.firstOrNull { (skel, _) ->
+                !skel.name.endsWith(".json", true) || spineJsonVersion(skel) != null
+            }
+        }
     }
 
     private fun root(): File = File(context.getExternalFilesDir(null), DIR_NAME)
@@ -74,21 +125,12 @@ class PreviewCacheRepository(private val context: Context) {
         val genFile = File(dir, "gen")
         if (!genFile.isFile || genFile.readText().trim() != CACHE_GENERATION.toString())
             return false
-        val files = dir.listFiles()?.filter { it.isFile } ?: return false
-        val hasSkel = files.any { it.name.endsWith(".skel", true) || it.name.endsWith(".json", true) }
-        val hasAtlas = files.any { it.name.endsWith(".atlas", true) }
-        if (!hasSkel || !hasAtlas) return false
-        return readSrcSize(dir) == srcSize
+        return readSrcSize(dir) == srcSize && findPair(dir) != null
     }
 
     /** 缓存里的 skel 与 atlas 路径；不完整则返回 null。 */
     fun resolvePair(bundleName: String, hashDir: String, srcSize: Long): Pair<String, String>? {
-        val files = entryDir(bundleName, hashDir, srcSize).listFiles()
-            ?.filter { it.isFile } ?: return null
-        val skel = files.firstOrNull { it.name.endsWith(".skel", true) }
-            ?: files.firstOrNull { it.name.endsWith(".json", true) }
-        val atlas = files.firstOrNull { it.name.endsWith(".atlas", true) }
-        if (skel == null || atlas == null) return null
+        val (skel, atlas) = findPair(entryDir(bundleName, hashDir, srcSize)) ?: return null
         return skel.absolutePath to atlas.absolutePath
     }
 

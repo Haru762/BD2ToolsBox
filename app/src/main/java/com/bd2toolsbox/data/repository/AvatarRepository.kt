@@ -1,11 +1,14 @@
 package com.bd2toolsbox.data.repository
 
 import com.bd2toolsbox.core.images.BoundedImageCache
+import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -13,6 +16,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -22,7 +26,6 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -91,6 +94,8 @@ class AvatarRepository @Inject constructor(
          * 整份角色表全滚一遍就是 20 MB 与 5 MB 的差别）。
          */
         private const val TARGET_WIDTH = 128
+        private const val MAX_IMAGE_EDGE = 4096
+        private const val MAX_IMAGE_BYTES = 8L * 1024 * 1024
 
         /** 并发下载上限。95 张一起发既容易被限流，也会把带宽吃满。 */
         private const val MAX_PARALLEL_DOWNLOADS = 4
@@ -99,7 +104,7 @@ class AvatarRepository @Inject constructor(
          * 预取时连续失败多少个就收手。
          *
          * 网不通时每个目标都要等满 15 秒超时，83 个目标排下去是二十分钟的徒劳 ——
-         * 连着四个都碰壁（正好一整轮并发位）就认定网络不通，把剩下的留给下一次。
+         * 连续一段时间都碰壁就认定网络不通，把剩下的留给下一次。
          */
         private const val BAIL_AFTER_FAILURES = 12
 
@@ -116,6 +121,9 @@ class AvatarRepository @Inject constructor(
 
     private val meta get() = characterMetaRepository
     private val downloadGate = Semaphore(MAX_PARALLEL_DOWNLOADS)
+    private val writer = AtomicFileWriter()
+    private val cacheLocks = Array(32) { Mutex() }
+    private fun lockFor(key: String) = cacheLocks[(key.hashCode() and Int.MAX_VALUE) % cacheLocks.size]
 
     /** 预取同一时刻只跑一趟；重复调用只是再扫一遍文件在不在，不会重复下。 */
     private val syncMutex = Mutex()
@@ -196,34 +204,23 @@ class AvatarRepository @Inject constructor(
      * [key] 是图片文件名，[url] 是完整地址（两者都由上面那几个解析方法给出）。
      */
     suspend fun load(key: String, url: String): ImageBitmap? {
+        if (key.isBlank() || key == "." || key == ".." || '/' in key || '\\' in key) return null
         decoded.get(key)?.let { return it }
-        synchronized(failed) { if (failed.containsKey(key)) return null }
-
         return withContext(Dispatchers.IO) {
-            val file = File(cacheDir, key)
-
-            if (file.exists() && file.length() > 0) {
-                decodeFile(file)?.let {
+            lockFor(key).withLock {
+                decoded.get(key)?.let { return@withLock it }
+                val file = File(cacheDir, key)
+                decodeFile(file)?.asImageBitmap()?.let {
                     decoded.put(key, it)
-                    return@withContext it
+                    return@withLock it
                 }
-                // 解不出来说明那份是坏的（半个文件之类），删掉重下
-                file.delete()
+                if (synchronized(failed) { failed.containsKey(key) }) return@withLock null
+                val outcome = downloadGate.withPermit { download(url, file) }
+                val bitmap = if (outcome == Outcome.OK) decodeFile(file)?.asImageBitmap() else null
+                if (bitmap != null) decoded.put(key, bitmap)
+                else if (outcome != Outcome.NETWORK_ERROR) synchronized(failed) { failed[key] = true }
+                bitmap
             }
-
-            val outcome = downloadGate.withPermit { download(url, file) }
-            if (outcome != Outcome.OK) {
-                synchronized(failed) { failed[key] = true }
-                return@withContext null
-            }
-            val bmp = decodeFile(file)
-            if (bmp == null) {
-                file.delete()
-                synchronized(failed) { failed[key] = true }
-                return@withContext null
-            }
-            decoded.put(key, bmp)
-            bmp
         }
     }
 
@@ -232,8 +229,7 @@ class AvatarRepository @Inject constructor(
     /**
      * 把角色表里全部角色的头像补齐到本地磁盘（启动后跑一趟）。
      *
-     * **只下不解码**：83 张头像全解进内存要五兆上下，而用户一次只看得到屏幕上那十几行 ——
-     * 解码留给 [load]，真正要画的时候再做。这样预取换来的「滚到哪都有图」不必拿内存换。
+     * 预取只暂时解码校验，不保留位图。真正要画时由 [load] 读入内存缓存。
      *
      * 幂等可重入：[syncMutex] 保证同一时刻只跑一趟；已经下好的直接跳过，
      * 重复调用最多只是多扫一遍文件在不在（不发请求）。
@@ -242,50 +238,54 @@ class AvatarRepository @Inject constructor(
      * 不算：那是数据问题，对着它提示「请检查网络」只会把人引到错的方向。
      * 网络明显不通时连着 [BAIL_AFTER_FAILURES] 张就收手，不让用户白等二十分钟。
      */
-    suspend fun syncAll() {
+    suspend fun syncAll() = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             purgeLegacyCache()
-            val targets = withContext(Dispatchers.IO) { avatarTargets() }
+            val targets = avatarTargets().distinctBy { it.first }
             // 上一趟没网留下的「不再重试」不该拦住这一趟；404 那类也会被清掉，
             // 代价只是下次滚到它时多发一个请求，换来的是「重试」真的能重试。
             synchronized(failed) { failed.clear() }
-            val missing = withContext(Dispatchers.IO) {
-                targets.filterNot { isCached(it.first) }
-            }
+            val missing = targets.filterNot { isCached(it.first) }
             if (missing.isEmpty()) {
                 _syncState.value = SyncState.DONE
-                _epoch.value++
+                _epoch.update { it + 1 }
                 return@withLock
             }
 
             _syncState.value = SyncState.RUNNING
             val networkFailures = AtomicInteger(0)
             val consecutive = AtomicInteger(0)
+            val nextIndex = AtomicInteger(0)
 
-            coroutineScope {
-                missing.map { (key, url) ->
-                    async(Dispatchers.IO) {
-                        if (consecutive.get() >= BAIL_AFTER_FAILURES) return@async
-                        when (cacheOnly(key, url)) {
-                            Outcome.OK -> {
-                                consecutive.set(0)
-                                _epoch.value++
-                            }
-                            // 服务器答了话（404/403）说明网是通的，不该记进「网络不通」
-                            Outcome.HTTP_ERROR -> consecutive.set(0)
-                            Outcome.NETWORK_ERROR -> {
-                                consecutive.incrementAndGet()
-                                networkFailures.incrementAndGet()
+            try {
+                coroutineScope {
+                    List(minOf(MAX_PARALLEL_DOWNLOADS, missing.size)) {
+                        async {
+                            while (consecutive.get() < BAIL_AFTER_FAILURES) {
+                                val (key, url) = missing.getOrNull(nextIndex.getAndIncrement()) ?: break
+                                when (cacheOnly(key, url)) {
+                                    Outcome.OK -> {
+                                        consecutive.set(0)
+                                        _epoch.update { it + 1 }
+                                    }
+                                    // 404/403 is a missing image, not an offline sync.
+                                    Outcome.HTTP_ERROR -> consecutive.set(0)
+                                    Outcome.NETWORK_ERROR -> {
+                                        consecutive.incrementAndGet()
+                                        networkFailures.incrementAndGet()
+                                    }
+                                }
                             }
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
+            } catch (e: CancellationException) {
+                _syncState.value = SyncState.IDLE
+                throw e
             }
 
-            val stillMissing = withContext(Dispatchers.IO) {
-                targets.count { !isCached(it.first) }
-            }
-            _epoch.value++
+            val stillMissing = targets.count { !isCached(it.first) }
+            _epoch.update { it + 1 }
             // 失败口径：网络类异常 **且仍有缺张** 才算失败。瞬时抖动（比如 83 张里
             // 1 张超时、滚动时又被 load() 补上了）不算 —— 只看 networkFailures 会把
             // 「其实已经齐了」挂成永久 FAILED，提示条压着列表还不会自动消失。单纯
@@ -301,18 +301,13 @@ class AvatarRepository @Inject constructor(
         }
     }
 
-    /** 磁盘上已经有这张（且不是半个文件）就算拿到，不必再看内容。 */
-    private fun isCached(key: String): Boolean {
-        val f = File(cacheDir, key)
-        return f.exists() && f.length() > 0
-    }
+    /** 旧缓存里可能是 HTTP 200 的 HTML；不能仅凭文件长度跳过。 */
+    private fun isCached(key: String): Boolean = imageBounds(File(cacheDir, key)) != null
 
     /** 预取专用：只把图落到磁盘，不进内存。 */
-    private suspend fun cacheOnly(key: String, url: String): Outcome {
-        if (decoded.contains(key)) return Outcome.OK
-        if (isCached(key)) return Outcome.OK
-        val file = File(cacheDir, key)
-        return downloadGate.withPermit { download(url, file) }
+    private suspend fun cacheOnly(key: String, url: String): Outcome = lockFor(key).withLock {
+        if (decoded.contains(key) || isCached(key)) return@withLock Outcome.OK
+        downloadGate.withPermit { download(url, File(cacheDir, key)) }
     }
 
     /** 换源（小人图标 → 立绘）时留下的旧目录，删掉，别让它白占着磁盘。 */
@@ -331,14 +326,21 @@ class AvatarRepository @Inject constructor(
 
     // ---------------------------------------------------------------- 解码与下载
 
-    private fun decodeFile(file: File): ImageBitmap? = try {
-        // 先只读尺寸，据此定降采样倍数，避免把大图整张读进内存再缩
+    private fun imageBounds(file: File): BitmapFactory.Options? {
+        if (!file.isFile || file.length() !in 1L..MAX_IMAGE_BYTES) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= TARGET_WIDTH) sample *= 2
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+        return bounds.takeIf { it.outWidth in 1..MAX_IMAGE_EDGE && it.outHeight in 1..MAX_IMAGE_EDGE }
+    }
+
+    private fun decodeFile(file: File): Bitmap? = try {
+        imageBounds(file)?.let { bounds ->
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= TARGET_WIDTH) sample *= 2
+            BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         Log.w(TAG, "解码失败: ${file.name}", e)
         null
@@ -382,11 +384,7 @@ class AvatarRepository @Inject constructor(
 
     private fun downloadSingleUrl(url: String, dest: File): Outcome {
         var conn: HttpURLConnection? = null
-        // 先写独立 .part 再改名：中途断网留下的半个文件若直接叫最终名，
-        // 下次会被当成有效缓存，然后永远解码失败；带唯一后缀避免同 key 并发下载互踩。
-        val part = File(dest.parentFile, "${dest.name}.${java.util.UUID.randomUUID()}.part")
         return try {
-            dest.parentFile?.mkdirs()
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
                 readTimeout = 12000
@@ -401,28 +399,38 @@ class AvatarRepository @Inject constructor(
                 return if (code >= 500 || code == 408 || code == 429) Outcome.NETWORK_ERROR
                        else Outcome.HTTP_ERROR
             }
-            conn.inputStream.use { input ->
-                part.outputStream().use { out -> input.copyTo(out) }
+            writer.write(dest, verifyBeforeCommit = { staged ->
+                val bitmap = decodeFile(staged) ?: throw InvalidAvatar()
+                bitmap.recycle()
+            }) { out ->
+                conn.inputStream.use { input ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count == -1) break
+                        total += count
+                        if (total > MAX_IMAGE_BYTES) throw InvalidAvatar()
+                        out.write(buffer, 0, count)
+                    }
+                }
             }
-            if (part.length() <= 0) {
-                part.delete()
-                return Outcome.HTTP_ERROR
-            }
-            dest.delete()
-            if (part.renameTo(dest)) Outcome.OK else {
-                part.delete()
-                Outcome.HTTP_ERROR
-            }
+            Outcome.OK
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: InvalidAvatar) {
+            Log.w(TAG, "镜像未返回有效头像: $url")
+            Outcome.HTTP_ERROR
         } catch (e: IOException) {
             Log.w(TAG, "下载失败（网络）: $url (${e.message})")
-            part.delete()
             Outcome.NETWORK_ERROR
         } catch (e: Exception) {
             Log.w(TAG, "下载失败: $url (${e.message})")
-            part.delete()
             Outcome.HTTP_ERROR
         } finally {
             conn?.disconnect()
         }
     }
+
+    private class InvalidAvatar : Exception()
 }

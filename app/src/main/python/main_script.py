@@ -21,6 +21,10 @@ from pathlib import Path
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "vendor"))
 
+import UnityPy
+
+UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.22f1"
+
 from repacker.repacker import repack_bundle
 import character_scraper
 import cdn_downloader
@@ -669,7 +673,7 @@ def merge_spine_assets(mod_dir_path, progress_callback=None):
     try:
         message = spine_merger.run(mod_dir_path, report)
         report(message)
-        return True, message
+        return not message.startswith("FAILED:"), message
     except Exception:
         error_message = _fail(None)[1]
         report(f"An error occurred during spine merge: {error_message}")

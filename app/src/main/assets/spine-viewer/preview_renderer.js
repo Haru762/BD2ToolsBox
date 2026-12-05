@@ -1,320 +1,404 @@
-// Global variables
-let scene = getById('scene');
-let colorInput = getById('colorInput');
-let zoomInput = getById('zoom');
-let speedInput = getById('speed');
-let mixInput = getById('default-mix');
-let skinList = getById('skins');
-let animationList = getById('animations');
-let alphaMode = 1; // Default to UNPACK
-let availableAnimations = [];
-let currentSpeed = 1;
+'use strict';
 
-// PIXI.js app setup
-const app = new PIXI.Application({
-    resizeTo: scene,
-    antialias: true,
-    autoDensity: true,
-    transparent: true,
-    preserveDrawingBuffer: true,
-    resolution: window.devicePixelRatio || 1,
-});
-scene.appendChild(app.view);
-
-// --- Operator Functions (from operator.js) ---
-const setZoom = (scale) => {
-    app.stage.children.forEach(a => {
-        a.scale.x = a.scale.y = scale;
-    });
-};
-
-const resetZoom = () => {
-    setZoom(1);
-    zoomInput.value = 100;
-    getById('zoom-show').innerText = '100%';
-};
-
-const setSpeed = (speed) => {
-    app.stage.children.forEach(a => {
-        a.state.timeScale = speed;
-    });
-};
-
-const resetSpeed = () => {
-    setSpeed(1);
-    speedInput.value = 1;
-    getById('speed-show').innerText = '1.00x';
-};
-
-const setMix = (mix) => {
-    app.stage.children.forEach(a => {
-        a.state.data.defaultMix = mix;
-    });
-};
-
-const resetMix = () => {
-    setMix(0);
-    mixInput.value = 0;
-    getById('default-mix-show').innerText = '0.0s';
-};
-
-const setSkin = (skin) => {
-    app.stage.children.forEach(a => {
-        if (a.skeleton.data.skins.some(s => s.name === skin)) {
-            a.skeleton.setSkinByName(skin);
-            a.skeleton.setSlotsToSetupPose();
-        }
-    });
-};
-
-const resetPosition = () => {
-    app.stage.children.forEach(a => a.position.set(scene.clientWidth / 2, scene.clientHeight / 2));
-};
-
-const playAnimation = (animation, loop) => {
-    app.stage.children.forEach(a => {
-        if (a.state) {
-            a.state.timeScale = +speedInput.value;
-            a.state.setAnimation(0, animation, loop);
-        }
-    });
-};
-
-const pauseAnimation = () => {
-    const speed = speedInput.value;
-    if (currentSpeed.toString() === speed) {
-        setSpeed(0);
-        speedInput.value = 0;
-        getById('speed-show').innerText = '0.00x';
-    } else {
-        setSpeed(currentSpeed);
-        speedInput.value = currentSpeed;
-        getById('speed-show').innerText = currentSpeed.toFixed(2) + 'x';
-    }
-};
-
-// --- Core Loading and Rendering Logic ---
-function onLoaded(loader, res) {
-    app.stage.removeChildren();
-    availableAnimations = [];
-    skinList.innerHTML = '';
-    animationList.innerHTML = '';
-
-    let spineResource = null;
-    for (const key in res) {
-        if (res[key] && res[key].spineData) {
-            spineResource = res[key];
-            break;
-        }
-    }
-
-    if (!spineResource) {
-        console.error("Spine data not found in loaded resources.");
-        scene.innerHTML = '<div style="color: red; padding: 20px;">Error: Failed to load spine data.</div>';
-        return;
-    }
-
-    for (const key in res) {
-        if (res[key] && res[key].spineAtlas) {
-            res[key].spineAtlas.pages.forEach(p => p.baseTexture.alphaMode = alphaMode);
-        }
-    }
-
-    const skeleton = new PIXI.spine.Spine(spineResource.spineData);
-    app.stage.addChild(skeleton);
-
-    // Populate skins
-    skeleton.spineData.skins.forEach((s, index) => {
-        const li = createTag('li');
-        const label = createTag('label');
-        const input = createTag('input');
-        label.setAttribute('for', `skin-${s.name}`);
-        input.setAttribute('id', `skin-${s.name}`);
-        input.setAttribute('value', s.name);
-        input.setAttribute('type', 'radio');
-        input.setAttribute('name', 'skin');
-        input.addEventListener('change', (e) => setSkin(e.target.value));
-        input.classList.add('list-option');
-        if (index === 0) input.checked = true;
-        label.innerHTML += s.name;
-        li.append(input, label);
-        skinList.append(li);
-    });
-
-    // Populate animations
-    availableAnimations = skeleton.spineData.animations.map(a => ({ name: a.name, duration: a.duration.toFixed(3) }));
-    availableAnimations.forEach((a, index) => {
-        const li = createTag('li');
-        const label = createTag('label');
-        const span = createTag('span');
-        const input = createTag('input');
-        label.setAttribute('for', `animation-${a.name}`);
-        input.setAttribute('id', `animation-${a.name}`);
-        input.setAttribute('value', a.name);
-        input.setAttribute('type', 'radio');
-        input.setAttribute('name', 'animation');
-        input.addEventListener('click', (e) => playAnimation(e.target.value, true));
-        input.classList.add('list-option');
-        if (index === 0) {
-            input.checked = true;
-            playAnimation(a.name, true);
-        }
-        span.innerText = a.duration + 's';
-        label.innerHTML += a.name;
-        label.append(span);
-        li.append(input, label);
-        animationList.append(li);
-    });
-
-    resetPosition();
-}
-
-// --- Event Listeners (from listener.js) ---
-function setupEventListeners() {
-    // Listen for background color changes
-    colorInput.addEventListener('input', () => {
-        app.renderer.backgroundColor = parseInt(colorInput.value.slice(1), 16);
-    });
-
-    // Listen for zoom slider changes
-    zoomInput.addEventListener('input', () => {
-        let scale = +zoomInput.value / 100;
-        setZoom(scale);
-        getById('zoom-show').innerText = zoomInput.value + '%';
-    });
-
-    // Listen for speed slider changes
-    speedInput.addEventListener('input', () => {
-        let speed = +speedInput.value;
-        setSpeed(speed);
-        currentSpeed = speed;
-        getById('speed-show').innerText = (+speedInput.value).toFixed(2) + 'x';
-    });
-
-    // Listen for mix time slider changes
-    mixInput.addEventListener('input', () => {
-        let mix = +mixInput.value;
-        setMix(mix);
-        getById('default-mix-show').innerText = mix.toFixed(1) + 's';
-    });
-
-    // Listen for model dragging and zooming
-    let isDragging = false;
-    let lastPanPosition = { x: 0, y: 0 };
-    const pointers = new Map();
-    let prevDist = -1;
-
-    const getDist = () => {
-        const p = Array.from(pointers.values());
-        const dx = p[0].x - p[1].x;
-        const dy = p[0].y - p[1].y;
-        return Math.sqrt(dx * dx + dy * dy);
-    };
-
-    const getMidpoint = () => {
-        const p = Array.from(pointers.values());
-        return {
-            x: (p[0].x + p[1].x) / 2,
-            y: (p[0].y + p[1].y) / 2
-        };
-    };
-
-    app.view.addEventListener('pointerdown', (e) => {
-        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (pointers.size === 1) {
-            isDragging = true;
-            lastPanPosition = { x: e.clientX, y: e.clientY };
-        }
-    });
-
-    app.view.addEventListener('pointerup', (e) => {
-        pointers.delete(e.pointerId);
-        if (pointers.size < 2) prevDist = -1;
-        if (pointers.size < 1) isDragging = false;
-    });
-
-    app.view.addEventListener('pointerout', (e) => {
-        pointers.delete(e.pointerId);
-        if (pointers.size < 2) prevDist = -1;
-        if (pointers.size < 1) isDragging = false;
-    });
-
-    app.view.addEventListener('pointermove', (e) => {
-        if (!pointers.has(e.pointerId)) return;
-        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-        const skeleton = app.stage.children[0];
-        if (!skeleton) return;
-
-        if (pointers.size === 2) {
-            isDragging = false; // Disable panning when pinching
-            const currentDist = getDist();
-            const midpoint = getMidpoint();
-
-            if (prevDist > 0) {
-                const scaleChange = currentDist / prevDist;
-                const oldScale = skeleton.scale.x;
-                const newScale = Math.max(0.1, Math.min(oldScale * scaleChange, 5.0));
-
-                skeleton.x = midpoint.x + (skeleton.x - midpoint.x) * (newScale / oldScale);
-                skeleton.y = midpoint.y + (skeleton.y - midpoint.y) * (newScale / oldScale);
-                skeleton.scale.set(newScale);
-
-                zoomInput.value = newScale * 100;
-                getById('zoom-show').innerText = Math.round(newScale * 100) + '%';
-            }
-            prevDist = currentDist;
-        } else if (pointers.size === 1 && isDragging) {
-            const panX = e.clientX - lastPanPosition.x;
-            const panY = e.clientY - lastPanPosition.y;
-            skeleton.x += panX;
-            skeleton.y += panY;
-            lastPanPosition = { x: e.clientX, y: e.clientY };
-        }
-    });
-
-    // Panel Collapse Logic
-    const mainPanel = getById('main');
-    const toggleButton = getById('toggle-button');
-    const updateButtonText = () => {
-        toggleButton.innerText = mainPanel.classList.contains('side-collapsed') ? '‹' : '›';
-    };
-    toggleButton.addEventListener('click', () => {
-        mainPanel.classList.toggle('side-collapsed');
-        updateButtonText();
-    });
-    // Set initial state for toggle button text
-    updateButtonText();
-}
-
-// --- Main Loading Logic ---
-document.addEventListener('DOMContentLoaded', () => {
+(() => {
+    const element = id => document.getElementById(id);
+    const scene = element('scene');
+    const status = element('status');
     const params = new URLSearchParams(window.location.search);
+    const theme = params.get('theme') === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
 
-    // T47：主题由 app 通过 ?theme=light|dark 传入；在渲染前先落到 <html data-theme>，
-    // 避免深色页面闪一下浅色底。不传时保持页面默认（深色）。
-    const theme = params.get('theme');
-    if (theme === 'light' || theme === 'dark') {
-        document.documentElement.setAttribute('data-theme', theme);
+    function fileUrl(path) {
+        if (!path || !path.startsWith('/') || path.split('/').some(part => part === '..')) {
+            throw new Error('Expected a local file path.');
+        }
+        return 'file://' + path.split('/').map(encodeURIComponent).join('/');
     }
 
-    // Use decodeURIComponent to handle encoded file paths
-    const skelPath = decodeURIComponent(params.get('skel') || '');
-    const atlasPath = decodeURIComponent(params.get('atlas') || '');
-
-    if (!skelPath || !atlasPath) {
-        console.error('Missing skel or atlas path in URL parameters.');
-        scene.innerHTML = '<div style="color: red; padding: 20px;">Error: Missing file paths. Cannot load model.</div>';
-        return;
+    function runtimeUrl(path, webgl42) {
+        const name = webgl42 ? /\/spine-runtime\/spine-webgl-[\d.]+\.min\.js$/
+            : /\/spine-runtime\/pixi-spine-[\d.]+\.js$/;
+        if (!path || !name.test(path)) throw new Error('Missing local Spine runtime.');
+        return fileUrl(path);
     }
 
-    setupEventListeners();
+    function requestFile(url, type) {
+        return new Promise((resolve, reject) => {
+            const request = new XMLHttpRequest();
+            const fail = () => reject(new Error('Cannot read local asset: ' + url));
+            request.open('GET', url);
+            request.responseType = type;
+            request.timeout = 15000;
+            request.onerror = request.ontimeout = fail;
+            request.onload = () => {
+                if ((request.status === 0 || request.status === 200) && request.response !== null) {
+                    resolve(request.response);
+                } else fail();
+            };
+            request.send();
+        });
+    }
 
-    const atlasUrl = `file://${atlasPath}`;
-    const skelUrl = `file://${skelPath}`;
+    function loadScript(url) {
+        return new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = url;
+            script.onload = resolve;
+            script.onerror = () => reject(new Error('Cannot load the Spine runtime. Clear it and retry.'));
+            document.head.appendChild(script);
+        });
+    }
 
-    app.loader
-        .add(atlasUrl) // Let PIXI use the URL as the key
-        .add(skelUrl)
-        .load(onLoaded);
-});
+    function binaryVersion(bytes) {
+        // Spine 4.x begins with an eight-byte hash and a varint-length UTF-8 version.
+        let pos = 8;
+        let length = 0;
+        for (let shift = 0; shift <= 28 && pos < bytes.length; shift += 7) {
+            const byte = bytes[pos++];
+            length += (byte & 127) * Math.pow(2, shift);
+            if (byte < 128) {
+                if (length <= 1 || length > 64 || pos + length - 1 > bytes.length) return '';
+                return String.fromCharCode(...bytes.subarray(pos, pos + length - 1));
+            }
+        }
+        return '';
+    }
+
+    function atlasPages(text) {
+        const pages = new Map();
+        let header = null;
+        let afterBlank = true;
+        for (const raw of text.split(/\r?\n/)) {
+            const line = raw.trim();
+            if (!line) {
+                afterBlank = true;
+                header = null;
+            } else if (afterBlank && !line.includes(':')) {
+                if (pages.has(line)) throw new Error('Duplicate atlas page: ' + line);
+                header = { pma: false };
+                pages.set(line, header);
+                afterBlank = false;
+            } else if (header) {
+                if (!line.includes(':')) header = null; // First region, not a page property.
+                else if (/^pma:\s*true\s*$/i.test(line)) header.pma = true;
+            }
+        }
+        if (!pages.size) throw new Error('No texture pages found in the atlas.');
+        return pages;
+    }
+
+    async function loadPage(atlasDir, name, reader) {
+        const parts = name.replace(/\\/g, '/').split('/');
+        if (parts.some(part => !part || part === '.' || part === '..' || part.includes(':'))) {
+            throw new Error('Invalid texture path in atlas: ' + name);
+        }
+        const relative = parts.join('/');
+        const basename = parts[parts.length - 1];
+        // Bundle extraction flattens Unity texture names and writes a lowercase .png suffix.
+        const candidates = new Set([relative, basename, basename.replace(/\.png$/i, '.png')]);
+        let lastError;
+        for (const path of candidates) {
+            try {
+                return await reader(fileUrl(atlasDir + '/' + path));
+            } catch (error) {
+                lastError = error;
+            }
+        }
+        throw lastError;
+    }
+
+    function readImage(url) {
+        return new Promise((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () => reject(new Error('Cannot load texture: ' + url));
+            image.src = url;
+        });
+    }
+
+    const zoom = element('zoom');
+    const speed = element('speed');
+    const mix = element('default-mix');
+    const color = element('colorInput');
+    const pma = element('pma');
+    const camera = { zoom: 1, x: 0, y: 0 };
+    color.value = theme === 'light' ? '#f7f5fa' : '#1a1a1a';
+
+    function controls(viewer) {
+        const updateZoom = value => {
+            camera.zoom = Math.max(0.1, Math.min(5, value));
+            zoom.value = Math.round(camera.zoom * 100);
+            element('zoom-show').textContent = zoom.value + '%';
+        };
+        const updateSpeed = () => {
+            viewer.setSpeed(Number(speed.value));
+            element('speed-show').textContent = Number(speed.value).toFixed(2) + 'x';
+        };
+        let previousSpeed = 1;
+        zoom.addEventListener('input', () => updateZoom(Number(zoom.value) / 100));
+        speed.addEventListener('input', updateSpeed);
+        mix.addEventListener('input', () => {
+            viewer.state.data.defaultMix = Number(mix.value);
+            element('default-mix-show').textContent = Number(mix.value).toFixed(1) + 's';
+        });
+        color.addEventListener('input', () => { scene.style.backgroundColor = color.value; });
+        pma.addEventListener('change', () => viewer.setAlpha(pma.value));
+        element('reset-zoom').addEventListener('click', () => updateZoom(1));
+        element('reset-position').addEventListener('click', () => { camera.x = camera.y = 0; });
+        element('pause-animation').addEventListener('click', () => {
+            if (Number(speed.value)) {
+                previousSpeed = Number(speed.value);
+                speed.value = 0;
+            } else speed.value = previousSpeed;
+            updateSpeed();
+        });
+
+        const pointers = new Map();
+        const canvas = viewer.canvas;
+        const clampZoomAt = (factor, x, y, dx = 0, dy = 0) => {
+            const oldZoom = camera.zoom;
+            updateZoom(camera.zoom * factor);
+            const ratio = camera.zoom / oldZoom;
+            const rect = canvas.getBoundingClientRect();
+            const ax = x - rect.left - rect.width / 2;
+            const ay = y - rect.top - rect.height / 2;
+            camera.x = ax + (camera.x - ax) * ratio + dx;
+            camera.y = ay + (camera.y - ay) * ratio + dy;
+        };
+        canvas.addEventListener('pointerdown', event => {
+            if (pointers.size === 2) return;
+            pointers.set(event.pointerId, event);
+            canvas.setPointerCapture(event.pointerId);
+        });
+        for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+            canvas.addEventListener(name, event => pointers.delete(event.pointerId));
+        }
+        canvas.addEventListener('pointermove', event => {
+            const before = pointers.get(event.pointerId);
+            if (!before) return;
+            const dx = event.clientX - before.clientX;
+            const dy = event.clientY - before.clientY;
+            if (pointers.size === 1) {
+                camera.x += dx;
+                camera.y += dy;
+            } else {
+                const other = Array.from(pointers.values()).find(p => p !== before);
+                const oldDistance = Math.hypot(before.clientX - other.clientX, before.clientY - other.clientY);
+                const distance = Math.hypot(event.clientX - other.clientX, event.clientY - other.clientY);
+                if (oldDistance > 1) clampZoomAt(distance / oldDistance,
+                    (before.clientX + other.clientX) / 2, (before.clientY + other.clientY) / 2, dx / 2, dy / 2);
+            }
+            pointers.set(event.pointerId, event);
+        });
+        canvas.addEventListener('wheel', event => {
+            event.preventDefault();
+            clampZoomAt(Math.exp(-event.deltaY * 0.002), event.clientX, event.clientY);
+        }, { passive: false });
+
+        const data = viewer.data;
+        const setSkin = name => {
+            viewer.skeleton.setSkinByName(name);
+            viewer.skeleton.setSlotsToSetupPose();
+        };
+        const play = name => viewer.state.setAnimation(0, name, true);
+        const defaultSkin = data.defaultSkin || data.skins[0];
+        if (defaultSkin) setSkin(defaultSkin.name);
+        addOptions(element('skins'), 'skin', data.skins, setSkin, defaultSkin);
+        if (data.animations.length) play(data.animations[0].name);
+        addOptions(element('animations'), 'animation', data.animations, play, data.animations[0]);
+    }
+
+    function addOptions(list, group, items, onSelect, selected) {
+        list.textContent = '';
+        items.forEach((item, i) => {
+            const li = document.createElement('li');
+            const input = document.createElement('input');
+            input.type = 'radio';
+            input.id = group + '-' + i;
+            input.name = group;
+            input.checked = item === selected;
+            input.addEventListener('change', () => onSelect(item.name));
+            const label = document.createElement('label');
+            label.htmlFor = input.id;
+            label.textContent = item.name;
+            if (typeof item.duration === 'number') {
+                const duration = document.createElement('span');
+                duration.textContent = item.duration.toFixed(3) + 's';
+                label.appendChild(duration);
+            }
+            li.append(input, label);
+            list.appendChild(li);
+        });
+    }
+
+    function fit(width, height, boundsWidth, boundsHeight) {
+        return Math.min(1, (width * 0.9) / Math.max(1, boundsWidth), (height * 0.9) / Math.max(1, boundsHeight));
+    }
+
+    async function pixiViewer(model, json, atlasText, atlasDir, pages) {
+        const pixi = window.PIXI;
+        if (!pixi || !pixi.spine) throw new Error('The Pixi Spine runtime is incomplete.');
+        const { ALPHA_MODES, spine } = pixi;
+        const textures = new Map();
+        const atlas = await new Promise((resolve, reject) => {
+            new spine.TextureAtlas(atlasText, (name, callback) => {
+                loadPage(atlasDir, name, readImage).then(image => {
+                    const mode = pages.get(name).pma ? ALPHA_MODES.PMA : ALPHA_MODES.UNPACK;
+                    const texture = pixi.BaseTexture.from(image, { alphaMode: mode });
+                    textures.set(name, texture);
+                    callback(texture);
+                }).catch(reject);
+            }, resolve);
+        });
+        const spineParser = new spine.SpineParser();
+        const parser = json ? spineParser.createJsonParser() : spineParser.createBinaryParser();
+        const data = parser.readSkeletonData(atlas, model);
+        const actor = new spine.Spine(data);
+        actor.update(0);
+        const bounds = actor.getLocalBounds();
+        const app = new pixi.Application({
+            antialias: true, autoDensity: true, backgroundAlpha: 0,
+            resolution: Math.min(2, window.devicePixelRatio || 1),
+        });
+        scene.appendChild(app.view);
+        app.stage.addChild(actor);
+        actor.pivot.set(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+        app.ticker.add(() => {
+            const width = Math.max(1, scene.clientWidth);
+            const height = Math.max(1, scene.clientHeight);
+            if (app.screen.width !== width || app.screen.height !== height) app.renderer.resize(width, height);
+            actor.position.set(width / 2 + camera.x, height / 2 + camera.y);
+            actor.scale.set(fit(width, height, bounds.width, bounds.height) * camera.zoom);
+        });
+        return {
+            canvas: app.view, data, skeleton: actor.skeleton, state: actor.state,
+            setSpeed(value) { actor.state.timeScale = value; },
+            setAlpha(mode) {
+                textures.forEach((texture, name) => {
+                    const usePma = mode === 'auto' ? pages.get(name).pma : mode === 'on';
+                    texture.alphaMode = usePma ? ALPHA_MODES.PMA : ALPHA_MODES.UNPACK;
+                    texture.update();
+                });
+            },
+        };
+    }
+
+    async function webglViewer(model, json, atlasText, atlasDir, pages) {
+        const spine = window.spine;
+        if (!spine || !spine.SceneRenderer) throw new Error('The Spine 4.2 WebGL runtime is incomplete.');
+        const canvas = document.createElement('canvas');
+        scene.appendChild(canvas);
+        const context = new spine.ManagedWebGLRenderingContext(canvas, { alpha: false, antialias: true });
+        const gl = context.gl;
+        const renderer = new spine.SceneRenderer(canvas, context);
+        const atlas = new spine.TextureAtlas(atlasText);
+        const hasPma = Array.from(pages.values()).some(page => page.pma);
+        for (const page of atlas.pages) {
+            // The renderer takes one blend mode. Normalize straight pages only when a
+            // mixed atlas needs PMA blending; never multiply an already-PMA page twice.
+            const multiply = hasPma && !pages.get(page.name).pma;
+            const image = typeof createImageBitmap === 'function'
+                ? await loadPage(atlasDir, page.name, async url => createImageBitmap(await requestFile(url, 'blob'), {
+                    premultiplyAlpha: multiply ? 'premultiply' : 'none',
+                }))
+                : await loadPage(atlasDir, page.name, readImage);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, multiply);
+            page.setTexture(new spine.GLTexture(context, image));
+        }
+        if (!atlas.pages.length) throw new Error('No texture pages found in the atlas.');
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        const loader = new spine.AtlasAttachmentLoader(atlas);
+        const parser = json ? new spine.SkeletonJson(loader) : new spine.SkeletonBinary(loader);
+        const data = parser.readSkeletonData(model);
+        const skeleton = new spine.Skeleton(data);
+        const state = new spine.AnimationState(new spine.AnimationStateData(data));
+        skeleton.updateWorldTransform(spine.Physics.reset);
+        const offset = new spine.Vector2();
+        const size = new spine.Vector2();
+        skeleton.getBounds(offset, size, []);
+        const hasBounds = Number.isFinite(offset.x) && Number.isFinite(offset.y) && size.x > 0 && size.y > 0;
+        const centerX = hasBounds ? offset.x + size.x / 2 : 0;
+        const centerY = hasBounds ? offset.y + size.y / 2 : 0;
+        let usePma = hasPma;
+        let rate = 1;
+        let last = 0;
+
+        function draw(now) {
+            const delta = last ? Math.min(0.05, (now - last) / 1000) * rate : 0;
+            last = now;
+            const width = canvas.clientWidth;
+            const height = canvas.clientHeight;
+            if (width && height && !gl.isContextLost()) {
+                skeleton.update(delta);
+                state.update(delta);
+                state.apply(skeleton);
+                skeleton.updateWorldTransform(delta ? spine.Physics.update : spine.Physics.pose);
+                renderer.resize(spine.ResizeMode.Expand);
+                const cam = renderer.camera;
+                const useScale = fit(width, height, hasBounds ? size.x : data.width || 1,
+                    hasBounds ? size.y : data.height || 1) * camera.zoom;
+                const unitsPerPixel = cam.viewportWidth / width;
+                cam.zoom = unitsPerPixel / useScale;
+                cam.position.set(centerX - camera.x / useScale, centerY + camera.y / useScale, 0);
+                cam.update();
+                const bg = parseInt(color.value.slice(1), 16);
+                gl.clearColor((bg >> 16) / 255, ((bg >> 8) & 255) / 255, (bg & 255) / 255, 1);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                renderer.begin();
+                renderer.drawSkeleton(skeleton, usePma);
+                renderer.end();
+            }
+            requestAnimationFrame(renderFrame);
+        }
+        function renderFrame(now) {
+            try { draw(now); } catch (error) { fail(error); }
+        }
+        requestAnimationFrame(renderFrame);
+        return {
+            canvas, data, skeleton, state,
+            setSpeed(value) { rate = value; },
+            setAlpha(mode) { usePma = mode === 'auto' ? hasPma : mode === 'on'; },
+        };
+    }
+
+    function fail(error) {
+        status.hidden = false;
+        status.textContent = 'Spine preview could not start.\n' + error.message;
+        console.error(error);
+    }
+
+    async function start() {
+        const panel = element('main');
+        const toggle = element('toggle-button');
+        const syncPanel = () => {
+            const collapsed = panel.classList.contains('side-collapsed');
+            toggle.textContent = collapsed ? '\u2039' : '\u203a';
+            toggle.setAttribute('aria-expanded', String(!collapsed));
+        };
+        toggle.addEventListener('click', () => { panel.classList.toggle('side-collapsed'); syncPanel(); });
+        syncPanel();
+
+        // URLSearchParams already decoded the query. Encode each literal path segment exactly once.
+        const skel = params.get('skel');
+        const atlas = params.get('atlas');
+        const json = /\.json$/i.test(skel);
+        const [raw, atlasRaw] = await Promise.all([
+            requestFile(fileUrl(skel), json ? 'text' : 'arraybuffer'),
+            requestFile(fileUrl(atlas), 'text'),
+        ]);
+        const model = json ? JSON.parse(raw.replace(/^\uFEFF/, '')) : new Uint8Array(raw);
+        const version = json ? model && model.skeleton && model.skeleton.spine : binaryVersion(model);
+        if (json && typeof version !== 'string') throw new Error('Not a Spine skeleton JSON.');
+        const use42 = /^4\.2(?:\.|$)/.test(version);
+        if (!use42) await loadScript('./js/pixi.min.js');
+        await loadScript(runtimeUrl(params.get(use42 ? 'runtime42' : 'runtime'), use42));
+        const atlasText = atlasRaw.replace(/^\uFEFF/, '');
+        const pages = atlasPages(atlasText);
+        const atlasDir = atlas.slice(0, atlas.lastIndexOf('/'));
+        const createViewer = use42 ? webglViewer : pixiViewer;
+        controls(await createViewer(model, json, atlasText, atlasDir, pages));
+        status.hidden = true;
+    }
+
+    start().catch(fail);
+})();

@@ -5,7 +5,6 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
-import androidx.documentfile.provider.DocumentFile
 import com.bd2toolsbox.core.fileaccess.DirectoryCopySource
 import io.mockk.*
 import org.junit.After
@@ -16,7 +15,6 @@ import java.io.IOException
 
 class SafCopyFailureTest {
     private lateinit var context: Context
-    private lateinit var root: DocumentFile
     private lateinit var uri: Uri
     private lateinit var cursor: Cursor
     private lateinit var extras: Bundle
@@ -24,14 +22,8 @@ class SafCopyFailureTest {
     @Before fun setup() {
         mockkStatic(DocumentsContract::class)
         context = mockk(relaxed = true)
-        root = mockk()
         uri = mockk()
         every { uri.toString() } returns "content://test/tree/root"
-        every { root.uri } returns uri
-        every { root.isDirectory } returns true
-        // Characterizes DocumentFile's lossy failure representation: its empty
-        // array must not substitute for checking the actual Cursor outcome.
-        every { root.listFiles() } returns emptyArray()
         every { DocumentsContract.getDocumentId(any()) } returns "root"
         every { DocumentsContract.buildChildDocumentsUriUsingTree(any(), any()) } returns uri
         every { DocumentsContract.buildDocumentUriUsingTree(any(), any()) } returns uri
@@ -52,9 +44,9 @@ class SafCopyFailureTest {
     @After fun cleanup() { unmockkAll() }
     private fun source(): DirectoryCopySource {
         val type = Class.forName("com.bd2toolsbox.ui.viewmodel.MainViewModel\$DocumentFileCopySource")
-        val ctor = type.getDeclaredConstructor(Context::class.java, DocumentFile::class.java)
+        val ctor = type.getDeclaredConstructor(Context::class.java, Uri::class.java)
         ctor.isAccessible = true
-        return ctor.newInstance(context, root) as DirectoryCopySource
+        return ctor.newInstance(context, uri) as DirectoryCopySource
     }
     @Test fun nullQueryIsNotAnEmptySuccessfulTree() {
         every { context.contentResolver.query(any(), any(), any(), any(), any()) } returns null

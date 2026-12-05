@@ -66,7 +66,13 @@ class ApkSelectorTest {
 
     @Test fun tokensForCoversKnownAbis() {
         assertEquals(listOf("arm64-v8a", "arm64"), ApkSelector.tokensFor("arm64-v8a"))
-        assertEquals(listOf("x86_64"), ApkSelector.tokensFor("x86_64"))
+        assertEquals(listOf("x86_64", "x64"), ApkSelector.tokensFor("x86_64"))
         assertEquals(listOf("armeabi-v7a", "armeabi"), ApkSelector.tokensFor("armeabi-v7a"))
+    }
+
+    @Test fun x64FlavorAliasIsOnlyCompatibleWithX86_64() {
+        val alias = asset("app-x64-release.apk")
+        assertEquals(alias, ApkSelector.select(listOf(alias), listOf("x86_64")))
+        assertNull(ApkSelector.select(listOf(alias), listOf("x86")))
     }
 }

@@ -214,7 +214,7 @@ def check_scan_needed(output_dir, bundle_list_json, full_scan=True):
     for item in bundle_list:
         name, hash_ = item["name"], item["hash"]
         cached = cached_bundles.get(name)
-        if cached and cached.get("hash") == hash_:
+        if cached and "error" not in cached and cached.get("hash") == hash_:
             still_valid[name] = cached
         elif relevant is not None and name not in relevant:
             skipped_irrelevant += 1
@@ -344,6 +344,12 @@ def _write_index_atomic(output_dir, index):
     os.replace(tmp, path)
 
 
+def _completed_bundles():
+    entries = dict(_scan_state["cached"])
+    entries.update(_scan_state["scanned"])
+    return {name: info for name, info in entries.items() if "error" not in info}
+
+
 def checkpoint_scan(output_dir):
     """把在途扫描的已扫结果合并落盘（断点续扫）。返回 (成功, 消息)。
 
@@ -361,8 +367,7 @@ def checkpoint_scan(output_dir):
         return True, "No scan in progress."
 
     try:
-        all_bundles = dict(_scan_state["cached"])
-        all_bundles.update(_scan_state["scanned"])
+        all_bundles = _completed_bundles()
 
         asset_to_bundles = {}
         for bundle_name, info in all_bundles.items():
@@ -405,11 +410,10 @@ def finalize_scan(output_dir, progress_callback=None):
         return False, "No scan in progress. Call check_scan_needed first."
 
     try:
-        all_bundles = dict(_scan_state["cached"])
-        all_bundles.update(_scan_state["scanned"])
+        all_bundles = _completed_bundles()
         cached_count = len(_scan_state["cached"])
         scanned_count = len(_scan_state["scanned"])
-        failed_count = sum(1 for i in _scan_state["scanned"].values() if i.get("error"))
+        failed_count = sum(1 for i in _scan_state["scanned"].values() if "error" in i)
 
         # 资产名 → bundle 列表（扫描索引，同名资产可能出现在多个 bundle）
         asset_to_bundles = {}

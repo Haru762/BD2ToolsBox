@@ -3,6 +3,12 @@ package com.bd2toolsbox.feature.cdk
 import com.bd2toolsbox.data.model.CdkItem
 import com.bd2toolsbox.data.model.RedeemRecord
 
+enum class CdkCodeStatus {
+    PENDING,
+    REDEEMED,
+    TERMINAL_FAILURE
+}
+
 /**
  * 兑换页的状态（T31）。Screen 只读它并上报事件，不再自己创建仓储、加载历史或发起批量兑换。
  */
@@ -13,8 +19,7 @@ data class CdkUiState(
     val loading: Boolean = false,
     val batchRedeeming: Boolean = false,
     val redeemingCode: String? = null,
-    /** 所有账号都已处理完的码（成功 ∪ 终局失败）。 */
-    val settledCodes: Set<String> = emptySet(),
+    val codeStatuses: Map<String, CdkCodeStatus> = emptyMap(),
     val history: List<RedeemRecord> = emptyList(),
     val lastSummary: RedeemSummary = RedeemSummary(),
     /**
@@ -26,6 +31,10 @@ data class CdkUiState(
     val lastPerAccount: List<AccountRedeemResult> = emptyList()
 ) {
     val busy: Boolean get() = loading || batchRedeeming || redeemingCode != null
+
+    /** 旧页面把这个集合显示为绿色「已兑换」，只能放全部账号确实已兑换的码。 */
+    val settledCodes: Set<String>
+        get() = codeStatuses.filterValues { it == CdkCodeStatus.REDEEMED }.keys
 
     /** 上次结果的账号维度汇总（无结果时为 null，界面据此不显示结果区）。 */
     val lastBatch: BatchRedeemSummary?

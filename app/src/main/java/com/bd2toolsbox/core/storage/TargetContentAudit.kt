@@ -67,15 +67,14 @@ class TargetContentAudit {
 
         return if (allMatched) {
             ContentAuditResult.AllMatched(results)
-        } else {
-            ContentAuditResult.NotAllMatched(results, reason = describeFailure(
-                expected = expected,
-                ambiguousExpectedKeys = ambiguousExpectedKeys,
-                ambiguousObservationKeys = ambiguousObservationKeys,
-                hasExtraObservation = hasExtraObservation,
-                results = results
-            ))
-        }
+        } else ContentAuditResult.NotAllMatched(
+            results,
+            reason = describeFailure(
+                expected, ambiguousExpectedKeys, ambiguousObservationKeys, hasExtraObservation, results
+            ),
+            hasAmbiguousInput = ambiguousExpectedKeys.isNotEmpty() ||
+                ambiguousObservationKeys.isNotEmpty() || hasExtraObservation
+        )
     }
 
     companion object {
@@ -98,8 +97,8 @@ class TargetContentAudit {
             ambiguousExpectedKeys.isNotEmpty() -> "ambiguous duplicate expected keys"
             ambiguousObservationKeys.isNotEmpty() -> "ambiguous duplicate observation keys"
             hasExtraObservation -> "unexpected extra observations"
-            results.any { it.verdict == TargetVerdict.MISMATCH } -> "content mismatch"
-            else -> "unverified targets remain"
+            results.any { it.verdict == TargetVerdict.UNVERIFIED } -> "unverified targets remain"
+            else -> "content mismatch"
         }
     }
 }
@@ -161,6 +160,7 @@ sealed class ContentAuditResult {
 
     data class NotAllMatched(
         override val targets: List<TargetAuditResult>,
-        val reason: String
+        val reason: String,
+        val hasAmbiguousInput: Boolean = false
     ) : ContentAuditResult()
 }

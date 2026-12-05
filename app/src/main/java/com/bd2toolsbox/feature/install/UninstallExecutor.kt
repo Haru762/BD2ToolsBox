@@ -5,25 +5,24 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 单个 mod 移除的账本侧判定：摘掉一条记录，看同包还剩谁。
- *
- * 只做原来 `MainViewModel.removeSingleMod` 的前半段（摘记录 + 查剩余），
- * 不读 UI 状态、不决定重打包还是还原、不碰游戏文件：
- * - 还有剩余 → 调用方按保留项重打包一次；
- * - 一个不剩 → 调用方走整包还原；
- * - 源文件缺失导致无法重打包 → 调用方先清整包账本再走整包还原。
- *
- * 账本写失败也不在这里中止：调用方拿到 [LedgerNotice] 后按原语义继续分支，
- * 不静默丢弃、不擅自改写卸载语义。
+ * 卸载规划只读取同包保留项；真正销账由装入提交在覆盖成功之后执行。
  */
 @Singleton
 class UninstallExecutor @Inject constructor(
     private val repository: InstalledModRepository
 ) {
+    fun remainingAfterRemoval(targetHash: String, urisToRemove: Set<String>) =
+        repository.listByTargetHash(targetHash).filterNot { it.modUri in urisToRemove }
+
+    /** A stale or unrelated selection must not turn into a full-bundle restore. */
+    fun planRemoval(targetHash: String, urisToRemove: Set<String>): List<com.bd2toolsbox.data.model.InstalledModRecord>? {
+        val installed = repository.listByTargetHash(targetHash)
+        if (installed.none { it.modUri in urisToRemove }) return null
+        return installed.filterNot { it.modUri in urisToRemove }
+    }
+
     /**
-     * 摘掉 [modUri] 的记录，返回本次写通知与同包剩余记录的 uri。
-     *
-     * 语义与旧实现逐字一致：先摘掉这一个，再看这个包上还剩谁。
+     * 兼容旧账本调用方；游戏卸载规划必须用 [remainingAfterRemoval]。
      */
     fun removeSingleModRecord(modUri: String, targetHash: String): SingleModRemoval {
         // 早先是 detachMod(familyKey, uri)，而账本按 familyKey「一包一条」记 ——
@@ -36,8 +35,7 @@ class UninstallExecutor @Inject constructor(
     }
 
     /**
-     * 记录还在但源文件均缺失、重打包无从下手时的整包账本清理。
-     * 返回本次写通知；调用方随后走整包还原。
+     * 兼容旧账本调用方；未提交还原前不得调用。
      */
     fun clearTargetLedger(targetHash: String): List<LedgerNotice> {
         val removal = repository.removeByTargetHash(targetHash)

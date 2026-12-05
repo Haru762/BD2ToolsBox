@@ -13,6 +13,9 @@ import com.bd2toolsbox.core.storage.GameBundleLayout
 import com.bd2toolsbox.data.model.BundleCheckResult
 import com.bd2toolsbox.service.ShizukuFileService
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -51,7 +54,17 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
     // ---------------------------------------------------------------- 占用计数
 
     /** 计数逻辑抽到 [ConnectionOccupancy]（纯逻辑，可独立测试），这里只接释放完毕后的真实 unbind。 */
-    private val occupancy = ConnectionOccupancy(onAllReleased = ::unbindService)
+    private val connectionLock = Any()
+    private val occupancy = ConnectionOccupancy(connectionLock, onAllReleased = ::unbindService)
+
+    private suspend inline fun <T> withConnection(crossinline action: suspend () -> T): T {
+        val token = acquire()
+        return try {
+            withContext(Dispatchers.IO) { action() }
+        } finally {
+            release(token)
+        }
+    }
 
     override fun acquire(): Any = occupancy.acquire()
 
@@ -68,8 +81,10 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
 
     // ---------------------------------------------------------------- 绑定
 
-    private var fileService: IFileService? = null
+    @Volatile private var fileService: IFileService? = null
+    private var binding: Binding? = null
     private val bindMutex = Mutex()
+    private val listingMutex = Mutex()
 
     private val userServiceArgs = Shizuku.UserServiceArgs(
         ComponentName("com.bd2toolsbox", ShizukuFileService::class.java.name)
@@ -78,23 +93,39 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         .processNameSuffix("file_service")
         .debuggable(android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.R)
         .tag("file_service")
-        // v7：listBundleDirectoryPaged 返回值从裸数组改为 envelope
-        // (`{"ok":..,"entries"/"error":..}`)，区分「确实为空」与「读失败」（T19）。
-        // AIDL 签名未变但返回值语义改了，必须升版号让 Shizuku 丢弃旧 dex（与 v3/v5/v6 同一条规则）。
-        .version(7)
+        // v8 updates owner inheritance for both file copies and newly created directories.
+        .version(8)
 
-    private val serviceConnection = object : ServiceConnection {
+    private inner class Binding : ServiceConnection, IBinder.DeathRecipient {
+        val ready = CompletableDeferred<Boolean>()
+        var binder: IBinder? = null
+
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            fileService = IFileService.Stub.asInterface(service)
-            pendingBind?.complete(true)
+            synchronized(connectionLock) {
+                if (binding !== this) return
+                if (service?.isBinderAlive != true) {
+                    disconnect(this)
+                    return
+                }
+                try {
+                    service.linkToDeath(this, 0)
+                    binder = service
+                    fileService = IFileService.Stub.asInterface(service)
+                    ready.complete(true)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Cannot attach to Shizuku file service", e)
+                    disconnect(this)
+                }
+            }
         }
 
-        override fun onServiceDisconnected(name: ComponentName?) {
-            fileService = null
+        override fun onServiceDisconnected(name: ComponentName?) = binderDied()
+        override fun onBindingDied(name: ComponentName?) = binderDied()
+        override fun onNullBinding(name: ComponentName?) = binderDied()
+        override fun binderDied() {
+            synchronized(connectionLock) { disconnect(this) }
         }
     }
-
-    private var pendingBind: CompletableDeferred<Boolean>? = null
 
     override fun isAvailable(): Boolean = isRunning() && hasPermission()
 
@@ -126,57 +157,67 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         return service to ("无法连接 Shizuku 文件服务，请重启 Shizuku 后重试。".takeIf { service == null })
     }
 
-    private suspend fun ensureServiceBound(): IFileService? {
-        fileService?.let { return it }
-        return bindMutex.withLock {
-            fileService?.let { return@withLock it }
+    private fun liveService(): IFileService? = fileService?.takeIf { it.asBinder().isBinderAlive }
 
-            val deferred = CompletableDeferred<Boolean>()
-            pendingBind = deferred
+    private suspend fun ensureServiceBound(): IFileService? {
+        liveService()?.let { return it }
+        return bindMutex.withLock {
+            val attempt = synchronized(connectionLock) {
+                liveService()?.let { return@withLock it }
+                binding?.let(::disconnect)
+                Binding().also { binding = it }
+            }
+            var connected = false
             try {
-                Log.d(TAG, "Binding user service...")
-                Shizuku.bindUserService(userServiceArgs, serviceConnection)
-                val bound = withTimeoutOrNull(BIND_TIMEOUT_MS) { deferred.await() }
-                if (bound == true) {
-                    Log.d(TAG, "User service bound successfully")
-                    fileService
-                } else {
-                    Log.d(TAG, "Timeout waiting for service bind")
-                    pendingBind = null
-                    null
+                synchronized(connectionLock) { Shizuku.bindUserService(userServiceArgs, attempt) }
+                if (withTimeoutOrNull(BIND_TIMEOUT_MS) { attempt.ready.await() } == true) {
+                    return@withLock liveService().also { connected = it != null }
                 }
+                Log.w(TAG, "Shizuku file service did not bind")
+                null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to bind service", e)
-                pendingBind = null
                 null
+            } finally {
+                if (!connected) synchronized(connectionLock) { disconnect(attempt) }
             }
         }
     }
 
-    /**
-     * 解绑 UserService。**只在没有任何占用 token 时才真正生效**——
-     * [release] 是唯一的入口，外部不直接调用这个方法。
-     */
-    private fun unbindService() {
-        try {
-            Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+    private fun unbindService() = binding?.let(::disconnect) ?: Unit
+
+    // Called under connectionLock, including the last-token release. Stale callbacks
+    // from an expired attempt cannot disconnect its replacement.
+    private fun disconnect(attempt: Binding) {
+        if (binding !== attempt) return
+        binding = null
         fileService = null
+        attempt.ready.complete(false)
+        runCatching { attempt.binder?.unlinkToDeath(attempt, 0) }
+        try {
+            Shizuku.unbindUserService(userServiceArgs, attempt, true)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to remove Shizuku file service", e)
+        } finally {
+            runCatching { Shizuku.unbindUserService(userServiceArgs, attempt, false) }
+        }
     }
 
     // ---------------------------------------------------------------- 游戏目录操作
 
     override suspend fun copyLocalBundleToCache(bundleName: String, hashDir: String, destPath: String): Boolean =
-        withContext(Dispatchers.IO) {
+        withConnection {
             try {
-                if (!isAvailable()) return@withContext false
-                val service = ensureServiceBound() ?: return@withContext false
-                val gamePath = "$GAME_SHARED_PATH/$bundleName/$hashDir/__data"
+                if (!isAvailable()) return@withConnection false
+                val service = ensureServiceBound() ?: return@withConnection false
+                val gamePath = GameBundleLayout.remoteDataPath(GAME_SHARED_PATH, bundleName, hashDir)
                 val ok = service.copyFile(gamePath, destPath)
                 if (!ok) Log.w(TAG, "Local bundle copy failed: $gamePath")
                 ok
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Log.e(TAG, "Error copying local bundle $bundleName", e)
                 false
@@ -184,14 +225,16 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         }
 
     override suspend fun copyGameDataForRecovery(bundleName: String, hashDir: String?, destPath: String): Boolean =
-        withContext(Dispatchers.IO) {
+        withConnection {
             try {
-                if (!isAvailable()) return@withContext false
-                val service = ensureServiceBound() ?: return@withContext false
+                if (!isAvailable()) return@withConnection false
+                val service = ensureServiceBound() ?: return@withConnection false
                 val gamePath = GameBundleLayout.remoteDataPath(GAME_SHARED_PATH, bundleName, hashDir)
                 val ok = service.copyFile(gamePath, destPath)
                 if (!ok) Log.w(TAG, "Recovery copy failed: $gamePath")
                 ok
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Log.e(TAG, "Error copying game data for recovery $bundleName", e)
                 false
@@ -202,44 +245,46 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
      * 用 [PagedDirectoryLister] 驱动真实分页协议：一页失败即整次失败，
      * 不再把「不可用」「某页失败」「解析失败」都折叠成同一个 `null`。
      */
-    override suspend fun listGameBundles(): DirectoryListingResult = withContext(Dispatchers.IO) {
+    override suspend fun listGameBundles(): DirectoryListingResult = withConnection {
         if (!isAvailable()) {
-            return@withContext DirectoryListingResult.Failure(
+            return@withConnection DirectoryListingResult.Failure(
                 OperationError(OperationErrorKind.NOT_CONNECTED, "Shizuku 不可用，无法读取游戏目录")
             )
         }
-        val service = ensureServiceBound() ?: return@withContext DirectoryListingResult.Failure(
+        val service = ensureServiceBound() ?: return@withConnection DirectoryListingResult.Failure(
             OperationError(OperationErrorKind.NOT_CONNECTED, "无法连接 Shizuku 文件服务")
         )
-        val result = PagedDirectoryLister(LIST_PAGE_SIZE).list { offset, limit ->
-            try {
-                val pageJson = service.listBundleDirectoryPaged(GAME_SHARED_PATH, offset, limit)
-                val envelope = JSONObject(pageJson)
-                if (!envelope.optBoolean("ok", false)) {
-                    return@list DirectoryPage.Failed(
+        val result = listingMutex.withLock {
+            PagedDirectoryLister(LIST_PAGE_SIZE).list { offset, limit ->
+                try {
+                    val pageJson = service.listBundleDirectoryPaged(GAME_SHARED_PATH, offset, limit)
+                    val envelope = JSONObject(pageJson)
+                    if (!envelope.optBoolean("ok", false)) {
+                        return@list DirectoryPage.Failed(
+                            OperationError(
+                                OperationErrorKind.IO,
+                                "游戏目录列举失败（offset=$offset）：${envelope.optString("error", "unknown")}"
+                            )
+                        )
+                    }
+                    val arr = envelope.optJSONArray("entries") ?: JSONArray()
+                    val entries = (0 until arr.length()).mapNotNull { i ->
+                        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                        val name = o.optString("name").ifBlank { null } ?: return@mapNotNull null
+                        val hash = o.optString("hash").ifBlank { null } ?: return@mapNotNull null
+                        DirectoryEntry(name = name, key = hash, sizeBytes = o.optLong("size", -1L))
+                    }
+                    DirectoryPage.Content(entries)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error listing game bundles page at offset $offset", e)
+                    DirectoryPage.Failed(
                         OperationError(
-                            OperationErrorKind.IO,
-                            "游戏目录列举失败（offset=$offset）：${envelope.optString("error", "unknown")}"
+                            OperationErrorKind.MALFORMED_DATA,
+                            "游戏目录列举失败（offset=$offset）：${e.message}",
+                            detail = e.toString()
                         )
                     )
                 }
-                val arr = envelope.optJSONArray("entries") ?: JSONArray()
-                val entries = (0 until arr.length()).mapNotNull { i ->
-                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                    val name = o.optString("name").ifBlank { null } ?: return@mapNotNull null
-                    val hash = o.optString("hash").ifBlank { null } ?: return@mapNotNull null
-                    DirectoryEntry(name = name, key = hash, sizeBytes = o.optLong("size", -1L))
-                }
-                DirectoryPage.Content(entries)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error listing game bundles page at offset $offset", e)
-                DirectoryPage.Failed(
-                    OperationError(
-                        OperationErrorKind.MALFORMED_DATA,
-                        "游戏目录列举失败（offset=$offset）：${e.message}",
-                        detail = e.toString()
-                    )
-                )
             }
         }
         if (result is DirectoryListingResult.Failure) {
@@ -249,9 +294,9 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
     }
 
     override suspend fun installConvertedBundle(sourceDir: String, bundleName: String): Pair<Boolean, String> =
-        withContext(Dispatchers.IO) {
+        withConnection {
             val (service, error) = requireService()
-            if (service == null) return@withContext Pair(false, error!!)
+            if (service == null) return@withConnection Pair(false, error!!)
             try {
                 val ok = service.copyDirectory(sourceDir, "$GAME_SHARED_PATH/$bundleName")
                 if (ok) {
@@ -260,6 +305,8 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
                     Log.e(TAG, "installConvertedBundle returned false for bundle=$bundleName sourceDir=$sourceDir")
                     Pair(false, "拷贝到游戏目录失败：$bundleName")
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Log.e(TAG, "Error installing converted bundle $bundleName", e)
                 Pair(false, "出错：${e.message}")
@@ -271,36 +318,26 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
     override suspend fun checkLocalBundles(
         outputDir: String,
         onProgress: (String) -> Unit
-    ): BundleCheckResult? = withContext(Dispatchers.IO) {
+    ): BundleCheckResult? = withConnection {
         try {
             if (!isAvailable()) {
                 onProgress("Shizuku is not available. Skipping local bundle scan.")
-                return@withContext null
+                return@withConnection null
             }
-            val service = ensureServiceBound()
-            if (service == null) {
-                onProgress("Failed to connect to Shizuku file service.")
-                return@withContext null
-            }
-
             onProgress("Listing local game bundles...")
-            val bundleList = JSONArray()
-            var offset = 0
-            while (true) {
-                val pageJson = service.listBundleDirectoryPaged(GAME_SHARED_PATH, offset, LIST_PAGE_SIZE)
-                val envelope = JSONObject(pageJson)
-                if (!envelope.optBoolean("ok", false)) {
-                    onProgress("Failed to list game bundles: ${envelope.optString("error", "unknown")}")
-                    return@withContext null
+            val entries = when (val listing = listGameBundles()) {
+                is DirectoryListingResult.Success -> listing.entries
+                is DirectoryListingResult.Failure -> {
+                    onProgress(listing.error.message)
+                    return@withConnection null
                 }
-                val page = envelope.optJSONArray("entries") ?: JSONArray()
-                for (i in 0 until page.length()) bundleList.put(page.get(i))
-                if (page.length() < LIST_PAGE_SIZE) break
-                offset += LIST_PAGE_SIZE
             }
+            val bundleList = JSONArray()
+            for (entry in entries) bundleList.put(JSONObject()
+                .put("name", entry.name).put("hash", entry.key).put("size", entry.sizeBytes))
             if (bundleList.length() == 0) {
                 onProgress("No bundles found in game directory.")
-                return@withContext null
+                return@withConnection null
             }
             onProgress("Found ${bundleList.length()} bundles. Checking cache...")
 
@@ -319,6 +356,8 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
                 hashMap = hashMap,
                 needsScanCount = needsScan.length()
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Log.e(TAG, "Error checking local bundles", e)
             onProgress("Error: ${e.message}")
@@ -331,25 +370,29 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         cacheDir: String,
         checkResult: BundleCheckResult,
         onBundleProgress: (currentIndex: Int, total: Int, bundleName: String, message: String) -> Unit
-    ): Triple<Boolean, Int, Int> = withContext(Dispatchers.IO) {
+    ): Triple<Boolean, Int, Int> = withConnection {
+        var tempDir: File? = null
         try {
+            if (!isAvailable()) return@withConnection Triple(false, 0, 0)
             val service = ensureServiceBound()
-                ?: return@withContext Triple(false, 0, 0)
+                ?: return@withConnection Triple(false, 0, 0)
 
             val needsScan = JSONArray(checkResult.needsScanJson)
             val total = needsScan.length()
             if (total == 0) {
                 ModEngine.get().finalizeScan(outputDir) { }
-                return@withContext Triple(true, 0, 0)
+                return@withConnection Triple(true, 0, 0)
             }
 
-            val tempDir = File(cacheDir, "scan_temp").apply { mkdirs() }
-            val tempDataFile = File(tempDir, "__data")
+            val workDir = java.nio.file.Files.createTempDirectory(File(cacheDir).toPath(), "scan_temp_").toFile()
+            tempDir = workDir
+            val tempDataFile = File(workDir, "__data")
 
             var scanned = 0
             var failed = 0
             val checkpointEvery = 10
             for (i in 0 until total) {
+                currentCoroutineContext().ensureActive()
                 val bundleName = needsScan.getString(i)
                 val bundleHash = checkResult.hashMap[bundleName] ?: continue
 
@@ -376,16 +419,18 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
                     ModEngine.get().checkpointScan(outputDir)
                 }
             }
-            tempDir.deleteRecursively()
-
             onBundleProgress(total, total, "", "Saving index...")
             val (finalSuccess, _) = ModEngine.get().finalizeScan(outputDir) { msg ->
                 onBundleProgress(total, total, "", msg)
             }
             Triple(finalSuccess, scanned, failed)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Log.e(TAG, "Error scanning local bundles", e)
             Triple(false, 0, 0)
+        } finally {
+            tempDir?.deleteRecursively()
         }
     }
 }

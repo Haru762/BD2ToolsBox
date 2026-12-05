@@ -8,6 +8,9 @@ import androidx.lifecycle.viewModelScope
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
+import com.bd2toolsbox.core.python.PythonRuntime
+import com.bd2toolsbox.core.storage.BackupProvenance
+import com.bd2toolsbox.core.storage.BaselineSource
 import com.bd2toolsbox.core.storage.JvmTestStagingIdentity
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.OperationJournalStore
@@ -21,10 +24,13 @@ import com.bd2toolsbox.data.repository.PreviewCacheRepository
 import com.bd2toolsbox.feature.install.DirectMoveCommitHost
 import com.bd2toolsbox.feature.install.InstallExecutor
 import com.bd2toolsbox.feature.install.UninstallExecutor
+import com.bd2toolsbox.service.InstallService
 import com.bd2toolsbox.service.ShizukuManager
 import io.mockk.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.test.*
 import org.junit.After
 import org.junit.Assert.*
@@ -33,6 +39,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /** Real VM, staging, journal and ledger; only Android/network/Binder boundaries are replaced. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -49,6 +57,8 @@ class MoveInstallWiringTest {
     private lateinit var shared: File
     private lateinit var game: File
     private lateinit var cache: File
+    private lateinit var context: Context
+    private lateinit var backups: BundleBackupRepository
     private var beforeCopy: suspend () -> Unit = {}
     private var copyCalls = 0
 
@@ -67,9 +77,10 @@ class MoveInstallWiringTest {
         cache = temp.newFolder("external-cache")
         val files = temp.newFolder("files")
         every { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) } returns downloads
-        val context = mockk<Context>(relaxed = true)
+        context = mockk(relaxed = true)
         every { context.filesDir } returns files
         every { context.externalCacheDir } returns cache
+        every { context.cacheDir } returns temp.newFolder("internal-cache")
         every { context.getExternalFilesDir(null) } returns temp.newFolder("external-files")
         every { context.applicationContext } returns context
         repo = InstalledModRepository(context)
@@ -91,13 +102,14 @@ class MoveInstallWiringTest {
         }
         executor = InstallExecutor(repo, access)
         uninstallExecutor = UninstallExecutor(repo)
+        backups = BundleBackupRepository(context)
         vm = MainViewModel(
             SavedStateHandle(),
             context,
             character,
             ModRepository(context, character),
             repo,
-            BundleBackupRepository(context),
+            backups,
             PreviewCacheRepository(context),
             engine,
             mockk(relaxed = true),
@@ -159,6 +171,23 @@ class MoveInstallWiringTest {
     private suspend fun joinMove() { scope.coroutineContext[Job]!!.children.toList().joinAll() }
     private fun markBackupFailure() {
         field<MutableList<FailedJobInfo>>("unfinishedBackups").add(FailedJobInfo("selected", "disk full"))
+    }
+
+    private fun stubConversionBoundaries() {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        mockkObject(InstallService.Companion)
+        every { InstallService.start(context, any()) } returns true
+        every { InstallService.update(context, any(), any(), any()) } just Runs
+        every { InstallService.stop(context) } just Runs
+        every { ShizukuManager.isAvailable() } returns true
+        val output = mockk<Uri>()
+        vm = spyk(vm, recordPrivateCalls = true)
+        every { vm["saveFileToDownloads"](context, any<File>(), any<String>(), "Shared") } answers {
+            val dest = File(shared, thirdArg<String>())
+            secondArg<File>().copyTo(dest, overwrite = true)
+            output
+        }
     }
 
     private fun plantPendingRecovery() {
@@ -273,9 +302,145 @@ class MoveInstallWiringTest {
         assertFalse(vm.backupOriginals.value)
     }
 
+    private fun stubCdnRepack(): ModInfo {
+        val mod = job("selected").job.modsToInstall.single().copy(isDirectory = false)
+        field<MutableStateFlow<List<ModInfo>>>("_modsList").value = listOf(mod)
+        val modZip = temp.newFile()
+        ZipOutputStream(modZip.outputStream()).use {
+            it.putNextEntry(ZipEntry("sprite.png"))
+            it.write(byteArrayOf(1))
+        }
+        every { context.contentResolver.openInputStream(mod.uri) } answers { modZip.inputStream() }
+        val cdn = data(context.cacheDir, "selected", "CDN payload")
+        every { engine.getBundleMeta(any(), "HD", any()) } returns (mapOf("selected" to (cdn.length() to "hash")) to false)
+        every { engine.downloadBundle("selected", "HD", any(), any(), any()) } returns (true to cdn.absolutePath)
+        every { engine.restoreBundle(cdn.absolutePath, any(), any()) } answers {
+            File(secondArg<String>()).apply { parentFile!!.mkdirs(); writeText("clean game format") }
+            true to "restored"
+        }
+        every { engine.repackBundle(cdn.absolutePath, any(), any(), any(), any()) } answers {
+            File(thirdArg<String>()).writeText("modded game format")
+            true to "repacked"
+        }
+        return mod
+    }
+
+    @Test fun conversionSavesCleanCdnBackupAndKeepsForegroundUntilAutomaticCommitFinishes() = runTest(dispatcher) {
+        stubConversionBoundaries()
+        val mod = stubCdnRepack()
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        beforeCopy = {
+            entered.complete(Unit)
+            resume.await()
+        }
+
+        vm.startRepackFor(context, listOf(mod))
+        val task = scope.coroutineContext[Job]!!.children.single()
+        try {
+            val reachedCommit = select<Boolean> {
+                entered.onAwait { true }
+                task.onJoin { false }
+            }
+            assertTrue("Conversion never reached commit: ${vm.installJobs.value}", reachedCommit)
+            assertEquals(MoveState.Moving, vm.moveState.value)
+            assertEquals("clean game format", backups.backupFile("selected", "hash").readText())
+            assertEquals(BaselineSource.RESTORE_PRODUCT, backups.trustedBaseline("selected", "hash")?.source)
+            assertTrue(backups.hasVerifiedBackup("selected", "hash", forRestore = true))
+            verify(exactly = 0) { InstallService.stop(context) }
+
+            vm.clearBackups()
+            assertNotNull(vm.backupPurgeBlocker())
+            assertTrue(backups.backupFile("selected", "hash").isFile)
+        } finally {
+            resume.complete(Unit)
+            joinMove()
+        }
+        assertEquals("modded game format", File(game, "selected/hash/__data").readText())
+        assertTrue(vm.moveState.value is MoveState.Success)
+        verify(exactly = 1) { InstallService.start(context, 1) }
+        verify(exactly = 1) { InstallService.stop(context) }
+    }
+
+    @Test fun repackStillDownloadsItsBaseButPreservesAnExistingGameDirectoryBackup() = runTest(dispatcher) {
+        stubConversionBoundaries()
+        val mod = stubCdnRepack()
+        val original = temp.newFile().apply { writeText("exact game original") }
+        assertTrue(backups.saveBackup("selected", "hash", original,
+            BackupProvenance(BaselineSource.GAME_DIR, original.length())))
+
+        vm.startRepackFor(context, listOf(mod))
+        joinMove()
+
+        assertTrue(vm.moveState.value.toString(), vm.moveState.value is MoveState.Success)
+        assertEquals("exact game original", backups.backupFile("selected", "hash").readText())
+        assertEquals(BaselineSource.GAME_DIR, backups.trustedBaseline("selected", "hash")?.source)
+        assertTrue(backups.hasVerifiedBackup("selected", "hash", forRestore = true))
+        verify(exactly = 1) { engine.downloadBundle("selected", "HD", any(), any(), any()) }
+        verify(exactly = 0) { engine.restoreBundle(any(), any(), any()) }
+    }
+
+    @Test fun missingConversionOutputFailsMovePreflightWithoutPromptingForRecovery() = runTest(dispatcher) {
+        assertTrue(File(shared, "selected/hash/__data").delete())
+
+        vm.moveFilesToGame(silent = true)
+        joinMove()
+
+        assertTrue(vm.moveState.value.toString(), vm.moveState.value is MoveState.Failed)
+        assertEquals(0, copyCalls)
+        assertNull(vm.ledgerResetNotice.value)
+        assertFalse(repo.journalFile().exists())
+    }
+
+    @Test fun failedSingleModRemovalLeavesItsLedgerIntactEvenAfterAnOfflineRestoreWasStaged() = runTest(dispatcher) {
+        stubConversionBoundaries()
+        val installed = record("selected")
+        val original = temp.newFile().apply { writeText("pristine game bytes") }
+        val modified = data(game, "selected", "modified")
+        assertEquals(LedgerWrite.Written, repo.put(installed))
+        assertTrue(backups.saveBackup("selected", "hash", original,
+            BackupProvenance(BaselineSource.GAME_DIR, original.length())))
+        coEvery { ShizukuManager.listGameBundles() } returns mapOf("selected" to ("hash" to modified.length()))
+        coEvery { access.installConvertedBundle(any(), "selected") } answers {
+            assertEquals("pristine game bytes", File(firstArg<String>(), "hash/__data").readText())
+            assertEquals(installed, repo.load()[installed.modUri])
+            false to "Shizuku lost"
+        }
+
+        vm.removeModUrisFromBundle(context, "selected", setOf(installed.modUri))
+        joinMove()
+
+        assertEquals("modified", modified.readText())
+        assertEquals(mapOf(installed.modUri to installed), repo.load())
+        assertTrue(vm.moveState.value is MoveState.Failed)
+        assertTrue(repo.checkRecovery() is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
+        verify(exactly = 0) { engine.downloadBundle(any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { engine.restoreBundle(any(), any(), any()) }
+    }
+
+    @Test fun unreadableRetainedModFailsRemovalBeforeRepackOrBookkeeping() = runTest(dispatcher) {
+        stubConversionBoundaries()
+        val keep = stubCdnRepack()
+        every { context.contentResolver.openInputStream(keep.uri) } returns null
+        val keptRecord = record("selected")
+        val removedRecord = keptRecord.copy(modUri = "content://mods/remove-me")
+        assertEquals(LedgerWrite.Written, repo.putAll(listOf(keptRecord, removedRecord)))
+        val current = data(game, "selected", "both mods installed")
+
+        vm.removeModUrisFromBundle(context, "selected", setOf(removedRecord.modUri))
+        joinMove()
+
+        assertTrue(vm.installJobs.value.single().status is JobStatus.Failed)
+        assertEquals("both mods installed", current.readText())
+        assertEquals(setOf(keptRecord.modUri, removedRecord.modUri), repo.load().keys)
+        verify(exactly = 0) { engine.repackBundle(any(), any(), any(), any(), any()) }
+        assertFalse(repo.journalFile().exists())
+    }
+
     @Test fun bookkeepingFailureKeepsSourcesAndBlocksRetry() = runTest(dispatcher) {
         val failingRepo = spyk(repo)
-        every { failingRepo.putAll(any()) } returns LedgerWrite.Failed(OperationError(OperationErrorKind.IO, "disk full"))
+        every { failingRepo.recordTargetOverwrites(any()) } returns
+            LedgerWrite.Failed(OperationError(OperationErrorKind.IO, "disk full"))
         setField("installedModRepository", failingRepo)
         // T22：真正的提交走 installExecutor，它持有自己的一份仓储引用；
         // 只换 VM 的字段够不着它，必须把 executor 手里的也换成同一个故障仓储。
@@ -296,7 +461,6 @@ class MoveInstallWiringTest {
         assertTrue(repo.putAll(listOf(record("selected"), record("unrestored"))) is LedgerWrite.Written)
         jobs().value = listOf(job("selected", restore = true),
             job("unrestored", restore = true).copy(status = JobStatus.Failed("download failed", "failed")))
-        setField("pendingRecordClear", true)
         vm.moveFilesToGame()
         joinMove()
         assertTrue(vm.moveState.value.toString(), vm.moveState.value is MoveState.Success)
@@ -461,31 +625,35 @@ class MoveInstallWiringTest {
             vm.recoveryVerdict.value
         )
         assertTrue(vm.recoveryDispositions.value.isEmpty())
-        assertFalse(
-            "核对结束后必须清理 recovery-obs 观测副本目录",
-            File(cache, "recovery-obs").exists()
-        )
+        assertTrue(cache.listFiles().orEmpty().none { it.name.startsWith("recovery-obs-") })
     }
 
-    @Test fun reconciliationResolvesMismatchedUnappliedJournalAndUnblocksNewInstalls() = runTest(dispatcher) {
+    @Test fun reconciliationKeepsMismatchedJournalUntilTheUserExplicitlyDiscardsIt() = runTest(dispatcher) {
         plantPendingRecovery()
-        // 游戏目录里的文件仍是原版（上次中断并未真正替换成功，哈希与预期的新 Mod 不一致）
+        val before = repo.journalFile().readBytes()
+        field<MutableStateFlow<String?>>("_ledgerResetNotice").value = "旧提示"
         coEvery { ShizukuManager.copyGameDataForRecovery(any(), any(), any()) } coAnswers {
             val destination = File(thirdArg<String>())
             requireNotNull(destination.parentFile).mkdirs()
-            destination.writeText("ORIGINAL_UNMODIFIED_GAME_FILE")
+            destination.writeText("unmatched bytes")
             true
         }
         vm.reconcilePendingInstalls()
         joinMove()
-        assertFalse("确认未生效后必须清理中断日志以解除门禁死锁", repo.journalFile().exists())
-        assertTrue("未生效的操作不得写入虚假账本记录", repo.load().isEmpty())
-        assertEquals(
-            OperationJournalStore.RecoveryVerdict.Consistent,
-            vm.recoveryVerdict.value
-        )
+        assertArrayEquals(before, repo.journalFile().readBytes())
+        assertTrue(repo.load().isEmpty())
+        assertTrue(vm.recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
+        assertNotNull(repo.checkSubmitAllowed())
+        assertTrue(vm.ledgerResetNotice.value.orEmpty().contains("已保留操作日志"))
+
+        val checkNotice = vm.ledgerResetNotice.value
+        vm.discardPendingRecovery()
+        val discardNotice = vm.ledgerResetNotice.first { it != checkNotice }
+        assertFalse(repo.journalFile().exists())
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, vm.recoveryVerdict.value)
         assertTrue(vm.recoveryDispositions.value.isEmpty())
-        assertNull("解除死锁后必须允许新的装入提交", repo.checkSubmitAllowed())
+        assertNull(repo.checkSubmitAllowed())
+        assertTrue(discardNotice.orEmpty().contains("已清除"))
     }
 
     @Test fun finishedInstallJobsDoNotBlockPurgeAndBlockedPreviewPurgeDoesNotFakeZeroDeleteFailure() = runTest(dispatcher) {

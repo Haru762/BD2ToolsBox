@@ -34,7 +34,7 @@ def _argtype(value):
 
 
 def _make_decoder(symbol):
-    """生成一个 (data, width, height[, 额外参数...]) → RGBA bytes 的解码函数。
+    """生成一个 (data, width, height[, 额外参数...]) → BGRA bytes 的解码函数。
 
     C 侧签名统一为 (const void* data, long w, long h, void* out [, extra...])，
     out 缓冲按 w*h 个 uint32 申请。注意 decode_astc 不守这个约定，它单独实现。
@@ -54,14 +54,8 @@ def _make_decoder(symbol):
         )
         if ret != 1:
             raise RuntimeError(f"{symbol} failed with return code {ret}")
-        # 返回前做 BGRA→RGBA 通道交换：C 侧按 uint32 打包输出，小端机器
-        # 上字节序是 B,G,R,A，而 PIL/UnityPy 期望 R,G,B,A。所有压缩格式
-        # （ETC/BC/ATC/PVRTC）都有这个问题，不只是 ASTC。
-        # bytearray 扩展切片在 C 层做，比逐像素快得多。
-        _b = bytearray(out)
-        _src = bytes(out)
-        _b[0::4], _b[2::4] = _src[2::4], _src[0::4]   # swap R↔B
-        return bytes(_b)
+        # UnityPy's non-ASTC readers already consume BGRA.
+        return bytes(out)
     return decode
 
 
@@ -128,7 +122,7 @@ def _decode_astc(data, width, height, block_x, block_y):
     )
     if ret != 1:
         raise RuntimeError(f"decode_astc failed with return code {ret}")
-    # 同 _make_decoder：BGRA→RGBA 通道交换
+    # The ASTC hook, unlike the generic decoders, is consumed as RGBA.
     _b = bytearray(out)
     _src = bytes(out)
     _b[0::4], _b[2::4] = _src[2::4], _src[0::4]

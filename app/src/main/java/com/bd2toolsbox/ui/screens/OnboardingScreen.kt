@@ -1,8 +1,9 @@
 package com.bd2toolsbox.ui.screens
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -11,14 +12,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -44,18 +50,43 @@ fun OnboardingScreen(
     val pages = remember { onboardingPages() }
     val pagerState = rememberPagerState(pageCount = { pages.size })
     val scope = rememberCoroutineScope()
-    val isLast = pagerState.currentPage == pages.lastIndex
+    val currentPage = pagerState.currentPage
+    val isLast = currentPage == pages.lastIndex
+    val colors = MaterialTheme.colorScheme
 
-    Surface(modifier = Modifier.fillMaxSize()) {
-        // 全屏浮层盖过主界面，得自己避让状态栏，不然「跳过」会顶进系统栏
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-            // 跳过放在顶部右上：想读的人不会误触，不想读的人一眼就能找到
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = colors.surfaceContainerLow,
+        contentColor = colors.onSurface
+    ) {
+        // 全屏浮层自己避让系统栏和横屏时侧边的刘海。
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            lerp(colors.surfaceContainerLow, colors.primaryContainer, 0.16f),
+                            colors.surfaceContainerLow
+                        )
+                    )
+                )
+                .safeDrawingPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.End
+                    .onboardingContentWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(
+                    "使用引导",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurfaceVariant
+                )
                 TextButton(onClick = onFinish) { Text("跳过") }
             }
 
@@ -65,59 +96,93 @@ fun OnboardingScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) { index ->
-                OnboardingPage(page = pages[index], onPickFolder = onPickFolder)
+                OnboardingStepPage(page = pages[index], onPickFolder = onPickFolder)
             }
 
-            // 页码点
-            Row(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                    .onboardingContentWidth()
+                    .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                pages.indices.forEach { i ->
-                    val active = i == pagerState.currentPage
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 4.dp)
-                            .size(if (active) 10.dp else 7.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (active) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outlineVariant
-                            )
-                    )
-                }
-            }
+                OnboardingProgress(currentPage = currentPage, pageCount = pages.size)
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    // edge-to-edge 后窗口延伸到导航条后面，按钮行得自己避让，
-                    // 不然三键导航下「下一步」会被 scrim 压暗、下半截点不到
-                    .navigationBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 第一页没有「上一步」可回，留个等宽的空位免得「下一步」跳位置
-                if (pagerState.currentPage > 0) {
-                    TextButton(onClick = {
-                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                    }) { Text("上一步") }
-                } else {
-                    Spacer(Modifier.width(64.dp))
-                }
-
-                Button(
-                    onClick = {
-                        if (isLast) onFinish()
-                        else scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        if (currentPage > 0) {
+                            TextButton(onClick = {
+                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                            }) {
+                                Text("上一步", textAlign = TextAlign.Center)
+                            }
+                        }
                     }
-                ) { Text(if (isLast) "开始使用" else "下一步") }
+
+                    Button(
+                        onClick = {
+                            if (isLast) onFinish()
+                            else scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                        },
+                        modifier = Modifier
+                            .weight(1.45f)
+                            .heightIn(min = 48.dp),
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            if (isLast) "开始使用" else "下一步",
+                            modifier = Modifier.weight(1f, fill = false),
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            if (isLast) Icons.Default.Check else Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+private fun Modifier.onboardingContentWidth() = widthIn(max = 560.dp).fillMaxWidth()
+
+@Composable
+private fun OnboardingProgress(currentPage: Int, pageCount: Int) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        repeat(pageCount) { index ->
+            val active = index == currentPage
+            val width by animateDpAsState(if (active) 22.dp else 6.dp, label = "page indicator")
+            Box(
+                modifier = Modifier
+                    .size(width, 6.dp)
+                    .background(
+                        if (active) colors.primary else colors.outlineVariant,
+                        CircleShape
+                    )
+            )
+        }
+        Text(
+            "${currentPage + 1} / $pageCount",
+            modifier = Modifier
+                .padding(start = 4.dp)
+                .clearAndSetSemantics {
+                    contentDescription = "第 ${currentPage + 1} 页，共 $pageCount 页"
+                },
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurfaceVariant
+        )
     }
 }
 
@@ -193,114 +258,132 @@ private fun onboardingPages() = listOf(
 )
 
 @Composable
-private fun OnboardingPage(page: OnboardingPage, onPickFolder: () -> Unit) {
-    // 限宽 + 居中：横屏（模拟器和平板上是常态）宽度有 1920，不限的话正文会拉成
-    // 一行一米长、要点贴在最左边离标题老远，整页看着是散的。
-    // 外层 Box 负责居中，滚动挂在内层 —— 内容短时居中、长时能滚，两种都成立。
-    Box(modifier = Modifier.fillMaxSize()) {
+private fun OnboardingStepPage(page: OnboardingPage, onPickFolder: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        // 短卡居中，窄屏、横屏或大字体使内容超高时只滚动卡片区域。
         Column(
             modifier = Modifier
-                .align(Alignment.Center)
-                .widthIn(max = 560.dp)
+                .onboardingContentWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 28.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-        Spacer(Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .size(88.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                page.icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(44.dp)
-            )
-        }
-
-        Spacer(Modifier.height(24.dp))
-        Text(
-            page.title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(Modifier.height(12.dp))
-        Text(
-            page.body,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
-
-        if (page.bullets.isNotEmpty()) {
-            Spacer(Modifier.height(20.dp))
-            Column(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                shape = RoundedCornerShape(20.dp),
+                color = colors.surface,
+                contentColor = colors.onSurface,
+                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f))
             ) {
-                page.bullets.forEach { line ->
-                    Row(verticalAlignment = Alignment.Top) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .background(colors.primaryContainer, RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            Icons.Default.Check,
+                            page.icon,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp).padding(top = 2.dp)
+                            tint = colors.onPrimaryContainer,
+                            modifier = Modifier.size(28.dp)
                         )
-                        Spacer(Modifier.width(10.dp))
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            line,
-                            style = MaterialTheme.typography.bodyMedium,
-                            // 要点左对齐：居中的多行文本每行起点都不一样，扫读很累
-                            textAlign = TextAlign.Start
+                            page.title,
+                            modifier = Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold
                         )
+                        Text(
+                            page.body,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+
+                    if (page.bullets.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            page.bullets.forEach { line ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .background(colors.secondaryContainer, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = colors.onSecondaryContainer,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    Text(
+                                        line,
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (page.withFolderAction) {
+                        FilledTonalButton(
+                            onClick = onPickFolder,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = CircleShape
+                        ) {
+                            Icon(
+                                Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "现在就选一个文件夹",
+                                modifier = Modifier.weight(1f, fill = false),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+
+                    page.note?.let { note ->
+                        OnboardingNote(note)
                     }
                 }
             }
         }
+    }
+}
 
-        if (page.withFolderAction) {
-            Spacer(Modifier.height(24.dp))
-            Button(onClick = onPickFolder) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("现在就选一个文件夹")
-            }
-        }
-
-        page.note?.let {
-            Spacer(Modifier.height(20.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant,
-                        RoundedCornerShape(10.dp)
-                    )
-                    .padding(12.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                Icon(
-                    Icons.Default.Info,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp).padding(top = 1.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
-        }
+@Composable
+private fun OnboardingNote(note: String) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            Icons.Default.Info,
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            note,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant
+        )
     }
 }

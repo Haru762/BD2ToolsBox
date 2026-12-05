@@ -77,6 +77,24 @@ class ConvertedInstallStaging internal constructor(
         hashDir: String?,
         ledgerUpserts: List<LedgerRecord>,
         copySource: (File) -> Boolean,
+    ): ConvertedInstallPreparation = prepare(bundleName, hashDir, ledgerUpserts, singleFile = false, copySource = copySource)
+
+    fun prepareSingleFile(
+        bundleName: String,
+        hashDir: String?,
+        ledgerUpserts: List<LedgerRecord>,
+        copyData: (File) -> Boolean,
+    ): ConvertedInstallPreparation = prepare(bundleName, hashDir, ledgerUpserts, singleFile = true) { root ->
+        val hash = File(root, requireNotNull(hashDir))
+        hash.mkdir() && copyData(File(hash, "__data"))
+    }
+
+    private fun prepare(
+        bundleName: String,
+        hashDir: String?,
+        ledgerUpserts: List<LedgerRecord>,
+        singleFile: Boolean,
+        copySource: (File) -> Boolean,
     ): ConvertedInstallPreparation {
         // 1) 冻结账本列表，copy 前做完整目标/账本校验。
         val frozen = ledgerUpserts.toList()
@@ -124,13 +142,18 @@ class ConvertedInstallStaging internal constructor(
         }
 
         // 6) 枚举实际暂存树（拒绝链接/特殊文件），确认 __data 是普通文件。
+        val relative = "$safeHash/__data"
         val manifest = try {
-            BoundStagingTree.snapshot(lease.dir)
+            BoundStagingTree.snapshot(lease.dir) { !singleFile || it == relative }
         } catch (e: Exception) {
             return failed("暂存树枚举失败：" + e.message.orEmpty(), e, lease)
         }
-        val dataFact = manifest.files["$safeHash/__data"]
-            ?: return failed("暂存缺少普通文件 $safeHash/__data", null, lease)
+        val dataFact = manifest.files[relative]
+            ?: return failed("暂存缺少普通文件 $relative", null, lease)
+        if (singleFile && (manifest.files.keys != setOf(relative) || manifest.dirs != setOf(safeHash))) {
+            return failed("暂存包含未选择的文件或目录", null, lease)
+        }
+        if (singleFile && dataFact.size <= 0) return failed("暂存的 __data 为空", null, lease)
 
         // 7) 返回 Ready 前再核对一次所有权。
         if (!lease.stillOwned()) {

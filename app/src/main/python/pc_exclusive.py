@@ -18,6 +18,7 @@ import json
 import os
 import re
 import struct
+from collections import Counter
 
 from UnityPy.helpers import TypeTreeHelper
 TypeTreeHelper.read_typetree_boost = False
@@ -27,6 +28,9 @@ UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.22f1"
 from catalog_parser import Catalog
 import catalog_indexer
 from repacker.repacker import _validate_unityfs_header, _try_remove
+from utils.spine_binary import (
+    animation_name_spans, find_skel_after_slots_offset, find_skel_animations_offset,
+)
 
 PC_EXCLUSIVE_SCHEMA_VERSION = 1
 PC_EXCLUSIVE_CACHE_PREFIX = "pc_exclusive_targets_"
@@ -51,7 +55,6 @@ _SKEL_DEP_RE = re.compile(
     re.IGNORECASE,
 )
 _V3_CONTAINER_EXTS = frozenset({"prefab", "playable", "asset", "png"})
-_ANIM_V3_RE = re.compile(rb"([\x04-\x40])([A-Za-z0-9_]{1,60}_v3)")
 _FALLBACK_SUFFIX_CHARS = "01456789abcdefghijklmnopqrstuvwxyz"
 
 
@@ -280,180 +283,51 @@ def filter_pc_exclusive_targets(targets, include_censor_cloud=True):
 # Spine 4.1 / 4.2 二进制 .skel 动画无损提升与 AnimationReferenceAsset 同步
 # ---------------------------------------------------------------------------
 
-def _read_uvarint(buf, pos):
-    result = 0
-    shift = 0
-    while True:
-        if pos >= len(buf):
-            raise ValueError("Truncated varint in .skel")
-        b = buf[pos]
-        pos += 1
-        result |= (b & 0x7F) << shift
-        if not (b & 0x80):
-            return result, pos
-        shift += 7
-        if shift > 35:
-            raise ValueError("Invalid varint shift in .skel")
-
-
-def _read_skel_string(buf, pos):
-    n, pos = _read_uvarint(buf, pos)
-    if n == 0:
-        return None, pos
-    length = n - 1
-    end = pos + length
-    if end > len(buf):
-        raise ValueError("Truncated string in .skel")
-    return buf[pos:end].decode("utf-8", "replace"), end
-
-
-def find_skel_after_slots_offset(raw):
-    """洁净室跳过 Spine 4.1 / 4.2 二进制头部、字符串表、bones 与 slots，返回动画区前安全偏移。
-
-    在 slots 之后（constraints / skins / events / animations），所有皮肤与附件名都经顶部
-    字符串表用 varint 索引引用，只有动画名等顶层条目以内联 [len+1][ascii] 形式编码，
-    从而彻底规避把骨骼/插槽/附件名误判为动画名。
-    """
-    if len(raw) < 32:
-        raise ValueError("Buffer too small for Spine .skel")
-
-    pos = 8  # 8B binary skeleton hash
-    version, pos = _read_skel_string(raw, pos)
-    if not version or not (version.startswith("4.1") or version.startswith("4.2")):
-        raise ValueError(f"Unsupported or non-Spine version header: {version!r}")
-
-    is_42 = version.startswith("4.2")
-    # x, y, width, height (+ referenceScale in 4.2)
-    pos += 20 if is_42 else 16
-    if pos >= len(raw):
-        raise ValueError("Truncated Spine header")
-
-    nonessential = raw[pos] != 0
-    pos += 1
-    if nonessential:
-        pos += 4  # fps float
-        _, pos = _read_skel_string(raw, pos)  # imagesPath
-        _, pos = _read_skel_string(raw, pos)  # audioPath
-
-    string_count, pos = _read_uvarint(raw, pos)
-    for _ in range(string_count):
-        _, pos = _read_skel_string(raw, pos)
-
-    bone_count, pos = _read_uvarint(raw, pos)
-    for idx in range(bone_count):
-        _, pos = _read_skel_string(raw, pos)
-        if idx > 0:
-            _, pos = _read_uvarint(raw, pos)  # parent bone index
-        pos += 32  # rotation, x, y, scaleX, scaleY, shearX, shearY, length
-        if is_42:
-            pos += 2  # inherit (1B) + skinRequired (1B)
-            if nonessential:
-                pos += 4  # color RGBA
-                _, pos = _read_skel_string(raw, pos)  # icon
-                pos += 1  # visible
-        else:
-            _, pos = _read_uvarint(raw, pos)  # transform mode
-            pos += 1  # skinRequired
-            if nonessential:
-                pos += 4  # color RGBA
-
-    slot_count, pos = _read_uvarint(raw, pos)
-    for _ in range(slot_count):
-        _, pos = _read_skel_string(raw, pos)
-        _, pos = _read_uvarint(raw, pos)  # bone index
-        pos += 8  # color (4B) + darkColor (4B)
-        _, pos = _read_uvarint(raw, pos)  # attachment string ref
-        _, pos = _read_uvarint(raw, pos)  # blend mode
-        if is_42 and nonessential:
-            pos += 1  # visible
-
-    if pos > len(raw):
-        raise ValueError("Parsed offset exceeded .skel length")
-    return pos
-
-
-def _pick_backup_suffix(tail, base_bytes):
-    """挑选与原 _v3 等长（3 字节：'_v' + 1 字符）且在 tail 中不撞名的备份后缀。"""
-    for ch in _FALLBACK_SUFFIX_CHARS:
-        candidate = base_bytes + f"_v{ch}".encode("ascii")
-        token = bytes([len(candidate) + 1]) + candidate
-        if token not in tail:
-            return candidate
-    raise ValueError(f"Unable to allocate collision-free 3-byte suffix for {base_bytes!r}")
+def _encode_skel_name(name):
+    encoded = name.encode("utf-8")
+    length = len(encoded) + 1
+    prefix = bytearray()
+    while length >= 128:
+        prefix.append((length & 127) | 128)
+        length >>= 7
+    prefix.append(length)
+    return bytes(prefix) + encoded
 
 
 def patch_skel_v3_animations(raw):
-    """将 Spine .skel 二进制中的 <base>_v3 动画提升为默认 <base> 动画。
-
-    返回 (new_raw, promoted_map)，其中 promoted_map 为 {"<base>_v3": "<base>"}。
-    若无任何可提升的成对 _v3 动画，返回 (raw, {})。
-    """
-    after_slots = find_skel_after_slots_offset(raw)
-    head = raw[:after_slots]
-    tail = raw[after_slots:]
-
-    v3_names = []
-    seen = set()
-    for match in _ANIM_V3_RE.finditer(tail):
-        declared_len_plus_one = match.group(1)[0]
-        name_bytes = match.group(2)
-        if declared_len_plus_one == len(name_bytes) + 1 and name_bytes not in seen:
-            seen.add(name_bytes)
-            v3_names.append(name_bytes)
-
-    if not v3_names:
-        return raw, {}
-
-    replacements = []  # [(pos, end, new_token_bytes)]
-    promoted_map = {}
-
-    for v3_bytes in v3_names:
-        base_bytes = v3_bytes[:-3]
-        if not base_bytes:
+    """Promote an actual animation-table entry, leaving every payload byte intact."""
+    spans = animation_name_spans(raw)
+    counts = Counter(name for name, _, _ in spans)
+    used = set(counts)
+    promoted = {}
+    renamed = {}
+    for name, _, _ in spans:
+        if not name.endswith("_v3"):
             continue
-        v3_token = bytes([len(v3_bytes) + 1]) + v3_bytes
-        base_token = bytes([len(base_bytes) + 1]) + base_bytes
-
-        # 精确匹配带长度前缀的独立动画名，要求在 tail 内各自唯一命中 1 次：
-        # 注意 base_token 是 v3_token 去掉末尾 "_v3" 加上不同首字节，二者首字节不同（L+1 vs L+4），绝不互重叠！
-        v3_hits = []
-        idx = tail.find(v3_token)
-        while idx >= 0:
-            v3_hits.append(idx)
-            idx = tail.find(v3_token, idx + 1)
-
-        base_hits = []
-        idx = tail.find(base_token)
-        while idx >= 0:
-            base_hits.append(idx)
-            idx = tail.find(base_token, idx + 1)
-
-        if len(v3_hits) != 1 or len(base_hits) != 1:
+        base = name[:-3]
+        if counts[name] != 1 or counts[base] != 1 or name in renamed or base in renamed:
             continue
+        backup = next((f"{base}_v{ch}" for ch in _FALLBACK_SUFFIX_CHARS
+                       if f"{base}_v{ch}" not in used), None)
+        if backup is None:
+            raise ValueError(f"Unable to allocate backup animation name for {base!r}")
+        used.add(backup)
+        renamed[base], renamed[name] = backup, base
+        promoted[name] = base
 
-        backup_bytes = _pick_backup_suffix(tail, base_bytes)
-        backup_token = bytes([len(backup_bytes) + 1]) + backup_bytes
-        replacements.append((base_hits[0], base_hits[0] + len(base_token), backup_token))
-        replacements.append((v3_hits[0], v3_hits[0] + len(v3_token), base_token))
-        promoted_map[v3_bytes.decode("ascii")] = base_bytes.decode("ascii")
-
-    if not replacements:
+    if not renamed:
         return raw, {}
-
-    replacements.sort(key=lambda item: item[0])
-    out = bytearray(head)
+    output = bytearray()
     cursor = 0
-    for start, end, new_token in replacements:
-        if start < cursor:
-            raise ValueError("Overlapping animation token replacements in .skel")
-        out.extend(tail[cursor:start])
-        out.extend(new_token)
-        cursor = end
-    out.extend(tail[cursor:])
-
-    if len(out) != len(raw):
-        raise AssertionError(f".skel byte length drifted: {len(raw)} -> {len(out)}")
-    return bytes(out), promoted_map
+    for name, start, end in spans:
+        if name in renamed:
+            output.extend(raw[cursor:start])
+            output.extend(_encode_skel_name(renamed[name]))
+            cursor = end
+    output.extend(raw[cursor:])
+    if len(output) != len(raw):
+        raise AssertionError("Renaming Spine animations changed the total file size")
+    return bytes(output), promoted
 
 
 def _read_aligned_unity_str(buf, offset):

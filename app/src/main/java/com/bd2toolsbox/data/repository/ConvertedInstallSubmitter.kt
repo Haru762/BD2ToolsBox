@@ -2,6 +2,7 @@ package com.bd2toolsbox.data.repository
 
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
+import com.bd2toolsbox.core.storage.JournalRecoveryFactsCodec
 import com.bd2toolsbox.core.storage.JournalTarget
 import kotlinx.coroutines.CancellationException
 
@@ -54,10 +55,19 @@ class ConvertedInstallSubmitter(private val repository: InstalledModRepository) 
         target: JournalTarget,
         replaceTarget: suspend () -> Pair<Boolean, String>,
         commitLedger: () -> OperationError?
+    ): ConvertedSubmitResult = submit(operationId, target, { null }, replaceTarget, commitLedger)
+
+    suspend fun submit(
+        operationId: String,
+        target: JournalTarget,
+        validateBeforeReplace: () -> OperationError?,
+        replaceTarget: suspend () -> Pair<Boolean, String>,
+        commitLedger: () -> OperationError?
     ): ConvertedSubmitResult {
         val targets = listOf(target)
         val facts = target.recoveryFacts
-        if (facts == null || facts.expectedContentSha256.isBlank() || facts.ledgerUpserts.isEmpty()) {
+        if (facts == null || facts.ledgerUpserts.isEmpty() ||
+            JournalRecoveryFactsCodec.validateTarget(target) != null) {
             return ConvertedSubmitResult(
                 filesReplaced = false,
                 error = OperationError(
@@ -66,7 +76,7 @@ class ConvertedInstallSubmitter(private val repository: InstalledModRepository) 
                     target = target.bundleName
                 ),
                 message = "提交失败：恢复事实不完整",
-                requiresReconciliation = true
+                requiresReconciliation = false
             )
         }
 
@@ -77,7 +87,7 @@ class ConvertedInstallSubmitter(private val repository: InstalledModRepository) 
                 filesReplaced = false,
                 error = gate,
                 message = gate.message,
-                requiresReconciliation = true
+                requiresReconciliation = repository.submitBlockRequiresRecovery(gate)
             )
         }
 
@@ -92,6 +102,10 @@ class ConvertedInstallSubmitter(private val repository: InstalledModRepository) 
                     message = "产物阶段未能持久化，未触碰游戏文件：" + stagedError.message,
                     requiresReconciliation = false
                 )
+            }
+
+            validateBeforeReplace()?.let {
+                return ConvertedSubmitResult(false, it, it.message, false)
             }
 
             // ③ 写前意图必须先持久化成功，才允许真正动文件。没落盘 → 零副作用返回。

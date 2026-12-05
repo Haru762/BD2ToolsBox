@@ -1,6 +1,7 @@
 package com.bd2toolsbox.feature.update
 
 import com.bd2toolsbox.data.repository.UpdateRepository
+import com.bd2toolsbox.data.repository.UpdateApkSelection
 
 /**
  * 按设备 ABI 从发布资产里选 APK（T32）。
@@ -16,33 +17,11 @@ import com.bd2toolsbox.data.repository.UpdateRepository
 object ApkSelector {
 
     /** 设备 ABI → 资产名里可能出现的 token（按优先级）。 */
-    fun tokensFor(abi: String): List<String> = when (abi.lowercase()) {
-        "arm64-v8a", "arm64" -> listOf("arm64-v8a", "arm64")
-        "armeabi-v7a", "armeabi" -> listOf("armeabi-v7a", "armeabi")
-        "x86_64" -> listOf("x86_64")
-        "x86" -> listOf("x86")
-        else -> listOf(abi.lowercase()).filter { it.isNotBlank() }
-    }
-
-    /** token 必须作为独立片段出现：前后不能紧邻 `[a-z0-9_]`。 */
-    private fun matches(name: String, token: String): Boolean {
-        if (token.isBlank()) return false
-        val re = Regex(
-            "(?<![a-z0-9_])" + Regex.escape(token) + "(?![a-z0-9_])",
-            RegexOption.IGNORE_CASE
-        )
-        return re.containsMatchIn(name)
-    }
+    fun tokensFor(abi: String): List<String> = UpdateApkSelection.tokensFor(abi)
 
     /**
      * 选包。返回 `null` 表示**没有可用资产**（调用方必须明确失败）。
      */
-    fun select(assets: List<UpdateRepository.ApkAsset>, supportedAbis: List<String>): UpdateRepository.ApkAsset? {
-        for (abi in supportedAbis) {
-            for (token in tokensFor(abi)) {
-                assets.firstOrNull { matches(it.name, token) }?.let { return it }
-            }
-        }
-        return null
-    }
+    fun select(assets: List<UpdateRepository.ApkAsset>, supportedAbis: List<String>): UpdateRepository.ApkAsset? =
+        UpdateApkSelection.select(assets, supportedAbis)
 }

@@ -61,6 +61,16 @@ class PrefixBridgeCrossBundleTest(unittest.TestCase):
         self.assertEqual("KNOWN", r["resolutionState"])
         self.assertEqual("CUT", r["targetHash"])
 
+    def test_direct_name_wins_when_only_prefix_bridge_competes(self):
+        local = {
+            "assetToBundles": {
+                "charx.png": ["z-direct"],
+                "cutscene_charx.png": ["a-bridged"],
+            },
+        }
+        result = resolver.resolve_mod_folder(["charx.png"], local)
+        self.assertEqual("z-direct", result["targetHash"])
+
 
 class MultiBundleDisambiguationTest(unittest.TestCase):
     """案例 2：同名资产多包，优先「与兄弟文件同在」的包。"""
@@ -99,6 +109,49 @@ class MultiBundleDisambiguationTest(unittest.TestCase):
         }
         r = resolver.resolve_mod_folder(["charx.skel", "charx.atlas", "charx.png"], local)
         self.assertEqual("INVALID", r["resolutionState"])
+
+    def test_complete_pair_does_not_hide_another_matched_skeleton(self):
+        local = {
+            "assetToBundles": {
+                "charx.skel": ["A"],
+                "charx.atlas": ["A"],
+                "chary.skel.bytes": ["B"],
+            },
+        }
+        result = resolver.resolve_mod_folder(["charx.skel", "charx.atlas", "chary.skel.bytes"], local)
+        self.assertEqual("INVALID", result["resolutionState"])
+
+    def test_complete_pair_beats_incompatible_single_file_catalog_picks(self):
+        local = {
+            "assetToBundles": {
+                "charx.skel": ["idle", "complete"],
+                "charx.atlas": ["other", "complete"],
+                "charx.png": ["other", "idle"],
+                "metadata.json": ["other"],
+            },
+            "catalogAssetToBundle": {
+                "charx.skel.bytes": "idle",
+                "charx.atlas.txt": ["other"],
+            },
+        }
+        result = resolver.resolve_mod_folder(
+            ["CharX.skel.bytes", "CharX.atlas.txt", "CharX.png", "metadata.json"], local)
+        self.assertEqual("complete", result["targetHash"])
+        self.assertEqual(["CharX.png", "metadata.json"], result["unresolvedFiles"])
+        self.assertEqual({"charx.skel", "charx.atlas"},
+                         {item["resolvedAssetKey"] for item in result["resolvedTargets"]})
+
+    def test_catalog_can_break_tie_between_two_complete_pairs(self):
+        local = {
+            "assetToBundles": {
+                "charx.skel.bytes": ["A", "B"],
+                "charx.atlas.txt": ["A", "B"],
+            },
+            "catalogAssetToBundle": {"charx.atlas": "B"},
+        }
+        result = resolver.resolve_mod_folder(["charx.json", "charx.atlas"], local)
+        self.assertEqual("B", result["targetHash"])
+        self.assertEqual("CATALOG_FILTERED", result["resolvedTargets"][1]["matchStrategy"])
 
 
 if __name__ == "__main__":

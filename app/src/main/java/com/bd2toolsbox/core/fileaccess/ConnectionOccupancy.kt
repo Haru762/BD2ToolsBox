@@ -1,8 +1,5 @@
 package com.bd2toolsbox.core.fileaccess
 
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
-
 /**
  * 纯粹的占用计数（T19）：谁在用一份共享资源、最后一个用完时通知释放。
  *
@@ -14,19 +11,17 @@ import java.util.concurrent.ConcurrentHashMap
  * 调试时也能看清「到底还有谁占着」。线程安全：acquire/release 可能来自不同线程
  * （installScope 的 IO 调度线程、Main 线程的 UI 触发）。
  */
-internal class ConnectionOccupancy(private val onAllReleased: () -> Unit) {
+internal class ConnectionOccupancy(
+    private val lock: Any = Any(),
+    private val onAllReleased: () -> Unit
+) {
 
-    private val activeTokens: MutableSet<Any> =
-        Collections.newSetFromMap(ConcurrentHashMap())
+    private val activeTokens = HashSet<Any>()
 
     /** 当前占用者数量，仅供测试观察。 */
-    val activeCount: Int get() = activeTokens.size
+    val activeCount: Int get() = synchronized(lock) { activeTokens.size }
 
-    fun acquire(): Any {
-        val token = Any()
-        activeTokens.add(token)
-        return token
-    }
+    fun acquire(): Any = synchronized(lock) { Any().also { activeTokens.add(it) } }
 
     /**
      * 释放一次占用；重复释放同一个 token 是 no-op，**不**会再次触发 [onAllReleased]。
@@ -35,9 +30,8 @@ internal class ConnectionOccupancy(private val onAllReleased: () -> Unit) {
      * token 会因为集合本来就是空的而重复触发回调。
      */
     fun release(token: Any) {
-        val actuallyRemoved = activeTokens.remove(token)
-        if (actuallyRemoved && activeTokens.isEmpty()) {
-            onAllReleased()
+        synchronized(lock) {
+            if (activeTokens.remove(token) && activeTokens.isEmpty()) onAllReleased()
         }
     }
 }

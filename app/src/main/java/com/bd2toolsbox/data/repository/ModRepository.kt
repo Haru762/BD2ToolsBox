@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
+import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
 import com.bd2toolsbox.core.fileaccess.SafeArchivePaths
 import com.bd2toolsbox.core.python.PythonRuntime
 import com.bd2toolsbox.data.model.MatchStrategy
@@ -35,7 +36,7 @@ import java.util.zip.ZipInputStream
  *
  * 职责是把一个 SAF 目录树里的 mod 找出来（[discoverMods]），并把每个 mod
  * 的文件名交给 python 侧的 resolver 解析成「目标 bundle」（[scanMods]）。
- * 解析结果带磁盘缓存（mod_cache.json）：索引戳、目录时间及子文件签名都未变，
+ * 解析结果带磁盘缓存（mod_cache.json）：索引、画质、catalog 和源文件都未变，
  * 且上次已有匹配结果时才复用；未识别条目在重扫时重试。
  *
  * 缓存何时整体作废：mod → bundle 的映射来自 local_bundle_index.json（游戏
@@ -54,14 +55,12 @@ class ModRepository(
     private val characterRepository: CharacterRepository
 ) {
 
-    private val nameResolver = BundleNameResolver(context)
-
     companion object {
         private const val TAG = "ModRepository"
 
         /** mod 解析缓存的文件名与结构版本。 */
         private const val MOD_CACHE_FILENAME = "mod_cache.json"
-        private const val MOD_CACHE_SCHEMA = 2
+        private const val MOD_CACHE_SCHEMA = 3
 
         /**
          * 递归查找 mod 的最大深度（相对所选目录）。实测用户收藏里有 mod 位于
@@ -122,7 +121,8 @@ class ModRepository(
         /** 仅已转换产物：__data 字节数 */
         val dataSize: Long = 0L,
         /** 仅已转换产物：__data 的 document uri，扫描期文件头校验直接开流用 */
-        val dataUri: Uri? = null
+        val dataUri: Uri? = null,
+        val convertedModifiedAt: Long = 0L
     )
 
     // ---------------------------------------------------------------- SAF 遍历
@@ -228,9 +228,9 @@ class ModRepository(
      * 「选一个大文件夹，里面每个小文件夹是一个 mod」「大文件夹 → 合集 → mod」
      * 「直接选中单个 mod 文件夹」「选中一整个 Shared 产物目录」都能识别。
      */
-    private fun discoverMods(treeRootUri: Uri): List<DiscoveredMod> {
+    private fun discoverMods(treeRootUri: Uri, catalogHashes: Map<String, String>): List<DiscoveredMod> {
         val found = mutableListOf<DiscoveredMod>()
-        val convertedSeen = mutableSetOf<String>()
+        val converted = linkedMapOf<String, DiscoveredMod>()
         var visited = 0
 
         fun walk(
@@ -254,20 +254,26 @@ class ModRepository(
             // 已转换产物：当前目录直接躺着 __data → 这层是 hash 目录、父目录才是 bundle
             val dataFile = files.firstOrNull { it.name == "__data" }
             if (dataFile != null) {
-                if (parentDocId != null && convertedSeen.add(parentDocId)) {
-                    found.add(
-                        DiscoveredMod(
-                            uri = DocumentsContract.buildDocumentUriUsingTree(treeRootUri, parentDocId),
-                            displayName = parentName ?: dirName,
-                            lastModified = parentLastModified,
-                            isDirectory = true,
-                            fileNames = emptyList(),
-                            kind = ModKind.CONVERTED_BUNDLE,
-                            hashDir = dirName,
-                            dataSize = dataFile.size,
-                            dataUri = DocumentsContract.buildDocumentUriUsingTree(treeRootUri, dataFile.docId)
-                        )
+                if (parentDocId != null) {
+                    val label = parentName ?: dirName
+                    val candidate = DiscoveredMod(
+                        uri = DocumentsContract.buildDocumentUriUsingTree(treeRootUri, parentDocId),
+                        displayName = label,
+                        lastModified = parentLastModified,
+                        isDirectory = true,
+                        fileNames = emptyList(),
+                        kind = ModKind.CONVERTED_BUNDLE,
+                        hashDir = dirName,
+                        dataSize = dataFile.size,
+                        dataUri = DocumentsContract.buildDocumentUriUsingTree(treeRootUri, dataFile.docId),
+                        convertedModifiedAt = maxOf(dirLastModified, dataFile.lastModified)
                     )
+                    val current = converted[parentDocId]
+                    val officialHash = catalogHashes[label.substringAfterLast('/')]
+                    if (current == null || preferConvertedHash(
+                            dirName, candidate.convertedModifiedAt,
+                            requireNotNull(current.hashDir), current.convertedModifiedAt, officialHash
+                        )) converted[parentDocId] = candidate
                 }
                 return
             }
@@ -372,7 +378,7 @@ class ModRepository(
             parentName = null,
             parentLastModified = 0L
         )
-        return found
+        return found + converted.values
     }
 
     // ---------------------------------------------------------------- 扫描 + 解析
@@ -383,10 +389,15 @@ class ModRepository(
      * 返回的列表按名称排序。缓存写回是全量的（本目录扫到的 + 其他目录仍
      * 有效的……不，这里只写本目录扫到的 —— 多目录的合并在 MainViewModel 层）。
      */
-    suspend fun scanMods(dirUri: Uri): List<ModInfo> = withContext(Dispatchers.IO) {
-        val indexStamp = currentIndexStamp()
-        val cached = loadModCache()
-        nameResolver.invalidate()
+    suspend fun scanMods(dirUri: Uri): List<ModInfo> {
+        val prefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+        return scanMods(dirUri, prefs.getString("selected_quality", "HD") ?: "HD", emptyMap())
+    }
+
+    suspend fun scanMods(dirUri: Uri, quality: String, catalogHashes: Map<String, String>): List<ModInfo> = withContext(Dispatchers.IO) {
+        val cacheKey = ModCacheKey.from(context.filesDir, quality)
+        val cached = loadModCache(cacheKey)
+        val nameResolver = BundleNameResolver(context, cacheKey.quality)
         val newCache = mutableMapOf<String, ModCacheInfo>()
         val results = mutableListOf<ModInfo>()
         val pending = mutableListOf<PendingResolve>()
@@ -402,7 +413,7 @@ class ModRepository(
             }
         }
 
-        for (mod in discoverMods(dirUri)) {
+        for (mod in discoverMods(dirUri, catalogHashes)) {
             val uriString = mod.uri.toString()
 
             // 已转换产物不走 resolver：目录名即 bundle 名，名字由 BundleNameResolver 反查
@@ -440,7 +451,7 @@ class ModRepository(
                 continue
             }
 
-            val hit = cached.entries[uriString]
+            val hit = cached[uriString]
             if (hit != null && hit.lastModified == mod.lastModified &&
                 hit.sourceSignature == mod.sourceSignature &&
                 hit.resolutionState != ResolutionState.UNKNOWN
@@ -487,11 +498,11 @@ class ModRepository(
             }
         }
 
-        if (pending.isNotEmpty()) {
-            resolvePending(pending, newCache, results)
-        }
+        if (pending.isNotEmpty()) resolvePending(pending, newCache, results, cacheKey.quality)
 
-        saveModCache(newCache, indexStamp)
+        // A resolver call may refresh the catalog during this scan; don't label mixed results
+        // with the new version.
+        if (cacheKey == ModCacheKey.from(context.filesDir, quality)) saveModCache(newCache, cacheKey)
         results.sortedBy { it.name }
     }
 
@@ -499,7 +510,8 @@ class ModRepository(
     private fun resolvePending(
         pending: List<PendingResolve>,
         intoCache: MutableMap<String, ModCacheInfo>,
-        intoResults: MutableList<ModInfo>
+        intoResults: MutableList<ModInfo>,
+        quality: String
     ) {
         PythonRuntime.ensureStarted(context)
 
@@ -511,9 +523,6 @@ class ModRepository(
                 })
             }
         }
-
-        val prefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
-        val quality = prefs.getString("selected_quality", "HD") ?: "HD"
 
         val (batchSuccess, batchResults) = ModEngine.get().resolveModBatch(
             payload.toString(),
@@ -611,56 +620,38 @@ class ModRepository(
 
     // ---------------------------------------------------------------- 缓存
 
-    /** 磁盘缓存的包装：索引戳 + 条目表。旧格式（裸 map）读不进来，自动重建。 */
-    private data class ModCache(val indexStamp: Long, val entries: Map<String, ModCacheInfo>)
-
     private fun modCacheFile(): File = File(context.filesDir, MOD_CACHE_FILENAME)
 
-    /** 本地 bundle 索引的戳：索引不存在记 0。索引变了（游戏更新重扫）映射就可能变。 */
-    private fun currentIndexStamp(): Long =
-        File(context.filesDir, "local_bundle_index.json").let {
-            if (it.exists()) it.lastModified() else 0L
-        }
-
-    private fun loadModCache(): ModCache {
+    private fun loadModCache(key: ModCacheKey): Map<String, ModCacheInfo> {
         val file = modCacheFile()
-        if (!file.exists()) return ModCache(0L, emptyMap())
+        if (!file.isFile) return emptyMap()
         return try {
-            val root = Json.parseToJsonElement(file.readText()) as? JsonObject
-                ?: return ModCache(0L, emptyMap())
-            val schema = (root["schemaVersion"] as? JsonPrimitive)?.takeIf { !it.isString }
-                ?.content?.toIntOrNull()
-            if (schema != MOD_CACHE_SCHEMA) {
-                return ModCache(0L, emptyMap())
-            }
-            val stamp = (root["indexStamp"] as? JsonPrimitive)?.takeIf { !it.isString }
-                ?.content?.toLongOrNull() ?: 0L
-            if (stamp != currentIndexStamp()) return ModCache(0L, emptyMap())
-            val entries = root["entries"] as? JsonObject ?: return ModCache(0L, emptyMap())
-            ModCache(stamp, json.decodeFromJsonElement(modCacheSerializer, entries))
+            val root = Json.parseToJsonElement(file.readText()) as? JsonObject ?: return emptyMap()
+            if ((root["schemaVersion"] as? JsonPrimitive)?.content != MOD_CACHE_SCHEMA.toString() ||
+                (root["indexStamp"] as? JsonPrimitive)?.content?.toLongOrNull() != key.indexStamp ||
+                (root["quality"] as? JsonPrimitive)?.content != key.quality ||
+                (root["catalogStamp"] as? JsonPrimitive)?.content != key.catalogStamp
+            ) return emptyMap()
+            val entries = root["entries"] as? JsonObject ?: return emptyMap()
+            json.decodeFromJsonElement(modCacheSerializer, entries)
         } catch (e: Exception) {
-            e.printStackTrace()
-            ModCache(0L, emptyMap())
+            Log.w(TAG, "无法读取 Mod 解析缓存，将重新解析", e)
+            emptyMap()
         }
     }
 
-    private fun saveModCache(cache: Map<String, ModCacheInfo>, indexStamp: Long) {
+    private fun saveModCache(cache: Map<String, ModCacheInfo>, key: ModCacheKey) {
         try {
             val root = buildJsonObject {
                 put("schemaVersion", MOD_CACHE_SCHEMA)
-                put("indexStamp", indexStamp)
+                put("indexStamp", key.indexStamp)
+                put("quality", key.quality)
+                put("catalogStamp", key.catalogStamp)
                 put("entries", json.encodeToJsonElement(modCacheSerializer, cache))
             }
-            val text = root.toString()
-            val tmp = File(context.filesDir, MOD_CACHE_FILENAME + ".part")
-            tmp.writeText(text)
-            if (!tmp.renameTo(modCacheFile())) {
-                // 极少数文件系统 rename 失败，退回直写
-                modCacheFile().writeText(text)
-                tmp.delete()
-            }
+            AtomicFileWriter().write(modCacheFile()) { it.write(root.toString().toByteArray(Charsets.UTF_8)) }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w(TAG, "无法保存 Mod 解析缓存", e)
         }
     }
 
@@ -761,4 +752,25 @@ class ModRepository(
             }
         }
     }
+}
+
+internal data class ModCacheKey(val indexStamp: Long, val quality: String, val catalogStamp: String) {
+    companion object {
+        fun from(filesDir: File, quality: String): ModCacheKey {
+            val normalized = if (quality == "SD") "SD" else "HD"
+            val index = File(filesDir, "local_bundle_index.json").lastModified()
+            val catalog = BundleNameResolver.catalogFile(filesDir, normalized)
+            val catalogStamp = catalog?.let { "${it.name}:${it.length()}:${it.lastModified()}" }.orEmpty()
+            return ModCacheKey(index, normalized, catalogStamp)
+        }
+    }
+}
+
+internal fun preferConvertedHash(
+    candidateHash: String, candidateTime: Long, currentHash: String, currentTime: Long, catalogHash: String?
+): Boolean = when {
+    candidateHash == catalogHash -> currentHash != catalogHash
+    currentHash == catalogHash -> false
+    candidateTime != currentTime -> candidateTime > currentTime
+    else -> candidateHash > currentHash
 }

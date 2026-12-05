@@ -21,22 +21,24 @@
 """
 import ctypes
 import gc
-import glob
 import os
 import re
-import shutil
 import sys
 import tempfile
+import threading
 from ctypes import (POINTER, Structure, byref, c_float, c_int, c_size_t,
                     c_ubyte, c_uint, c_void_p)
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 
-from PIL import Image, ImageFile
+from PIL import Image
 
 from .json_to_skel import json_to_skel
-from resolver import SPECIAL_ILLUST_ADDRESS_TO_ASSET
-from utils.atlas_operations import parse_atlas_file
+from resolver import SPECIAL_ILLUST_ADDRESS_TO_ASSET, asset_name_candidates
+from utils.atlas_operations import (
+    _shift_bounds, atlas_page_indices, page_header_lines, page_pma, parse_atlas_file,
+)
 from utils.file_operations import find_file_case_insensitive  # noqa: F401 兼容导入
+from utils.spine_binary import spine_binary_version
 
 # 并行压缩的工人数：贴图解码吃内存，压到 CPU 数的一半、上限 4
 MAX_PARALLEL_TEXTURES = min(4, max(1, (os.cpu_count() or 4) // 2))
@@ -60,13 +62,21 @@ TEXTURE_FORMAT_RGBA32 = 4
 
 _astcenc = None          # 加载成功 = 库句柄；加载失败 = False（只试一次）
 _astcenc_types = {}
+_astcenc_lock = threading.Lock()
 
 
 def _load_astcenc():
     """懒加载 libastcenc.so 并声明用到的 C 接口。失败记 False 不重试。"""
-    global _astcenc
     if _astcenc is not None:
         return _astcenc or None
+    with _astcenc_lock:
+        if _astcenc is not None:
+            return _astcenc or None
+        return _bind_astcenc()
+
+
+def _bind_astcenc():
+    global _astcenc
     try:
         lib = ctypes.cdll.LoadLibrary("libastcenc.so")
     except OSError as e:
@@ -147,26 +157,25 @@ def compress_image_astc(image_bytes, width, height, block_x, block_y):
         return None, f"astcenc_config_init failed: {_astcenc_error(lib, status)}"
 
     context = c_void_p()
-    threads = os.cpu_count() or 1
-    status = lib.astcenc_context_alloc(byref(config), threads, byref(context))
+    # Parallelism is across images; each context only gets worker index 0.
+    status = lib.astcenc_context_alloc(byref(config), 1, byref(context))
     if status != t['SUCCESS']:
         return None, f"astcenc_context_alloc failed: {_astcenc_error(lib, status)}"
 
-    data_ptr = (c_void_p * 1)()
-    data_ptr[0] = ctypes.cast(image_bytes, c_void_p)
-    image = t['Image']()
-    image.dim_x, image.dim_y, image.dim_z = width, height, 1
-    image.data_type = t['TYPE_U8']
-    image.data = data_ptr
-
-    swizzle = t['Swizzle'](r=0, g=1, b=2, a=3)
-
-    blocks_x = (width + block_x - 1) // block_x
-    blocks_y = (height + block_y - 1) // block_y
-    buf_size = blocks_x * blocks_y * 16
-    out = (c_ubyte * buf_size)()
-
     try:
+        data_ptr = (c_void_p * 1)()
+        data_ptr[0] = ctypes.cast(image_bytes, c_void_p)
+        image = t['Image']()
+        image.dim_x, image.dim_y, image.dim_z = width, height, 1
+        image.data_type = t['TYPE_U8']
+        image.data = data_ptr
+
+        swizzle = t['Swizzle'](r=0, g=1, b=2, a=3)
+        blocks_x = (width + block_x - 1) // block_x
+        blocks_y = (height + block_y - 1) // block_y
+        buf_size = blocks_x * blocks_y * 16
+        out = (c_ubyte * buf_size)()
+
         status = lib.astcenc_compress_image(context, byref(image), byref(swizzle),
                                             out, buf_size, 0)
     finally:
@@ -206,8 +215,8 @@ def _build_file_index(working_dir):
         'modfile_stems': [], 'dir_modfiles': {}, 'all_files': []
     }
     for root, dirs, files in os.walk(working_dir):
-        dirs[:] = [d for d in dirs if d != '.old']
-        for f in files:
+        dirs[:] = sorted(d for d in dirs if d.lower() != '.old')
+        for f in sorted(files):
             lowered = f.lower()
             if lowered.endswith('.modfile') and lowered != '.modfile':
                 mf_stem = os.path.splitext(lowered)[0]
@@ -218,13 +227,14 @@ def _build_file_index(working_dir):
                 continue
             filepath = os.path.join(root, f)
             index['all_files'].append(filepath)
-            if lowered.endswith(('.skel', '.json')):
-                stem = os.path.splitext(f)[0].lower()
-                ftype = 'skel' if lowered.endswith('.skel') else 'json'
+            if lowered.endswith(('.skel', '.skel.bytes', '.json')):
+                is_json = lowered.endswith('.json')
+                stem = lowered[:lowered.rindex('.json' if is_json else '.skel')]
+                ftype = 'json' if is_json else 'skel'
                 index['skel_json'].setdefault(stem, (ftype, filepath, root))
                 index['spine_stems'].setdefault(stem, root)
-            elif lowered.endswith('.atlas'):
-                stem = os.path.splitext(f)[0].lower()
+            elif lowered.endswith(('.atlas', '.atlas.txt')):
+                stem = lowered[:lowered.rindex('.atlas')]
                 index['spine_stems'].setdefault(stem, root)
     return index
 
@@ -241,27 +251,49 @@ def _asset_objects(asset_map, target_asset_name, type_name=None):
 # Spine 贴图合并（mod 页数 > 原版时压回原页数）
 # ---------------------------------------------------------------------------
 
-def _normalize_atlas_page_headers(script: str) -> str:
+class RepackFailure(ValueError):
+    pass
+
+
+def _normalize_atlas_page_headers(script: str, asset_map=None) -> str:
     """将 .atlas 文本中的贴图页头文件名（如 Char000104.PNG）统一规范化为小写。
 
     Unity bundle 内的原版 Texture2D m_Name 均为小写，规范化页头后用户无需再手动
     把 .atlas 内引用的 .png 改成小写。
     """
-    out_lines = []
-    for line in script.splitlines(keepends=True):
-        ending = ''
-        if line.endswith('\r\n'):
-            body, ending = line[:-2], '\r\n'
-        elif line.endswith('\n') or line.endswith('\r'):
-            body, ending = line[:-1], line[-1:]
-        else:
-            body = line
-        stripped = body.strip()
-        if stripped.lower().endswith('.png') and ':' not in stripped and not body.startswith((' ', '\t')):
-            out_lines.append(stripped.lower() + ending)
-        else:
-            out_lines.append(line)
-    return ''.join(out_lines)
+    lines = script.splitlines(keepends=True)
+    for index in atlas_page_indices(lines):
+        line = lines[index]
+        name = line.strip().lstrip('\ufeff').lower()
+        if not name.endswith('.png'):
+            continue
+        if asset_map:
+            stem = os.path.basename(name.replace('\\', '/'))[:-4]
+            target = _find_texture_target(asset_map, stem)
+            if target:
+                name = target if target.endswith('.png') else target + '.png'
+        ending = line[len(line.rstrip('\r\n')):]
+        lines[index] = name + ending
+    return ''.join(lines)
+
+
+def _find_texture_target(asset_map, stem):
+    for name in asset_name_candidates(stem):
+        for candidate in (name, name + '.png'):
+            if _asset_objects(asset_map, candidate, "Texture2D"):
+                return candidate
+    return None
+
+
+_PAGE_NUMBER = r'(?:_([2-9]|[1-9]\d+))?'
+
+
+def _atlas_in_dir(directory, stem):
+    names = {name.lower(): name for name in sorted(os.listdir(directory))
+             if os.path.isfile(os.path.join(directory, name))}
+    stem = stem.lower()
+    name = names.get(f"{stem}.atlas") or names.get(f"{stem}.atlas.txt")
+    return os.path.join(directory, name) if name else None
 
 
 def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
@@ -273,19 +305,21 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
     report(f"Starting Spine asset merge for '{base_name}' in temporary directory.")
     base_lower = base_name.lower()
 
-    png_pattern = re.compile(rf'^{re.escape(base_name)}(?:_([2-9]|\d{{2,}}))?\.png$', re.IGNORECASE)
+    png_pattern = re.compile(rf'^{re.escape(base_name)}{_PAGE_NUMBER}\.png$', re.IGNORECASE)
     pngs = [os.path.join(mod_dir_path, f)
             for f in os.listdir(mod_dir_path) if png_pattern.match(f)]
-    atlas_path = (find_file_case_insensitive(mod_dir_path, f"{base_name}.atlas")
-                  or os.path.join(mod_dir_path, f"{base_name}.atlas"))
+    atlas_path = _atlas_in_dir(mod_dir_path, base_name)
 
-    if not pngs or not os.path.exists(atlas_path):
-        return "SKIPPING: Missing png or atlas files for {base} in the working directory.".replace("{base}", base_name)
+    if not pngs or not atlas_path or target_count < 1:
+        return f"Missing PNG or atlas pages for {base_name}."
 
     atlas_db, err = parse_atlas_file(atlas_path)
     if err:
         return f"FAILED: Could not parse atlas file: {err}"
-    atlas_db_lower = {k.lower(): v for k, v in atlas_db.items()}
+    atlas_db_lower = {os.path.basename(k.replace('\\', '/')).lower(): v for k, v in atlas_db.items()}
+    names = {os.path.basename(p).lower() for p in pngs}
+    if len(names) != len(pngs) or len(atlas_db_lower) != len(atlas_db) or names != atlas_db_lower.keys():
+        return f"Atlas pages do not match PNGs for {base_name}."
 
     # _2 排在 _10 前面；主图（无后缀）排最前
     def page_order(path):
@@ -297,18 +331,16 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
     pngs.sort(key=page_order)
 
     if len(pngs) <= target_count:
-        return "Merge not needed, texture count is already at or below target."
+        return None
 
-    ImageFile.LOAD_TRUNCATED_IMAGES = True
     report(f"Merging {len(pngs)} textures down to {target_count}.")
 
     # 全部先解码（要拼的图必须在内存里凑齐；坏图尽早报）
     images = {}
     try:
         for p in pngs:
-            img = Image.open(p)
-            img.load()  # 立即读全，截断图在这里就炸
-            images[os.path.basename(p).lower()] = img
+            with Image.open(p) as img:
+                images[os.path.basename(p).lower()] = img.convert('RGBA')
     except OSError as e:
         for img in images.values():
             img.close()
@@ -324,56 +356,32 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
                     for i in range(target_count)}
 
     try:
+        if any(len({page_pma(atlas_db_lower[name]) for name in group}) > 1 for group in buckets):
+            return "Cannot merge premultiplied and straight-alpha atlas pages."
         blocks = []
         for i, group in enumerate(buckets):
             if not group:
                 continue
             out_name = f"{base_lower}.png" if i == 0 else f"{base_lower}_{i + 1}.png"
 
-            base_img = images[group[0]].copy()
-            offsets = {group[0]: (0, 0)}
-            width, height = base_img.width, base_img.height
-            for other in group[1:]:
-                img = images[other]
-                offsets[other] = (width, 0)
-                width += img.width
-                height = max(height, img.height)
-                canvas = Image.new('RGBA', (width, height))
-                canvas.paste(base_img, (0, 0))
-                canvas.paste(img, offsets[other])
-                base_img.close()
-                base_img = canvas
+            page = atlas_db_lower[group[0]]
 
             out_path = os.path.join(mod_dir_path, out_name)
-            base_img.save(out_path)
-            base_img.close()
+            size = (sum(images[name].width for name in group), max(images[name].height for name in group))
+            sprite_parts = []
+            offset = 0
+            with Image.new('RGBA', size) as merged:
+                for name in group:
+                    img = images[name]
+                    merged.paste(img, (offset, 0))
+                    sprites = atlas_db_lower[name]['sprites']
+                    if sprites:
+                        sprite_parts.append(_shift_bounds(sprites, offset) if offset else sprites)
+                    offset += img.width
+                merged.save(out_path)
             report(f"Saved merged image: {out_path}")
 
-            # atlas 小节：桶里每张原图的精灵行拼一段，非首张的 bounds 右移
-            sprite_parts = []
-            filter_line = None
-            for name in group:
-                page = atlas_db_lower.get(name.lower())
-                if not page:
-                    report(f"WARNING: Missing atlas entry for {name}; skipping atlas block data during merge.")
-                    continue
-                if filter_line is None:
-                    filter_line = page['filter_line']
-                x_off, y_off = offsets[name]
-                if x_off == 0 and y_off == 0:
-                    sprite_parts.append(page['sprites'])
-                else:
-                    sprite_parts.append(_shift_bounds(page['sprites'], x_off, y_off))
-
-            if filter_line is None:
-                report(f"WARNING: No atlas blocks matched merged texture group {group}; skipping output atlas block for {out_name}.")
-                continue
-            blocks.append('\n'.join([
-                out_name,
-                f" size: {width},{height}",
-                filter_line,
-                '\n'.join(sprite_parts),
-            ]))
+            blocks.append('\n'.join([out_name, *page_header_lines(page, size), *sprite_parts]))
 
         with open(atlas_path, 'w', encoding='utf-8') as f:
             f.write('\n\n'.join(blocks))
@@ -382,35 +390,15 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
         # 删掉没进合并产物的原图（产物名与原图名可能重合，只删多余的）
         report("Cleaning up original, unmerged texture files...")
         for p in pngs:
-            if os.path.basename(p).lower() not in merged_names or os.path.basename(p) not in merged_names:
-                try:
-                    if os.path.abspath(p) != os.path.abspath(os.path.join(mod_dir_path, os.path.basename(p).lower())):
-                        os.remove(p)
-                    elif os.path.basename(p).lower() not in merged_names:
-                        os.remove(p)
-                except OSError as e:
-                    report(f"Could not delete old file {p}: {e}")
+            name = os.path.basename(p)
+            if name not in merged_names and (name.lower() not in merged_names
+                                             or not os.path.samefile(p, os.path.join(mod_dir_path, name.lower()))):
+                os.remove(p)
         return None
     finally:
         for img in images.values():
             img.close()
         del images
-
-
-def _shift_bounds(sprites, dx, dy):
-    """精灵块的 bounds 整体平移；其它行原样。解析失败的行也原样保留。"""
-    moved = []
-    for line in sprites.split('\n'):
-        s = line.strip()
-        if s.startswith('bounds:'):
-            try:
-                x, y, w, h = [int(c.strip()) for c in s.split(':', 1)[1].split(',')]
-                moved.append(f" bounds: {x + dx},{y + dy},{w},{h}")
-                continue
-            except (ValueError, IndexError):
-                pass
-        moved.append(line)
-    return '\n'.join(moved)
 
 
 # ---------------------------------------------------------------------------
@@ -431,7 +419,8 @@ def _compress_texture_worker(args):
     }
     img = flipped = None
     try:
-        img = Image.open(mod_filepath).convert("RGBA")
+        with Image.open(mod_filepath) as source:
+            img = source.convert("RGBA")
         result['width'] = img.width
         result['height'] = img.height
         # Unity 纹理行序与 PNG 相反，压之前先翻
@@ -487,197 +476,175 @@ def _write_text_asset(obj, script_text):
     data.save()
 
 
-def _replace_sprite_atlas_entries(env, png_path, modfile_stems, use_astc, report):
-    """将 png_path 贴入 SpriteAtlas 中对应的子图区域（如 bg_eventpack / pack1003_title1）。"""
-    try:
-        import unpacker  # noqa: F401 确保注册 decompress_astc_ctypes
-    except Exception:
-        pass
-    wanted_sprites = set()
-    for stem in modfile_stems:
-        wanted_sprites.add(stem.lower())
-        if stem.lower().endswith("_atlas_eventpackgui"):
-            wanted_sprites.add("bg_eventpack")
+def _replace_sprite_atlas_entries(env, replacements, use_astc, report, edited_textures):
+    """Compose all matching sprites into each atlas page before writing that page.
 
-    sprite_keys = []
-    tex_objs = {}
-    atlas_objs = []
+    ObjectReader.read() still reads the original bytes after save(), so writing
+    a page once per sprite would silently lose every edit except the last one.
+    """
+    if not replacements:
+        return False
+    wanted, aliases = {}, []
+    for png_path, stems in replacements:
+        for stem in stems:
+            if wanted.setdefault(stem, png_path) != png_path:
+                raise RepackFailure(f"Multiple mod images target SpriteAtlas sprite {stem!r}")
+            if len(_sprite_names(stem)) > 1:
+                aliases.append(stem)
+
+    import unpacker  # noqa: F401  registers the ASTC decoder used by UnityPy
+
+    matches = []
+    atlases = []
     for obj in env.objects:
-        tname = obj.type.name
-        if tname == "Texture2D":
-            tex_objs[obj.path_id] = obj
-        elif tname == "SpriteAtlas":
-            atlas_objs.append(obj)
-        elif tname == "Sprite":
-            try:
-                d = obj.read()
-                if getattr(d, "m_Name", "").lower() in wanted_sprites:
-                    sprite_keys.append((d.m_Name, d.m_RenderDataKey))
-            except Exception:
-                pass
-
-    if not sprite_keys or not atlas_objs:
+        if obj.type.name == "SpriteAtlas":
+            atlases.append(obj)
+        elif obj.type.name == "Sprite":
+            name = _peek_name(obj)
+            lower = name.lower() if name else ""
+            if lower in wanted or (lower == "bg_eventpack" and aliases):
+                data = obj.read()
+                matches.append((data.m_RenderDataKey, lower))
+    if not matches or not atlases:
         return False
 
-    edited = False
-    for sprite_name, rkey in sprite_keys:
-        for atlas_obj in atlas_objs:
-            try:
-                atlas_data = atlas_obj.read()
-                for k, v in atlas_data.m_RenderDataMap:
-                    if k != rkey:
-                        continue
-                    tex_obj = tex_objs.get(v.texture.path_id)
-                    if tex_obj is None:
-                        continue
-                    rect = v.textureRect
-                    rw, rh = int(round(rect.width)), int(round(rect.height))
-                    if rw <= 0 or rh <= 0:
-                        continue
-                    tex_data = tex_obj.read()
-                    base_img = tex_data.image.convert("RGBA")
-                    if base_img.getbbox() is None:
-                        base_img.close()
-                        report(f"Warning: Base SpriteAtlas texture '{tex_data.m_Name}' decoded empty; skipping to avoid corrupting atlas.")
-                        continue
-                    with Image.open(png_path) as raw_mod:
-                        mod_img = raw_mod.convert("RGBA")
-                        if mod_img.size != (rw, rh):
-                            mod_img = mod_img.resize((rw, rh), Image.LANCZOS)
-                    px = int(round(rect.x))
-                    py = int(round(base_img.height - rect.y - rect.height))
-                    base_img.paste(mod_img, (px, py))
-                    mod_img.close()
-                    if use_astc and _load_astcenc() is not None:
-                        flipped = base_img.transpose(Image.FLIP_TOP_BOTTOM)
-                        compressed, err = compress_image_astc(
-                            flipped.tobytes(), base_img.width, base_img.height, 4, 4)
-                        flipped.close()
-                        if compressed and not err:
-                            _write_astc_texture(tex_obj, compressed, base_img.width, base_img.height)
-                            edited = True
-                        else:
-                            _write_rgba_texture(tex_obj, base_img)
-                            edited = True
+    pages = {}
+    regions = []
+    for atlas in atlases:
+        for key, region in atlas.read().m_RenderDataMap:
+            regions.extend((sprite, region) for wanted_key, sprite in matches if key == wanted_key)
+    exact = {sprite for sprite, _ in regions if sprite in wanted}
+    for sprite, region in regions:
+        png = wanted.get(sprite)
+        if png is None:
+            fallbacks = {wanted[name] for name in aliases if name not in exact}
+            if not fallbacks:
+                continue
+            if len(fallbacks) != 1:
+                raise RepackFailure(f"Multiple mod images target SpriteAtlas sprite '{sprite}'")
+            png = fallbacks.pop()
+        tex = region.texture.deref()
+        if id(tex) in edited_textures:
+            raise RepackFailure(f"Conflicting Texture2D and SpriteAtlas edits for '{sprite}'")
+        _, edits = pages.setdefault(id(tex), (tex, []))
+        edits.append((region.textureRect, sprite, png))
+
+    for tex, regions in pages.values():
+        data = tex.read()
+        with data.image as image, image.convert('RGBA') as base:
+            if base.getbbox() is None:
+                raise RepackFailure(f"Base SpriteAtlas texture '{data.m_Name}' decoded empty")
+            for rect, sprite, png in regions:
+                width, height = round(rect.width), round(rect.height)
+                x, y = round(rect.x), round(base.height - rect.y - rect.height)
+                if width <= 0 or height <= 0 or x < 0 or y < 0 or x + width > base.width or y + height > base.height:
+                    raise RepackFailure(f"Invalid SpriteAtlas rectangle for '{sprite}'")
+                with Image.open(png) as source, source.convert('RGBA') as mod:
+                    if mod.size == (width, height):
+                        base.paste(mod, (x, y))
                     else:
-                        _write_rgba_texture(tex_obj, base_img)
-                        edited = True
-                    base_img.close()
-                    report(f"Replaced SpriteAtlas sprite '{sprite_name}' in '{tex_data.m_Name}'")
-            except Exception as e:
-                report(f"Warning: SpriteAtlas replacement failed for '{sprite_name}': {e}")
-    return edited
+                        with mod.resize((width, height), Image.LANCZOS) as resized:
+                            base.paste(resized, (x, y))
+                report(f"Replaced SpriteAtlas sprite '{sprite}' in '{data.m_Name}'")
+            if use_astc:
+                with base.transpose(Image.FLIP_TOP_BOTTOM) as flipped:
+                    compressed, error = compress_image_astc(flipped.tobytes(), base.width, base.height, 4, 4)
+                if error or not compressed:
+                    raise RepackFailure(f"SpriteAtlas ASTC failed for '{data.m_Name}': {error or 'no data'}")
+                _write_astc_texture(tex, compressed, base.width, base.height)
+            else:
+                _write_rgba_texture(tex, base)
+    return bool(pages)
+
+
+def _sprite_names(stem):
+    return (stem, 'bg_eventpack') if stem.endswith('_atlas_eventpackgui') else (stem,)
+
+
+def _peek_name(obj):
+    peek = getattr(obj, 'peek_name', None)
+    return peek() if peek else getattr(obj.read(), 'm_Name', None)
 
 
 def _detach_stream(data):
     """纹理数据改为内联后，流数据字段必须清零（否则读端还去找老偏移）。"""
-    if hasattr(data, 'm_StreamData'):
+    if getattr(data, 'm_StreamData', None) is not None:
         data.m_StreamData.offset = 0
         data.m_StreamData.size = 0
         data.m_StreamData.path = ""
 
 
 def _replace_text_assets(items, asset_map, report, edited):
-    """json→skel 与纯文本替换（都是写 TextAsset.m_Script）。
-
-    items: [(mod路径, 目标资产名, is_json)]。返回 (成功数, 修改标志)。
-    """
+    """Replace all planned TextAssets or abort the repack."""
     succeeded = 0
     for mod_filepath, target_name, is_json in items:
         mod_filename = os.path.basename(mod_filepath)
         try:
             objects = _asset_objects(asset_map, target_name, "TextAsset")
             if is_json:
-                with tempfile.NamedTemporaryFile(delete=False, suffix=".skel") as tmp:
-                    temp_path = tmp.name
-                try:
-                    json_to_skel(mod_filepath, temp_path)
-                    with open(temp_path, 'rb') as f:
-                        script = f.read().decode("utf-8", "surrogateescape")
-                finally:
-                    if os.path.exists(temp_path):
-                        os.remove(temp_path)
+                converted = {}
+                with tempfile.TemporaryDirectory(prefix='bd2-skel-') as tmp:
+                    temp_path = os.path.join(tmp, 'converted.skel')
+                    for obj in objects:
+                        version = spine_binary_version(obj.read().m_Script)
+                        if version not in converted:
+                            json_to_skel(mod_filepath, temp_path, target_version=version)
+                            with open(temp_path, 'rb') as f:
+                                converted[version] = f.read().decode("utf-8", "surrogateescape")
+                        _write_text_asset(obj, converted[version])
             else:
                 with open(mod_filepath, "rb") as f:
                     script = f.read().decode("utf-8", "surrogateescape")
-                if target_name.lower().endswith((".atlas", ".atlas.txt")):
-                    script = _normalize_atlas_page_headers(script)
-            for obj in objects:
-                _write_text_asset(obj, script)
-                edited = True
+                if target_name.endswith((".atlas", ".atlas.txt")):
+                    script = _normalize_atlas_page_headers(script, asset_map)
+                for obj in objects:
+                    _write_text_asset(obj, script)
             succeeded += len(objects)
+            edited = edited or bool(objects)
             report(f"Successfully replaced: {mod_filename} -> {len(objects)} object(s)")
-        except Exception:
-            import traceback
-            report(f"Error processing {mod_filename}: {traceback.format_exc()}")
+        except Exception as e:
+            raise RepackFailure(f"TextAsset replacement failed for '{mod_filename}': {e}") from e
     return succeeded, edited
 
 
 def _process_astc_textures(items, asset_map, report, edited):
-    """并行压缩 PNG→ASTC，完成一张写回一张（内存峰值压在几张图量级）。
+    """Keep at most one in-flight image per worker and never save partial results."""
+    workers = min(MAX_PARALLEL_TEXTURES, len(items))
+    report(f"Phase 3: ASTC compression ({len(items)} textures, {workers} workers)...")
 
-    Android 用线程池（Chaquopy 无进程 fork）；池子挂了退回串行。
-    """
-    total = len(items)
-    workers = MAX_PARALLEL_TEXTURES
-    executor_type = "Thread" if IS_ANDROID else "Process"
-    report(f"Phase 3: Parallel ASTC compression ({total} textures, {workers} {executor_type} workers)...")
-
-    block_x, block_y = 4, 4
-    worker_args = [(p, t, block_x, block_y) for p, t in items]
-    succeeded = failed = 0
-    done_count = 0
-
-    def handle(result):
-        """一个压缩结果写回 bundle（失败则记数）。返回新的 edited 标志。"""
-        nonlocal succeeded, failed
-        if not result['success']:
-            failed += 1
-            report(f"  FAILED: {os.path.basename(result['mod_filepath'])} - {result['error']}")
-            return False
+    def write_result(result):
+        name = os.path.basename(result['mod_filepath'])
+        if not result['success'] or not result['compressed_data']:
+            raise RepackFailure(f"ASTC compression failed for '{name}': {result['error'] or 'no data'}")
         try:
-            targets = _asset_objects(asset_map, result['target_asset_name'], "Texture2D")
-            for obj in targets:
-                _write_astc_texture(obj, result['compressed_data'],
-                                    result['width'], result['height'])
-            succeeded += len(targets)
-            return True
+            for obj in _asset_objects(asset_map, result['target_asset_name'], 'Texture2D'):
+                _write_astc_texture(obj, result['compressed_data'], result['width'], result['height'])
         except Exception as e:
-            failed += 1
-            report(f"  Write error {os.path.basename(result['mod_filepath'])}: {e}")
-            return False
+            raise RepackFailure(f"ASTC write failed for '{name}': {e}") from e
 
-    try:
-        from concurrent.futures import ThreadPoolExecutor as _TPE
-        from concurrent.futures import ProcessPoolExecutor as _PPE
-        ExecutorClass = _TPE if IS_ANDROID else _PPE
-        with ExecutorClass(max_workers=workers) as executor:
-            futures = {executor.submit(_compress_texture_worker, a): a for a in worker_args}
-            for future in as_completed(futures):
-                done_count += 1
-                result = future.result()
-                if handle(result):
-                    edited = True
-                del result
-                if total <= 10 or done_count == total or done_count % max(1, total // 4) == 0:
-                    report(f"  Progress: {done_count}/{total} ({100 * done_count // total}%)")
-                if done_count % 10 == 0:
-                    gc.collect()
-    except Exception as e:
-        report(f"Executor failed, falling back to sequential: {e}")
-        for a in worker_args:
-            done_count += 1
-            result = _compress_texture_worker(a)
-            if handle(result):
-                edited = True
-            del result
-            if done_count % 10 == 0:
-                gc.collect()
-
-    del worker_args
-    gc.collect()
-    report(f"  ASTC compression complete: {succeeded} success, {failed} failed")
-    return edited
+    args = iter((path, target, 4, 4) for path, target in items)
+    if workers <= 1:
+        for job in args:
+            write_result(_compress_texture_worker(job))
+    else:
+        executor_type = ThreadPoolExecutor if IS_ANDROID else ProcessPoolExecutor
+        with executor_type(max_workers=workers) as executor:
+            pending = {executor.submit(_compress_texture_worker, next(args)) for _ in range(workers)}
+            completed = 0
+            try:
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    while done:
+                        write_result(done.pop().result())
+                        completed += 1
+                        report(f"  ASTC progress: {completed}/{len(items)}")
+                        job = next(args, None)
+                        if job is not None:
+                            pending.add(executor.submit(_compress_texture_worker, job))
+            finally:
+                for future in pending:
+                    future.cancel()
+    return edited or bool(items)
 
 
 UNITYFS_SIGNATURE = b"UnityFS\x00"
@@ -756,6 +723,18 @@ def repack_bundle(original_bundle_path, modded_assets_folder, output_path,
         env = UnityPy.load(original_bundle_path)
         edited = False
 
+        report("Scanning for moddable assets...")
+        asset_map = {}
+        for obj in env.objects:
+            if obj.type.name not in ("TextAsset", "Texture2D"):
+                continue
+            try:
+                name = _peek_name(obj)
+                if name:
+                    asset_map.setdefault(name.lower(), []).append(obj)
+            except Exception as e:
+                report(f"Could not read asset name: {e}")
+
         # ---- Spine 预处理：mod 页数超出原版时先合并 ----
         report("Building file index...")
         file_index = _build_file_index(working_dir)
@@ -767,18 +746,18 @@ def repack_bundle(original_bundle_path, modded_assets_folder, output_path,
             report(f"Detected {len(spine_stems)} unique Spine mods for pre-processing: {list(spine_stems.keys())}")
             for stem, mod_dir in spine_stems.items():
                 report(f"--- Processing: {stem} ---")
-                name_pattern = re.compile(f"^{re.escape(stem)}(?:_([2-9]|\\d{{2,}}))?$", re.IGNORECASE)
-
-                original_pages = 0
-                for obj in env.objects:
-                    if obj.type.name == "Texture2D":
-                        try:
-                            if name_pattern.match(obj.read().m_Name):
-                                original_pages += 1
-                        except Exception as e:
-                            report(f"Couldn't read asset name, skipping. Error: {e}")
-
-                mod_png_pattern = re.compile(rf'^{re.escape(stem)}(?:_([2-9]|\d{{2,}}))?\.png$', re.IGNORECASE)
+                main_target = _find_texture_target(asset_map, stem)
+                target_stem = main_target or stem
+                if target_stem.endswith('.png'):
+                    target_stem = target_stem[:-4]
+                name_pattern = re.compile(rf'^{re.escape(target_stem)}{_PAGE_NUMBER}$')
+                original_pages = len({
+                    name
+                    for key, objects in asset_map.items()
+                    for name in (key[:-4] if key.endswith('.png') else key,)
+                    if name_pattern.fullmatch(name) and any(o.type.name == 'Texture2D' for o in objects)
+                })
+                mod_png_pattern = re.compile(rf'^{re.escape(stem)}{_PAGE_NUMBER}\.png$', re.IGNORECASE)
                 mod_pages = sum(1 for f in os.listdir(mod_dir) if mod_png_pattern.match(f))
                 report(f"Found {original_pages} matching textures in the original game file for {stem}.")
                 report(f"Mod has {mod_pages} textures for {stem}.")
@@ -787,76 +766,87 @@ def repack_bundle(original_bundle_path, modded_assets_folder, output_path,
                     report("Mod texture count exceeds original, starting merge process into temp directory...")
                     merge_error = _merge_spine_assets(mod_dir, stem, original_pages, report)
                     if merge_error:
-                        report(f"ERROR during merge for {stem}: {merge_error}.")
-                    else:
-                        report(f"Merge successful for {stem}.")
-                        # 合并产生了新文件，索引重建
-                        file_index = _build_file_index(working_dir)
+                        raise RepackFailure(f"Spine merge failed for '{stem}': {merge_error}")
+                    report(f"Merge successful for {stem}.")
+                    file_index = _build_file_index(working_dir)
                 else:
                     report("Texture count matches or is lower, no merge needed.")
-
-        # ---- bundle 内资产名索引 ----
-        report("Scanning for moddable assets...")
-        asset_map = {}
-        for obj in env.objects:
-            try:
-                data = obj.read()
-                name = getattr(data, 'm_Name', None)
-                if name:
-                    asset_map.setdefault(name.lower(), []).append(obj)
-            except Exception:
-                pass    # 读不出的对象跳过
 
         # ---- mod 文件分类 ----
         report("Phase 1: Categorizing mod files...")
         text_items = []      # (mod路径, 目标名, is_json)
         astc_items = []      # (mod路径, 目标名)
         rgba_items = []      # (mod路径, 目标名)
-        modfile_stems = file_index.get('modfile_stems') or []
         dir_modfiles = file_index.get('dir_modfiles') or {}
+        mod_root = os.path.abspath(working_dir)
+        sprite_inputs = {}
 
         def _modfiles_for_path(filepath):
             cur = os.path.abspath(os.path.dirname(filepath))
-            parent = os.path.abspath(os.path.dirname(cur))
-            local = (dir_modfiles.get(cur) or []) + (dir_modfiles.get(parent) or [])
-            return local if local else modfile_stems
+            while True:
+                if cur in dir_modfiles:
+                    return dir_modfiles[cur]
+                if cur == mod_root:
+                    return ()
+                cur = os.path.dirname(cur)
 
         def _resolve_texture_target(raw_stem, filepath):
-            if _asset_objects(asset_map, raw_stem, "Texture2D"):
-                return raw_stem
+            target = _find_texture_target(asset_map, raw_stem)
+            if target:
+                return target
             mapped = SPECIAL_ILLUST_ADDRESS_TO_ASSET.get(raw_stem)
-            if mapped and _asset_objects(asset_map, mapped, "Texture2D"):
-                return mapped
+            if mapped:
+                target = _find_texture_target(asset_map, mapped)
+                if target:
+                    return target
             stripped = re.sub(r'(?:\s+new|cutscene|cut|loop)$', '', raw_stem).strip()
-            if stripped != raw_stem and _asset_objects(asset_map, stripped, "Texture2D"):
-                return stripped
+            if stripped != raw_stem:
+                target = _find_texture_target(asset_map, stripped)
+                if target:
+                    return target
             for mf_stem in _modfiles_for_path(filepath):
-                if _asset_objects(asset_map, mf_stem, "Texture2D"):
-                    return mf_stem
-                mf_mapped = SPECIAL_ILLUST_ADDRESS_TO_ASSET.get(mf_stem)
-                if mf_mapped and _asset_objects(asset_map, mf_mapped, "Texture2D"):
-                    return mf_mapped
+                target = _find_texture_target(asset_map, mf_stem)
+                if target:
+                    return target
+                mapped = SPECIAL_ILLUST_ADDRESS_TO_ASSET.get(mf_stem)
+                if mapped:
+                    target = _find_texture_target(asset_map, mapped)
+                    if target:
+                        return target
             return None
 
-        seen_tex_targets = set()
+        texture_inputs = {}
         for mod_filepath in file_index['all_files']:
             filename = os.path.basename(mod_filepath)
             lowered = filename.lower()
             if lowered.endswith('.json'):
-                target = (os.path.splitext(filename)[0] + ".skel").lower()
-                if _asset_objects(asset_map, target, "TextAsset"):
-                    text_items.append((mod_filepath, target, True))
+                for target in asset_name_candidates(lowered):
+                    if target.endswith(('.skel', '.skel.bytes')) and _asset_objects(asset_map, target, "TextAsset"):
+                        text_items.append((mod_filepath, target, True))
+                        break
             elif lowered.endswith('.png'):
                 raw_stem = os.path.splitext(filename)[0].lower()
                 target = _resolve_texture_target(raw_stem, mod_filepath)
-                if target and (target == raw_stem or target not in seen_tex_targets):
-                    seen_tex_targets.add(target)
-                    (astc_items if use_astc else rgba_items).append((mod_filepath, target))
+                if target:
+                    exact = target in (raw_stem, lowered)
+                    if exact or target not in texture_inputs:
+                        texture_inputs[target] = (mod_filepath, target)
+                else:
+                    stems = _modfiles_for_path(mod_filepath)
+                    explicit = [stem for stem in stems if raw_stem in _sprite_names(stem)]
+                    for stem in explicit or (stems if len(stems) == 1 else ()):
+                        existing = sprite_inputs.get(stem)
+                        if existing is None or explicit:
+                            sprite_inputs[stem] = mod_filepath
             else:
-                target = lowered
-                if _asset_objects(asset_map, target, "TextAsset"):
-                    text_items.append((mod_filepath, target, False))
+                for target in asset_name_candidates(lowered):
+                    if _asset_objects(asset_map, target, "TextAsset"):
+                        text_items.append((mod_filepath, target, False))
+                        break
 
+        (astc_items if use_astc else rgba_items).extend(texture_inputs.values())
+        edited_textures = {id(obj) for target in texture_inputs
+                           for obj in _asset_objects(asset_map, target, 'Texture2D')}
         report(f"  - JSON animations: {sum(1 for i in text_items if i[2])}")
         report(f"  - ASTC textures: {len(astc_items)}")
         report(f"  - RGBA32 textures: {len(rgba_items)}")
@@ -873,29 +863,23 @@ def repack_bundle(original_bundle_path, modded_assets_folder, output_path,
         # ---- RGBA32 纹理（无需压缩，串行）----
         for mod_filepath, target in rgba_items:
             filename = os.path.basename(mod_filepath)
-            img = None
             try:
                 report(f"(RGBA) Processing: {filename}")
-                img = Image.open(mod_filepath).convert("RGBA")
-                for obj in _asset_objects(asset_map, target, "Texture2D"):
-                    _write_rgba_texture(obj, img)
-                    edited = True
-            except Exception:
-                import traceback
-                report(f"Error processing {filename}: {traceback.format_exc()}")
-            finally:
-                if img:
-                    img.close()
+                with Image.open(mod_filepath) as raw, raw.convert("RGBA") as img:
+                    for obj in _asset_objects(asset_map, target, "Texture2D"):
+                        _write_rgba_texture(obj, img)
+                        edited = True
+            except Exception as e:
+                raise RepackFailure(f"RGBA replacement failed for '{filename}': {e}") from e
 
         del asset_map
         gc.collect()
 
         # ---- SpriteAtlas 子图替换兜底（针对卡带/活动大厅壁纸 .modfile + textures/*.png）----
-        if not edited and modfile_stems:
-            png_files = [p for p in file_index['all_files'] if p.lower().endswith('.png')]
-            if png_files:
-                edited = _replace_sprite_atlas_entries(
-                    env, png_files[0], modfile_stems, use_astc, report)
+        if sprite_inputs:
+            sprite_replacements = [(png, (stem,)) for stem, png in sprite_inputs.items()]
+            edited = _replace_sprite_atlas_entries(
+                env, sprite_replacements, use_astc, report, edited_textures) or edited
 
         if not edited:
             msg = "No modifications were made. Check if your mod files match any assets in the bundle."
@@ -903,29 +887,36 @@ def repack_bundle(original_bundle_path, modded_assets_folder, output_path,
             return False, msg
 
         report("Saving modified game file...")
+        output_path = os.path.abspath(output_path)
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
         # 先写 .part 临时文件并自校验，通过后才 os.replace 原子覆盖到最终路径：
         # 直接覆盖写中途被杀会留半个 __data，游戏加载即闪退。
-        part_path = output_path + ".part"
+        part_path = None
         try:
-            with open(part_path, "wb") as f:
-                env.file.save(f, packer="lz4")
-        except Exception as e:
-            _try_remove(part_path)
-            return False, f"Error saving bundle: {e}"
-        valid, reason = _validate_unityfs_header(part_path)
-        if not valid:
-            _try_remove(part_path)
-            report(f"  Saved bundle failed integrity check, discarded: {reason}")
-            return False, f"Bundle validation failed after save: {reason}"
-        try:
-            os.replace(part_path, output_path)
-        except OSError as e:
-            _try_remove(part_path)
-            return False, f"Error replacing bundle: {e}"
+            try:
+                with tempfile.NamedTemporaryFile(mode="wb", dir=os.path.dirname(output_path),
+                                                 prefix=".repack-", suffix=".part", delete=False) as f:
+                    part_path = f.name
+                    env.file.save(f, packer="lz4")
+            except Exception as e:
+                return False, f"Error saving bundle: {e}"
+            valid, reason = _validate_unityfs_header(part_path)
+            if not valid:
+                report(f"  Saved bundle failed integrity check, discarded: {reason}")
+                return False, f"Bundle validation failed after save: {reason}"
+            try:
+                os.replace(part_path, output_path)
+            except OSError as e:
+                return False, f"Error replacing bundle: {e}"
+        finally:
+            if part_path is not None:
+                _try_remove(part_path)
         report("Saved successfully!")
         return True, "Repack completed successfully."
 
+    except RepackFailure as e:
+        report(str(e))
+        return False, str(e)
     except Exception:
         import traceback
         error_message = traceback.format_exc()

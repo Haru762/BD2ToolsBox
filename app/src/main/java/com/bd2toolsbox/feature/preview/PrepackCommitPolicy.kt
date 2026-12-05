@@ -35,22 +35,17 @@ object PrepackCommitPolicy {
         DISCARD
     }
 
-    private val SKEL_SUFFIXES = listOf(".skel", ".json")
-
-    private fun String.hasSuffixIn(suffixes: List<String>): Boolean =
-        suffixes.any { endsWith(it, ignoreCase = true) }
-
     /** 是否有骨架（`.skel` 或 `.json`，两都是 Unity 文本/二进制骨架）。 */
     fun hasSkeleton(fileNames: Collection<String>): Boolean =
-        fileNames.any { it.hasSuffixIn(SKEL_SUFFIXES) }
+        fileNames.any { PreviewCacheRepository.hasSkeleton(it) }
 
     /** 是否有图集。少了它只有骨架也渲染不出任何东西。 */
     fun hasAtlas(fileNames: Collection<String>): Boolean =
-        fileNames.any { it.endsWith(".atlas", ignoreCase = true) }
+        fileNames.any { PreviewCacheRepository.hasAtlas(it) }
 
-    /** 产物能否直接用于预览 —— 与 `PreviewCacheRepository.isValid` 的载荷条件一致。 */
+    /** Name-only precheck; [apply] also validates JSON content on disk. */
     fun isPreviewable(fileNames: Collection<String>): Boolean =
-        hasSkeleton(fileNames) && hasAtlas(fileNames)
+        PreviewCacheRepository.pairCandidates(fileNames).any()
 
     /**
      * 判定该把这一项怎么处理。
@@ -77,7 +72,10 @@ object PrepackCommitPolicy {
         srcSize: Long,
         decision: Decision
     ) {
-        when (decision) {
+        val validated = if (decision == Decision.COMMIT &&
+            cache.resolvePair(bundleName, hashDir, srcSize) == null
+        ) Decision.MARK_NO_PREVIEW else decision
+        when (validated) {
             Decision.COMMIT -> cache.commit(bundleName, hashDir, srcSize)
             Decision.MARK_NO_PREVIEW -> {
                 cache.delete(bundleName, hashDir, srcSize)

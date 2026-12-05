@@ -8,6 +8,7 @@ import com.bd2toolsbox.core.storage.ContentAuditResult
 import com.bd2toolsbox.core.storage.ExpectedTarget
 import com.bd2toolsbox.core.storage.InstalledLedgerStore
 import com.bd2toolsbox.core.storage.JournalEntry
+import com.bd2toolsbox.core.storage.JournalMoveFacts
 import com.bd2toolsbox.core.storage.JournalRead
 import com.bd2toolsbox.core.storage.JournalRecoveryProjection
 import com.bd2toolsbox.core.storage.JournalStage
@@ -19,6 +20,7 @@ import com.bd2toolsbox.core.storage.OperationJournalStore
 import com.bd2toolsbox.core.storage.RecoveredTargetCopy
 import com.bd2toolsbox.core.storage.TargetContentAudit
 import com.bd2toolsbox.core.storage.TargetObservation
+import com.bd2toolsbox.core.storage.TargetVerdict
 import java.security.MessageDigest
 import com.bd2toolsbox.data.model.InstalledModRecord
 import java.io.File
@@ -214,6 +216,27 @@ class InstalledModRepository(private val context: Context) {
         save(read, read.records!!.toMutableMap().apply { records.forEach { put(it.modUri, it) } })
     }
 
+    /** Replace exactly the affected bundles' ledger rows in one durable write. */
+    fun recordTargetOverwrites(overwrites: Map<String, List<LedgerRecord>>): LedgerWrite = withLock {
+        requireNoRecoveryLease()?.let { return@withLock LedgerWrite.Failed(it) }
+        if (overwrites.isEmpty()) return@withLock LedgerWrite.Written
+        val read = readForWrite()
+        if (!read.writable) return@withLock LedgerWrite.Failed(read.blocked!!)
+        val current = read.records!!.mapValues { it.value.toLedgerRecord() }
+        val merged = applyTargetOverwrites(current, overwrites)
+        if (merged == current) return@withLock unchangedWrite(read)
+        save(read, merged.mapValues { it.value.toModel() })
+    }
+
+    private fun applyTargetOverwrites(
+        current: Map<String, LedgerRecord>,
+        overwrites: Map<String, List<LedgerRecord>>
+    ): Map<String, LedgerRecord> = current.filterValues {
+        it.snapshotTargetHash !in overwrites
+    }.toMutableMap().apply {
+        overwrites.values.flatten().forEach { put(it.modUri, it) }
+    }
+
     /** 某个 bundle 上当前装着哪些 mod。装入时要把它们一起重新打包，否则会丢。 */
     fun listByTargetHash(targetHash: String): List<InstalledModRecord> = withLock {
         load().values.filter { it.snapshotTargetHash == targetHash }
@@ -328,7 +351,7 @@ class InstalledModRepository(private val context: Context) {
      */
     fun beginSubmit(operationId: String, targets: List<JournalTarget>, note: String? = null): OperationError? = withLock {
         checkSubmitAllowed()?.let { return@withLock it }
-        val error = journalStore.append(
+        val error = appendJournal(
             JournalEntry(
                 operationId = operationId,
                 stage = JournalStage.PLANNED.id,
@@ -363,7 +386,7 @@ class InstalledModRepository(private val context: Context) {
         val inflight = coordinator.operationId
         if (inflight != null) {
             return@withLock OperationError(
-                kind = OperationErrorKind.INVALID_INPUT,
+                kind = OperationErrorKind.BUSY,
                 message = "已有一次装入提交进行中（$inflight），请等它结束再试。",
                 target = journalFile().path
             )
@@ -387,6 +410,9 @@ class InstalledModRepository(private val context: Context) {
                 )
         }
     }
+
+    internal fun submitBlockRequiresRecovery(error: OperationError): Boolean =
+        error.kind == OperationErrorKind.INVALID_INPUT && error.target == journalFile().path
 
     /**
      * 释放在途租约（**只清租约状态**，不碰 journal / 账本）。
@@ -529,7 +555,7 @@ class InstalledModRepository(private val context: Context) {
     private fun requireNoRecoveryLease(): OperationError? =
         if (coordinator.recoveryOwnerToken == null) null
         else OperationError(
-            kind = OperationErrorKind.INVALID_INPUT,
+            kind = OperationErrorKind.BUSY,
             message = "正在核对上次装入，不能改账本或开始新的提交。",
             target = journalFile().path
         )
@@ -548,99 +574,99 @@ class InstalledModRepository(private val context: Context) {
         projected: JournalRecoveryProjection.Result.Pending,
         observations: List<TargetObservation>
     ): RecoveryApplyResult {
-        if (projected.operations.any { !it.hasCompleteFacts }) {
-            return RecoveryApplyResult.NotApplied(
-                OperationError(
-                    kind = OperationErrorKind.INVALID_INPUT,
-                    message = "日志缺少完整恢复事实，不能自动补账。",
-                    target = journalFile().path
-                )
-            )
+        val targets = projected.operations.flatMap { op -> op.targets.map { RecoveryTargetRef(op.operationId, it) } }
+        if (targets.none { it.target.recoveryFacts != null }) {
+            return recoveryRejected("日志缺少完整恢复事实，不能自动补账。")
         }
-        // 投影只在单个操作内核对冲突；补账前还须验证所有待恢复操作的 URI 写入一致。
-        // 完全相同的重复事实可以幂等合并，但不能按日志顺序静默覆盖不同事实。
-        val recoveryUpserts = linkedMapOf<String, LedgerRecord>()
+
+        val byBundle = mutableMapOf<String, JournalTarget>()
+        val upsertsByUri = mutableMapOf<String, LedgerRecord>()
+        for ((_, target) in targets) {
+            val previous = byBundle.put(target.bundleName, target)
+            if (previous != null && previous != target) {
+                return recoveryRejected("待恢复操作对同一个资源包的事实冲突：${target.bundleName}")
+            }
+            for (upsert in target.recoveryFacts?.ledgerUpserts.orEmpty()) {
+                val prior = upsertsByUri.put(upsert.modUri, upsert)
+                if (prior != null && prior != upsert) {
+                    return recoveryRejected("待恢复操作对同一 URI 的账本事实冲突：${upsert.modUri}")
+                }
+            }
+        }
+        val expected = targets.map { (operation, target) ->
+            ExpectedTarget(operation, target.bundleName, target.hashDir, target.recoveryFacts?.expectedContentSha256)
+        }
+        val audit = TargetContentAudit().audit(expected, observations)
+        if (audit is ContentAuditResult.NotAllMatched && audit.hasAmbiguousInput) {
+            return recoveryRejected("目标观察存在歧义：${audit.reason}。已保留操作日志。")
+        }
+        val matched = targets.zip(audit.targets).filter { (_, result) -> result.verdict == TargetVerdict.MATCH }
+        if (matched.isNotEmpty()) {
+            val current = when (val read = readLedger()) {
+                is LedgerRead.Loaded -> read.records
+                LedgerRead.Empty, LedgerRead.NotFound -> emptyMap()
+                is LedgerRead.Corrupt -> return recoveryRejected("装入记录损坏，不能安全补账：${read.reason}")
+                is LedgerRead.IoError -> return RecoveryApplyResult.NotApplied(read.error)
+            }
+            val overwrites = matched.associate { (ref, _) ->
+                ref.target.bundleName to requireNotNull(ref.target.recoveryFacts).ledgerUpserts
+            }
+            val updated = applyTargetOverwrites(current, overwrites)
+            if (updated != current) {
+                ledgerStore.save(updated)?.let { error ->
+                    recordError(error)
+                    return RecoveryApplyResult.NotApplied(error)
+                }
+            }
+            coordinator.recoveryLedgerFingerprint = ledgerFingerprint()
+        }
+        if (audit is ContentAuditResult.NotAllMatched) {
+            // A different digest does not prove the write never started. In particular, a
+            // lost Binder or an interrupted in-place write must leave the evidence intact.
+            val unverified = audit.targets.count { it.verdict == TargetVerdict.UNVERIFIED }
+            val mismatched = audit.targets.count { it.verdict == TargetVerdict.MISMATCH }
+            return recoveryRejected("已结算 ${matched.size} 个目标；有 $unverified 个无法核对、" +
+                "$mismatched 个内容与预期不符。已保留操作日志。")
+        }
         for (op in projected.operations) {
-            for (target in op.targets) {
-                for (upsert in target.recoveryFacts!!.ledgerUpserts) {
-                    val previous = recoveryUpserts[upsert.modUri]
-                    if (previous != null && previous != upsert) {
-                        return RecoveryApplyResult.NotApplied(
-                            OperationError(
-                                kind = OperationErrorKind.MALFORMED_DATA,
-                                message = "待恢复操作对同一 URI 的账本事实冲突：${upsert.modUri}",
-                                target = journalFile().path
-                            )
-                        )
-                    }
-                    recoveryUpserts[upsert.modUri] = upsert
-                }
-            }
+            val marker = journalStore.append(JournalEntry(
+                operationId = op.operationId,
+                stage = JournalStage.LEDGER_COMMITTED.id,
+                atMillis = System.currentTimeMillis(),
+                targets = emptyList(),
+                note = "content-recovery"
+            ))
+            if (marker != null) return RecoveryApplyResult.NotApplied(marker)
         }
-        val expected = projected.operations.flatMap { op ->
-            op.targets.map { target ->
-                ExpectedTarget(
-                    operationId = op.operationId,
-                    bundleName = target.bundleName,
-                    hashDir = target.hashDir,
-                    expectedSha256 = target.recoveryFacts!!.expectedContentSha256
-                )
-            }
+        val clearError = journalStore.clear()
+        if (clearError != null) return RecoveryApplyResult.NotApplied(clearError)
+        return RecoveryApplyResult.Applied(projected.operationIds)
+    }
+
+    private fun recoveryRejected(message: String) = RecoveryApplyResult.NotApplied(
+        OperationError(OperationErrorKind.INVALID_INPUT, message, target = journalFile().path)
+    )
+
+    private fun readRecoveryJournal(): JournalRead = when (val read = journalStore.read()) {
+        is JournalRead.Loaded -> try {
+            JournalRead.Loaded(read.entries.map(JournalMoveFacts::decodeRestores))
+        } catch (invalid: Exception) {
+            JournalRead.Unreadable(OperationError(
+                OperationErrorKind.MALFORMED_DATA,
+                "操作日志中的还原事实无效：${invalid.message.orEmpty()}",
+                target = journalFile().path
+            ))
         }
-        when (val audit = TargetContentAudit().audit(expected, observations)) {
-            is ContentAuditResult.NotAllMatched -> return RecoveryApplyResult.NotApplied(
-                OperationError(
-                    kind = OperationErrorKind.INVALID_INPUT,
-                    message = "目标内容未全部核对通过：${audit.reason}",
-                    target = journalFile().path
-                )
-            )
-            is ContentAuditResult.AllMatched -> {
-                val current = when (val read = readLedger()) {
-                    is LedgerRead.Loaded -> read.records.mapValues { it.value.toModel() }
-                    LedgerRead.Empty, LedgerRead.NotFound -> emptyMap()
-                    is LedgerRead.Corrupt -> return RecoveryApplyResult.NotApplied(
-                        OperationError(
-                            kind = OperationErrorKind.MALFORMED_DATA,
-                            message = "装入记录损坏，恢复拒绝把坏账本降级为空表：" + read.reason,
-                            target = file().path
-                        )
-                    )
-                    is LedgerRead.IoError -> return RecoveryApplyResult.NotApplied(read.error)
-                }
-                val merged = current.toMutableMap()
-                for (upsert in recoveryUpserts.values) {
-                    merged[upsert.modUri] = upsert.toModel()
-                }
-                val saveError = ledgerStore.save(merged.mapValues { it.value.toLedgerRecord() })
-                if (saveError != null) {
-                    recordError(saveError)
-                    return RecoveryApplyResult.NotApplied(saveError)
-                }
-                coordinator.recoveryLedgerFingerprint = ledgerFingerprint()
-                for (op in projected.operations) {
-                    val marker = journalStore.append(
-                        JournalEntry(
-                            operationId = op.operationId,
-                            stage = JournalStage.LEDGER_COMMITTED.id,
-                            atMillis = System.currentTimeMillis(),
-                            targets = op.targets,
-                            note = "content-recovery"
-                        )
-                    )
-                    coordinator.recoveryJournalFingerprint = journalFingerprint()
-                    if (marker != null) {
-                        return RecoveryApplyResult.NotApplied(marker)
-                    }
-                }
-                val clearError = journalStore.clear()
-                coordinator.clearRecoveryLease()
-                if (clearError != null) {
-                    return RecoveryApplyResult.NotApplied(clearError)
-                }
-                return RecoveryApplyResult.Applied(projected.operationIds)
-            }
+        else -> read
+    }
+
+    private fun appendJournal(entry: JournalEntry): OperationError? {
+        val encoded = try {
+            JournalMoveFacts.encodeRestores(entry)
+        } catch (invalid: IllegalArgumentException) {
+            return OperationError(OperationErrorKind.INVALID_INPUT, "还原事实无效：${invalid.message.orEmpty()}")
         }
+        return journalStore.append(encoded)
     }
 
     /**
@@ -728,7 +754,7 @@ class InstalledModRepository(private val context: Context) {
                 )
             )
         }
-        val entries = when (val read = journalStore.read()) {
+        val entries = when (val read = readRecoveryJournal()) {
             is JournalRead.Loaded -> read.entries
             JournalRead.Absent -> return@withLock RecoveryApplyResult.NotApplied(
                 OperationError(
@@ -763,7 +789,7 @@ class InstalledModRepository(private val context: Context) {
     }
 
     fun pendingRecoveryTargets(): List<RecoveryTargetRef> = withLock {
-        when (val read = journalStore.read()) {
+        when (val read = readRecoveryJournal()) {
             is JournalRead.Loaded -> when (val projected = JournalRecoveryProjection.project(read.entries)) {
                 is JournalRecoveryProjection.Result.Pending -> projected.operations.flatMap { op ->
                     op.targets.map { RecoveryTargetRef(op.operationId, it) }
@@ -960,7 +986,7 @@ class InstalledModRepository(private val context: Context) {
     }
 
     private fun appendStage(stage: JournalStage, targets: List<JournalTarget>, note: String?): OperationError? {
-        val error = journalStore.append(
+        val error = appendJournal(
             JournalEntry(
                 operationId = coordinator.operationId ?: UNKNOWN_OPERATION,
                 stage = stage.id,

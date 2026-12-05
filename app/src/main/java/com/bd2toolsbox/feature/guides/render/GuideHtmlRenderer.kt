@@ -20,7 +20,23 @@ object GuideHtmlRenderer {
 
     /** 深色覆盖：与 app 的深色主题语义色对齐。 */
     private val DARK_CSS = """
-        :root { color-scheme: dark; }
+        :root {
+            color-scheme: dark;
+            --wiki-page: transparent;
+            --wiki-text: #E6E1E5;
+            --wiki-card: #1C272E;
+            --wiki-soft: #26363E;
+            --wiki-line: #42555E;
+            --wiki-muted: #A8BDC4;
+            --wiki-link: #A8C7FA;
+            --wiki-accent: #A7E4DB;
+            --wiki-on-accent: #102B2D;
+            --wiki-gold: #F4CC79;
+            --wiki-gold-bg: #3F3423;
+            --wiki-board: #25353E;
+            --wiki-modal: #192229;
+            --wiki-ink-dark: #C6E1E8;
+        }
         body { color:#E6E1E5 !important; background:transparent !important; }
         a { color:#A8C7FA !important; }
         hr { border-top-color:#49454F !important; }
@@ -75,9 +91,24 @@ object GuideHtmlRenderer {
         code, pre { background:#2B2930 !important; color:#E6E1E5 !important; }
     """.trimIndent()
 
-    /** 浅色：只声明 `color-scheme`，避免表单控件/滚动条与页面底色打架。 */
+    /** 浅色：声明 `color-scheme` 和主题变量，不覆盖旧缓存的正文颜色。 */
     private val LIGHT_CSS = """
-        :root { color-scheme: light; }
+        :root {
+            color-scheme: light;
+            --wiki-page: transparent;
+            --wiki-text: #1B292D;
+            --wiki-card: #FFFFFF;
+            --wiki-soft: #EAF1EF;
+            --wiki-line: #CBDAD7;
+            --wiki-muted: #536970;
+            --wiki-link: #125C69;
+            --wiki-accent: #165C62;
+            --wiki-on-accent: #FFFFFF;
+            --wiki-gold: #815014;
+            --wiki-gold-bg: #FFF2D7;
+            --wiki-board: #E4EDEB;
+            --wiki-modal: #F5F9F7;
+        }
     """.trimIndent()
 
     /**

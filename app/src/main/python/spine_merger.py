@@ -7,14 +7,13 @@ bounds 整体右移。原文件全部搬进 .old 子目录备份，可随时还�
 atlas 的解析复用 utils.atlas_operations（与 repacker 共用同一个解析器，
 不再各养一份）。
 """
-import glob
 import os
 import re
 import shutil
 
 from PIL import Image
 
-from utils.atlas_operations import parse_atlas_file
+from utils.atlas_operations import _shift_bounds, page_header_lines, page_pma, parse_atlas_file
 
 # 返回给上层的结论字符串（界面直接展示，保持原文）
 NO_ATLAS = "SKIPPING: No .atlas file found."
@@ -22,18 +21,22 @@ NO_OPERATIONS = "SKIPPING: No image operations to perform."
 ATLAS_UNPARSABLE = "FAILED: Could not parse atlas file."
 
 
-def _sorted_page_images(mod_dir, prefix, report):
+def _sorted_page_images(mod_dir, prefix, report, atlas_names=None):
     """列出这组贴图的所有 png，按「主图在前、_N 按编号」排序。
 
-    排不进任何一类的（前缀碰巧相同的杂图）沉底，保持 glob 原序。
+    排不进任何一类的（前缀碰巧相同的杂图）沉底。
     """
-    names = [os.path.basename(p) for p in glob.glob(os.path.join(mod_dir, f'{prefix}*.png'))]
+    prefix_lower = prefix.lower()
+    names = [name for name in os.listdir(mod_dir)
+             if name.lower().endswith('.png') and os.path.isfile(os.path.join(mod_dir, name))
+             and (name.lower() in atlas_names if atlas_names is not None
+                  else name.lower().startswith(prefix_lower))]
 
     def order(name):
-        if name == f"{prefix}.png":
-            return 1
-        m = re.search(r'_(\d+)\.png$', name)
-        return int(m.group(1)) if m else float('inf')
+        if name.lower() == f"{prefix_lower}.png":
+            return (0, 0, name)
+        m = re.search(r'_(\d+)\.png$', name, re.IGNORECASE)
+        return (1, int(m.group(1)) if m else float('inf'), name)
 
     names.sort(key=order)
     report(f"  Found and sorted {len(names)} image files: {names}")
@@ -61,42 +64,39 @@ def _plan(pages, prefix):
     return plan
 
 
-def _shift_bounds(sprites, offset):
-    """精灵行的 bounds 整体右移 offset 像素；不是 bounds 或解析不了的行原样保留。"""
-    moved = []
-    for line in sprites.split('\n'):
-        s = line.strip()
-        if s.startswith('bounds:'):
-            try:
-                x, y, w, h = [int(c.strip()) for c in s.split(':', 1)[1].split(',')]
-                moved.append(f" bounds: {x + offset},{y},{w},{h}")
-                continue
-            except (ValueError, IndexError):
-                pass
-        moved.append(line)
-    return '\n'.join(moved)
-
-
 def run(mod_dir_path, progress_callback=print):
     """就地处理一个 mod 目录，返回给用户看的结论字符串。"""
     report = progress_callback if progress_callback else print
     report(f"\n--- Processing Mod Directory: {mod_dir_path} ---")
 
-    atlas_candidates = glob.glob(os.path.join(mod_dir_path, '*.atlas'))
+    atlas_candidates = sorted(
+        name for name in os.listdir(mod_dir_path)
+        if name.lower().endswith(('.atlas', '.atlas.txt'))
+        and os.path.isfile(os.path.join(mod_dir_path, name))
+    )
     if not atlas_candidates:
         return NO_ATLAS
-    atlas_path = atlas_candidates[0]
-    prefix = os.path.splitext(os.path.basename(atlas_path))[0]
-
-    pages = _sorted_page_images(mod_dir_path, prefix, report)
-    plan = _plan(pages, prefix)
-    if not plan:
-        return NO_OPERATIONS
+    atlas_name = atlas_candidates[0]
+    atlas_path = os.path.join(mod_dir_path, atlas_name)
+    prefix = atlas_name[:atlas_name.lower().rindex('.atlas')]
 
     atlas_db, err = parse_atlas_file(atlas_path)
     if not atlas_db:
         report(f"  FATAL: {err or 'empty atlas'}")
         return ATLAS_UNPARSABLE
+    by_basename = {os.path.basename(name.replace('\\', '/')).lower(): value
+                   for name, value in atlas_db.items()}
+    pages = _sorted_page_images(mod_dir_path, prefix, report, atlas_names=by_basename)
+    if not pages:
+        return NO_OPERATIONS
+    if len(pages) != len(atlas_db) or len(by_basename) != len(atlas_db) \
+            or {name.lower() for name in pages} != by_basename.keys():
+        report("  FATAL: Atlas pages do not match the PNG files.")
+        return ATLAS_UNPARSABLE
+    plan = _plan(pages, prefix)
+    if any(len({page_pma(by_basename[name.lower()]) for name in sources}) > 1
+           for sources, _ in plan):
+        return "FAILED: Cannot merge premultiplied and straight-alpha atlas pages."
 
     # 原件（atlas + 全部贴图）搬进 .old 备份
     old_dir = os.path.join(mod_dir_path, ".old")
@@ -116,36 +116,27 @@ def run(mod_dir_path, progress_callback=print):
         if len(sources) == 1:
             # 单张：原样复制；atlas 小节照搬（页大小沿用原值）
             shutil.copy(os.path.join(old_dir, sources[0]), out_path)
-            page = atlas_db.get(sources[0])
-            if page:
-                blocks.append('\n'.join(
-                    [output, page['size_line'], page['filter_line'], page['sprites']]))
+            page = by_basename[sources[0].lower()]
+            blocks.append('\n'.join([output, *page_header_lines(page), page['sprites']]))
             continue
 
         first, second = sources
-        img1 = Image.open(os.path.join(old_dir, first))
-        img2 = Image.open(os.path.join(old_dir, second))
-        w1, h1 = img1.size
-        w2, h2 = img2.size
-        merged = Image.new('RGBA', (w1 + w2, max(h1, h2)))
-        merged.paste(img1, (0, 0))
-        merged.paste(img2, (w1, 0))
-        merged.save(out_path)
+        with Image.open(os.path.join(old_dir, first)) as img1, \
+                Image.open(os.path.join(old_dir, second)) as img2:
+            w1, h1 = img1.size
+            w2, h2 = img2.size
+            size = w1 + w2, max(h1, h2)
+            with Image.new('RGBA', size) as merged:
+                merged.paste(img1.convert('RGBA'), (0, 0))
+                merged.paste(img2.convert('RGBA'), (w1, 0))
+                merged.save(out_path)
 
-        p1, p2 = atlas_db.get(first), atlas_db.get(second)
-        if not p1 or not p2:
-            continue    # atlas 里没有对应小节：图照拼，小节跳过
-        blocks.append('\n'.join([
-            output,
-            f" size: {w1 + w2},{max(h1, h2)}",
-            p1['filter_line'],
-            p1['sprites'],
-            _shift_bounds(p2['sprites'], w1),
-        ]))
+        p1, p2 = by_basename[first.lower()], by_basename[second.lower()]
+        sprites = [s for s in (p1['sprites'], _shift_bounds(p2['sprites'], w1)) if s]
+        blocks.append('\n'.join([output, *page_header_lines(p1, size), *sprites]))
 
-    final_atlas = os.path.join(mod_dir_path, f"{prefix}.atlas")
-    report(f"  Writing final atlas file to: {final_atlas}")
-    with open(final_atlas, 'w') as f:
+    report(f"  Writing final atlas file to: {atlas_path}")
+    with open(atlas_path, 'w', encoding='utf-8') as f:
         f.write('\n\n'.join(blocks))
 
     return f"Successfully merged files in {mod_dir_path}"

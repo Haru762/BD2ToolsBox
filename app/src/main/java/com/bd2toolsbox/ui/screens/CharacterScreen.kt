@@ -1,5 +1,6 @@
 package com.bd2toolsbox.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -8,15 +9,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,7 +80,9 @@ fun CharacterScreen(
     filter: CharacterFilter,
     onPickCharacter: (String) -> Unit,
     avatarSyncFailed: Boolean = false,
-    onRetryAvatarSync: () -> Unit = {}
+    onRetryAvatarSync: () -> Unit = {},
+    pcExclusiveActiveCount: Int = 0,
+    onOpenPcExclusive: (() -> Unit)? = null
 ) {
     val meta = rememberUiRepositories().characterMetaRepository()
 
@@ -95,79 +99,164 @@ fun CharacterScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 筛选原先是这里的一整行 chip，已收进顶栏的筛选图标（点开是二级菜单）——
-        // 六个 chip 占掉一行高度，而它们并非每次都要改。
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val playable = remember(shown) { shown.filterNot { it.isNpc } }
+    val npc = remember(shown) { shown.filter { it.isNpc } }
+    val letters = remember(shown) { shown.map { initialOf(it.name) }.distinct() }
+    val showIndex = letters.size > 1
+    val bannerCount = if (onOpenPcExclusive != null) 1 else 0
 
-        // 这里必须用 if/else 而不是「空就 return@Column」：在 Composable 的 lambda 里提前
-        // 返回会让 slot table 的 group 无法正确闭合，实测直接崩在
-        // SlotTableKt.key（ArrayIndexOutOfBoundsException）。
-        if (shown.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    when (filter) {
-                        CharacterFilter.HAS_MODS -> "还没有任何 mod\n选好 mod 文件夹后会自动归到各角色下"
-                        CharacterFilter.INSTALLED -> "还没有生效中的 mod"
-                        CharacterFilter.MALE -> "没有匹配的男性角色"
-                        CharacterFilter.FEMALE -> "没有匹配的女性角色"
-                        CharacterFilter.COLLAB -> "没有匹配的联动角色"
-                        else -> "角色表读取失败，请重启应用重试"
-                    },
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(end = if (showIndex) 24.dp else 0.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (onOpenPcExclusive != null) {
+                item(key = "pc-exclusive-banner") {
+                    PcExclusiveBanner(activeCount = pcExclusiveActiveCount, onClick = onOpenPcExclusive)
+                }
             }
-        } else {
-            val listState = rememberLazyListState()
-            val scope = rememberCoroutineScope()
-            // NPC（商店/路人）不参与可玩角色的首字母混排，从整份里拆出来单独沉底：
-            // 数据层已按「可玩在前、NPC 在后」排好序，这里只按 isNpc 切成两段渲染
-            val playable = remember(shown) { shown.filterNot { it.isNpc } }
-            val npc = remember(shown) { shown.filter { it.isNpc } }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Row(Modifier.fillMaxSize()) {
-                    LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
-                        items(playable, key = { "playable:${it.name}" }) { entry ->
-                            CharacterRow(entry = entry, onClick = { onPickCharacter(entry.name) })
-                            HorizontalDivider()
-                        }
-                        // 分区头独立占一格（key 固定，与角色名不会撞）；有 NPC 才插，免得空头占高度
-                        if (npc.isNotEmpty()) {
-                            item(key = "npc-header") {
-                                Text(
-                                    "NPC（非可玩角色）",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp)
-                                )
-                            }
-                            items(npc, key = { "npc:${it.name}" }) { entry ->
-                                CharacterRow(entry = entry, onClick = { onPickCharacter(entry.name) })
-                                HorizontalDivider()
-                            }
-                        }
+            if (shown.isEmpty()) {
+                item(key = "empty-characters") {
+                    Box(
+                        modifier = if (onOpenPcExclusive == null) Modifier.fillParentMaxSize()
+                        else Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            when (filter) {
+                                CharacterFilter.HAS_MODS -> "还没有任何 mod\n选好 mod 文件夹后会自动归到各角色下"
+                                CharacterFilter.INSTALLED -> "还没有生效中的 mod"
+                                CharacterFilter.MALE -> "没有匹配的男性角色"
+                                CharacterFilter.FEMALE -> "没有匹配的女性角色"
+                                CharacterFilter.COLLAB -> "没有匹配的联动角色"
+                                else -> "角色表读取失败，请重启应用重试"
+                            },
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    // 95 个角色靠手划太慢，右侧给一条首字母索引
-                    AlphabetIndex(
-                        letters = remember(shown) { shown.map { initialOf(it.name) }.distinct() },
-                        onPick = { letter ->
-                            var target = playable.indexOfFirst { initialOf(it.name) == letter }
-                            // 该首字母只在 NPC 分区出现时，去 npc 段里找；渲染序列里 npc 段
-                            // 前有 header 占了 1 格，下标要加 playable.size + 1 才指得准
-                            if (target < 0) {
-                                val i = npc.indexOfFirst { initialOf(it.name) == letter }
-                                if (i >= 0) target = playable.size + 1 + i
-                            }
-                            if (target >= 0) scope.launch { listState.animateScrollToItem(target) }
-                        }
+                }
+            }
+            items(playable, key = { "playable:${it.name}" }) { entry ->
+                CharacterRow(entry = entry, onClick = { onPickCharacter(entry.name) })
+            }
+            if (npc.isNotEmpty()) {
+                item(key = "npc-header") {
+                    Text(
+                        "NPC（非可玩角色）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp, top = 8.dp)
                     )
                 }
-
-                // 整趟预取都没拿到图时才出现，压在列表正中：一片灰人形图标总得有个说法。
-                // 它只画不拦：底下的列表照常滚、照常点，已缓存的头像也照常显示在四周。
-                if (avatarSyncFailed) {
-                    AvatarSyncHint(onRetry = onRetryAvatarSync)
+                items(npc, key = { "npc:${it.name}" }) { entry ->
+                    CharacterRow(entry = entry, onClick = { onPickCharacter(entry.name) })
                 }
+            }
+        }
+
+        if (showIndex) {
+            val activeLetter by remember(listState, playable, npc, bannerCount) {
+                derivedStateOf {
+                    val index = (listState.firstVisibleItemIndex - bannerCount).coerceAtLeast(0)
+                    val entry = if (index < playable.size) {
+                        playable[index]
+                    } else {
+                        npc.getOrNull((index - playable.size - 1).coerceAtLeast(0))
+                    }
+                    entry?.let { initialOf(it.name) }
+                }
+            }
+            AlphabetIndex(
+                letters = letters,
+                activeLetter = activeLetter,
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp, top = 12.dp, bottom = 12.dp),
+                onPick = { letter ->
+                    var target = playable.indexOfFirst { initialOf(it.name) == letter }
+                    // NPC 前还有独立的分区标题；PC 横幅则在两个分区之前。
+                    if (target < 0) {
+                        val i = npc.indexOfFirst { initialOf(it.name) == letter }
+                        if (i >= 0) target = playable.size + 1 + i
+                    }
+                    if (target >= 0) scope.launch { listState.animateScrollToItem(target + bannerCount) }
+                }
+            )
+        }
+        if (shown.isNotEmpty() && avatarSyncFailed) {
+            AvatarSyncHint(onRetry = onRetryAvatarSync)
+        }
+    }
+}
+
+// 保留旧调用的尾随 lambda 指向头像重试。
+@Composable
+fun CharacterScreen(
+    entries: List<CharacterEntry>,
+    filter: CharacterFilter,
+    onPickCharacter: (String) -> Unit,
+    avatarSyncFailed: Boolean = false,
+    onRetryAvatarSync: () -> Unit = {}
+) {
+    CharacterScreen(
+        entries = entries,
+        filter = filter,
+        onPickCharacter = onPickCharacter,
+        avatarSyncFailed = avatarSyncFailed,
+        onRetryAvatarSync = onRetryAvatarSync,
+        pcExclusiveActiveCount = 0,
+        onOpenPcExclusive = null
+    )
+}
+
+@Composable
+private fun PcExclusiveBanner(activeCount: Int, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val active = activeCount > 0
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.primaryContainer,
+        contentColor = colors.onPrimaryContainer,
+        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.22f))
+    ) {
+        Row(
+            modifier = Modifier
+                .background(Brush.horizontalGradient(listOf(colors.primaryContainer, colors.secondaryContainer)))
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    "✨ 官方 PC 独占与反和谐",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    if (active) "已生效 $activeCount 项 · 点击管理或还原"
+                    else "一键启用 v2.40 官方 _v3 无遮挡动画与去迷雾",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = colors.primary,
+                contentColor = colors.onPrimary
+            ) {
+                Text(
+                    if (active) "管理 ▸" else "开启 ▸",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
             }
         }
     }
@@ -216,84 +305,114 @@ private fun initialOf(name: String): Char {
     return if (c.isLetter()) c.uppercaseChar() else '#'
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CharacterRow(entry: CharacterEntry, onClick: () -> Unit) {
     val meta = rememberUiRepositories().characterMetaRepository()
-    val nameCn = remember(entry.name) { meta.forCharacter(entry.name)?.nameCn.orEmpty() }
+    val nameCn = remember(entry.name, meta) { meta.forCharacter(entry.name)?.nameCn.orEmpty() }
+    val colors = MaterialTheme.colorScheme
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f))
     ) {
-        CharacterAvatar(characterName = entry.name, size = 40.dp)
+        Row(
+            modifier = Modifier.padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CharacterAvatar(characterName = entry.name, size = 48.dp, cornerRadius = 12.dp)
 
-        Spacer(Modifier.width(14.dp))
-
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    entry.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (entry.hasMods) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (entry.hasMods) Color.Unspecified
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                // 中文名跟在英文名后面而不是取代它：mod 的文件夹名、bundle、
-                // 搜索关键字全是英文，只显示中文反而对不上手里的文件。
-                if (nameCn.isNotBlank()) {
-                    Spacer(Modifier.width(6.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        nameCn,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        entry.name,
+                        modifier = Modifier.weight(2f, fill = false),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    // 英文名与 mod 文件夹对应，中文名方便辨认角色。
+                    if (nameCn.isNotBlank()) {
+                        Text(
+                            nameCn,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-            }
-            if (entry.hasMods) {
-                Spacer(Modifier.height(3.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ModCategory.entries.forEach { cat ->
-                        val n = entry.counts[cat] ?: 0
-                        if (n > 0) CategoryBadge(cat, n)
+                if (entry.hasMods) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ModCategory.entries.forEach { cat ->
+                            val count = entry.counts[cat] ?: 0
+                            if (count > 0) CategoryBadge(cat, count)
+                        }
                     }
                 }
             }
-        }
 
-        if (entry.installedCount > 0) {
-            Badge(containerColor = MaterialTheme.colorScheme.primary) {
-                Text("生效 ${entry.installedCount}")
+            val installed = entry.installedCount > 0
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (installed || entry.hasMods) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (installed) colors.primary else colors.surfaceContainerHigh,
+                        contentColor = if (installed) colors.onPrimary else colors.onSurfaceVariant
+                    ) {
+                        Text(
+                            if (installed) "生效 ${entry.installedCount}" else "${entry.total} 项",
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = colors.onSurfaceVariant
+                )
             }
-        } else if (entry.hasMods) {
-            Text(
-                "${entry.total} 项",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }
 
 @Composable
 private fun CategoryBadge(category: ModCategory, count: Int) {
-    // 只取类别名的头一个字（过/立/心/其），横向空间有限而三类一眼可辨
-    val short = category.label.take(1)
+    val colors = MaterialTheme.colorScheme
+    val (label, background, foreground) = when (category) {
+        ModCategory.CUTSCENE -> Triple("过场", colors.primaryContainer, colors.onPrimaryContainer)
+        ModCategory.ILLUST -> Triple("立绘", colors.tertiaryContainer, colors.onTertiaryContainer)
+        ModCategory.DATING -> Triple("心契", colors.secondaryContainer, colors.onSecondaryContainer)
+        ModCategory.OTHER -> Triple("其他", colors.surfaceContainerHigh, colors.onSurfaceVariant)
+    }
     Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = RoundedCornerShape(4.dp)
+        color = background.copy(alpha = 0.65f),
+        contentColor = foreground,
+        shape = RoundedCornerShape(50)
     ) {
         Text(
-            "$short$count",
+            "$label $count",
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+            maxLines = 1
         )
     }
 }
@@ -305,32 +424,64 @@ private fun CategoryBadge(category: ModCategory, count: Int) {
  * 用户找的是「Justia 在哪」，按字母比按百分比位置直观。支持点按与竖向拖动。
  */
 @Composable
-private fun AlphabetIndex(letters: List<Char>, onPick: (Char) -> Unit) {
-    if (letters.size < 2) return
-    var height by remember { mutableIntStateOf(1) }
-    Column(
-        modifier = Modifier
-            .fillMaxHeight()
-            .width(26.dp)
-            .padding(vertical = 6.dp)
-            .onSizeChanged { height = it.height.coerceAtLeast(1) }
-            .pointerInput(letters) {
-                detectVerticalDragGestures { change, _ ->
-                    val i = ((change.position.y / height) * letters.size)
-                        .toInt().coerceIn(0, letters.size - 1)
-                    onPick(letters[i])
-                }
-            },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceEvenly
+private fun AlphabetIndex(
+    letters: List<Char>,
+    activeLetter: Char?,
+    modifier: Modifier = Modifier,
+    onPick: (Char) -> Unit
+) {
+    val latestOnPick by rememberUpdatedState(onPick)
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.width(22.dp).height(20.dp * letters.size + 8.dp),
+        shape = RoundedCornerShape(50),
+        color = colors.surfaceContainerHigh.copy(alpha = 0.75f)
     ) {
-        letters.forEach { ch ->
-            Text(
-                ch.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.clickable { onPick(ch) }
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(vertical = 4.dp)
+                .pointerInput(letters) {
+                    var previousIndex = -1
+                    fun pickAt(y: Float) {
+                        val index = (y / size.height.coerceAtLeast(1) * letters.size)
+                            .toInt().coerceIn(letters.indices)
+                        if (index != previousIndex) {
+                            previousIndex = index
+                            latestOnPick(letters[index])
+                        }
+                    }
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            previousIndex = -1
+                            pickAt(offset.y)
+                        },
+                        onVerticalDrag = { change, _ -> pickAt(change.position.y) }
+                    )
+                }
+        ) {
+            letters.forEach { letter ->
+                val active = letter == activeLetter
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clickable { onPick(letter) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        letter.toString(),
+                        modifier = if (active) {
+                            Modifier.background(colors.primary, RoundedCornerShape(50))
+                                .padding(horizontal = 3.dp)
+                        } else Modifier,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) colors.onPrimary else colors.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }

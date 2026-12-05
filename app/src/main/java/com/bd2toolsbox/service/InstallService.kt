@@ -7,11 +7,14 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.bd2toolsbox.MainActivity
+import com.bd2toolsbox.core.model.OperationError
+import com.bd2toolsbox.core.model.OperationErrorKind
+import com.bd2toolsbox.data.repository.ConvertedSubmitResult
 import com.bd2toolsbox.feature.install.InstallExecutor
 import com.bd2toolsbox.feature.install.MoveCommitHost
 import com.bd2toolsbox.feature.install.MoveCommitRequest
@@ -20,15 +23,16 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 转换 / 装入期间的前台服务。
@@ -57,8 +61,13 @@ class InstallService : Service() {
 
     @Inject lateinit var installExecutor: InstallExecutor
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var worker: Job? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var activeRun: PendingRun? = null
+    private var keepAliveStarted = false
+
+    private class PendingRun(val request: MoveCommitRequest) {
+        val result = CompletableDeferred<MoveCommitResult>()
+    }
 
     /**
      * 生产宿主：把提交交给本服务执行（T22）。
@@ -70,9 +79,9 @@ class InstallService : Service() {
         @dagger.hilt.android.qualifiers.ApplicationContext private val context: Context
     ) : MoveCommitHost {
         override suspend fun execute(request: MoveCommitRequest): MoveCommitResult? {
-            clearRunResult()
-            if (!run(context, request)) return null
-            return runResult.first { it?.id == request.id }
+            val pending = PendingRun(request)
+            if (!withContext(Dispatchers.Main.immediate) { enqueue(context, pending) }) return null
+            return pending.result.await()
         }
     }
 
@@ -87,8 +96,8 @@ class InstallService : Service() {
         const val ACTION_STOP = "com.bd2toolsbox.action.INSTALL_STOP"
         const val ACTION_RUN = "com.bd2toolsbox.action.INSTALL_RUN"
 
-        @Volatile
-        private var pendingRun: MoveCommitRequest? = null
+        private val pendingRuns = ConcurrentHashMap<String, PendingRun>()
+        private var foregroundInstance: InstallService? = null
 
         private val _runResult = MutableStateFlow<MoveCommitResult?>(null)
         val runResult: StateFlow<MoveCommitResult?> = _runResult.asStateFlow()
@@ -101,22 +110,35 @@ class InstallService : Service() {
          * 把一次提交交给服务执行（T22）。返回 false 表示前台服务启动被拒 ——
          * 调用方必须据此停下并告诉用户，不能照常开跑。
          */
-        fun run(context: Context, request: MoveCommitRequest): Boolean {
-            pendingRun = request
+        fun run(context: Context, request: MoveCommitRequest): Boolean = enqueue(context, PendingRun(request))
+
+        private fun enqueue(context: Context, pending: PendingRun): Boolean {
+            val request = pending.request
+            // Reuse the running conversion service without asking Android to start an FGS
+            // from the background. Access to the running instance is main-thread only.
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                foregroundInstance?.let {
+                    it.startRun(pending)
+                    return true
+                }
+            }
+            if (pendingRuns.putIfAbsent(request.id, pending) != null) return false
             val intent = Intent(context, InstallService::class.java).apply {
                 action = ACTION_RUN
+                putExtra(EXTRA_REQUEST_ID, request.id)
                 putExtra(EXTRA_TOTAL, request.targets.size)
             }
             return try {
                 context.startForegroundService(intent)
                 true
             } catch (e: Exception) {
-                pendingRun = null
+                pendingRuns.remove(request.id, pending)
                 Log.w(TAG, "提交任务的前台服务启动被拒: ${e.message}")
                 false
             }
         }
 
+        private const val EXTRA_REQUEST_ID = "requestId"
         private const val EXTRA_DONE = "done"
         private const val EXTRA_TOTAL = "total"
         private const val EXTRA_TEXT = "text"
@@ -174,9 +196,6 @@ class InstallService : Service() {
     private var lastDone = 0
     private var lastText = ""
 
-    /** 是否已进入前台。重复 start 不能再次 startForeground（会把进度归零）。 */
-    private var foregroundStarted = false
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -187,45 +206,20 @@ class InstallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_RUN -> {
-                val request = pendingRun
-                pendingRun = null
-                if (request == null) {
-                    // 没有冻结输入就没有可执行的东西：不谎报「正在装入」
-                    Log.w(TAG, "收到 ACTION_RUN 但没有待执行任务，忽略")
-                    stopForegroundCompat()
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                total = request.targets.size
-                if (!foregroundStarted) {
-                    foregroundStarted = true
-                    startForeground(NOTIFICATION_ID, buildNotification(0, total, "正在装入…"))
-                }
-                if (worker?.isActive == true) {
-                    Log.w(TAG, "已有提交任务在执行，拒绝并发取消正在写入的提交")
-                    _runResult.value = MoveCommitResult(request.id, null, emptyList(), "已有装入提交正在进行，请稍后重试")
-                    return START_NOT_STICKY
-                }
-                worker = scope.launch { executeRun(request) }
+                if (activeRun == null && !keepAliveStarted) total = intent.getIntExtra(EXTRA_TOTAL, total)
+                promoteForeground()
+                val pending = intent.getStringExtra(EXTRA_REQUEST_ID)?.let(pendingRuns::remove)
+                if (pending != null) startRun(pending) else stopIfIdle(startId)
             }
 
             ACTION_START -> {
-                total = intent.getIntExtra(EXTRA_TOTAL, total)
-                if (foregroundStarted) {
-                    // T26：重复 start（误触/界面重建/系统重投递）不得把进度归零 ——
-                    // 与 ScanService 同一契约。只按新总数重绘当前进度。
-                    Log.i(TAG, "前台服务已在跑，重复 start 忽略重置（本批 $total 个）")
-                    getSystemService(NotificationManager::class.java)
-                        ?.notify(NOTIFICATION_ID, buildNotification(lastDone, total, lastText))
-                } else {
-                    Log.i(TAG, "前台服务启动，本批 $total 个")
-                    foregroundStarted = true
-                    // 必须先 startForeground 再干别的，否则 5 秒后系统判定违规并杀服务
-                    startForeground(NOTIFICATION_ID, buildNotification(0, total, "准备中…"))
-                }
+                if (activeRun == null) total = intent.getIntExtra(EXTRA_TOTAL, total)
+                promoteForeground()
+                keepAliveStarted = true
             }
 
             ACTION_UPDATE -> {
+                if (foregroundInstance !== this || activeRun != null) return START_NOT_STICKY
                 val done = intent.getIntExtra(EXTRA_DONE, 0)
                 val t = intent.getIntExtra(EXTRA_TOTAL, total).also { total = it }
                 val text = intent.getStringExtra(EXTRA_TEXT) ?: ""
@@ -241,18 +235,8 @@ class InstallService : Service() {
             }
 
             ACTION_STOP -> {
-                if (worker?.isActive == true) {
-                    // 转换阶段结束发来的 ACTION_STOP 可能晚于自动触发的 ACTION_RUN 到达；
-                    // 此时提交协程正在跑，不能中途撤掉前台服务，由 executeRun 跑完后自行收场。
-                    Log.i(TAG, "提交任务仍在运行，忽略转换阶段的 ACTION_STOP")
-                    return START_NOT_STICKY
-                }
-                Log.i(TAG, "前台服务收尾")
-                foregroundStarted = false
-                lastDone = 0
-                lastText = ""
-                stopForegroundCompat()
-                stopSelf()
+                keepAliveStarted = false
+                stopIfIdle(startId)
             }
         }
         // 不要 START_STICKY：进程被杀后重启一个空 Intent 的服务毫无意义 ——
@@ -260,41 +244,73 @@ class InstallService : Service() {
         return START_NOT_STICKY
     }
 
-    /**
-     * 真正执行提交（T22）。
-     *
-     * 跑在服务自己的 scope 上，**不随 ViewModel 销毁而取消** —— 这正是把这段搬进来的理由。
-     * 结果（含失败原因）一律落进 [RunResult]，由 ViewModel 决定怎么向用户交代；
-     * 这里不吞异常、也不谎报成功。
-     */
-    private suspend fun executeRun(request: MoveCommitRequest) {
-        val result = try {
-            val executed = installExecutor.move(
-                id = com.bd2toolsbox.core.model.OperationId(request.id),
-                shared = File(request.sharedPath),
-                stagingRoot = File(request.stagingPath),
-                targets = request.targets,
-                restoredTargets = request.removals
-            )
-            MoveCommitResult(request.id, executed.submission, executed.ledgerNotices, null)
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            // 服务被系统停掉时的取消：如实记录，不当作成功
-            MoveCommitResult(request.id, null, emptyList(), "装入被中断：服务已停止")
-        } catch (e: Exception) {
-            Log.e(TAG, "提交执行失败", e)
-            MoveCommitResult(request.id, null, emptyList(), e.message ?: e.javaClass.simpleName)
+    private fun promoteForeground() {
+        startForeground(NOTIFICATION_ID, buildNotification(lastDone, total, lastText))
+        foregroundInstance = this
+    }
+
+    private fun startRun(pending: PendingRun) {
+        val request = pending.request
+        if (activeRun != null) {
+            val error = OperationError(OperationErrorKind.BUSY, "已有装入提交正在进行，请稍后重试")
+            val rejected = ConvertedSubmitResult(false, error, error.message, requiresReconciliation = false)
+            publish(pending, MoveCommitResult(request.id, rejected, emptyList(), null))
+            return
         }
+        activeRun = pending
+        total = request.targets.size
+        lastDone = 0
+        lastText = "正在装入…"
+        getSystemService(NotificationManager::class.java)
+            ?.notify(NOTIFICATION_ID, buildNotification(lastDone, total, lastText))
+        scope.launch {
+            val result = try {
+                val executed = withContext(Dispatchers.IO) {
+                    installExecutor.move(
+                        id = com.bd2toolsbox.core.model.OperationId(request.id),
+                        shared = File(request.sharedPath),
+                        stagingRoot = File(request.stagingPath),
+                        targets = request.targets,
+                        restoredTargets = request.removals
+                    )
+                }
+                MoveCommitResult(request.id, executed.submission, executed.ledgerNotices, null)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                MoveCommitResult(request.id, null, emptyList(), "装入被中断：服务已停止")
+            } catch (e: Exception) {
+                Log.e(TAG, "提交执行失败", e)
+                MoveCommitResult(request.id, null, emptyList(), e.message ?: e.javaClass.simpleName)
+            }
+            if (activeRun === pending) {
+                activeRun = null
+                stopIfIdle()
+                publish(pending, result)
+            }
+        }
+    }
+
+    private fun publish(pending: PendingRun, result: MoveCommitResult) {
         _runResult.value = result
-        // 提交是这条前台服务的唯一目的，做完即收场（通知与前台状态一起收）
-        foregroundStarted = false
+        pending.result.complete(result)
+    }
+
+    private fun stopIfIdle(startId: Int? = null) {
+        if (activeRun != null || keepAliveStarted || pendingRuns.isNotEmpty()) return
+        if (startId != null && !stopSelfResult(startId)) return
+        if (foregroundInstance === this) foregroundInstance = null
         stopForegroundCompat()
-        stopSelf()
+        if (startId == null) stopSelf()
     }
 
     override fun onDestroy() {
-        foregroundStarted = false
-        stopForegroundCompat()
+        if (foregroundInstance === this) foregroundInstance = null
+        val interrupted = activeRun
+        activeRun = null
         scope.cancel()
+        if (interrupted != null) publish(interrupted, MoveCommitResult(
+            interrupted.request.id, null, emptyList(), "装入被中断：服务已停止"
+        ))
+        stopForegroundCompat()
         super.onDestroy()
     }
 

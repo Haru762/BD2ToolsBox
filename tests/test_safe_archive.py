@@ -268,12 +268,11 @@ class NoDeadSafeArchiveModuleTest(unittest.TestCase):
 
     def test_the_hardened_function_is_on_the_real_write_path(self):
         # 加固对象必须是**真实写盘路径**，不是一个只为测试存在的函数。
-        # 判据：unpacker.py 自己就调用它三次（TextAsset/MonoBehaviour 一处、
-        # 贴图串行一处、贴图线程池一处），而且它被 unpack_bundle 这条生产链路
+        # 判据：文本写盘、贴图主线程路径预分配各有一个调用，而且它被 unpack_bundle 这条生产链路
         # （ModdingService.kt → unpack_bundle）间接用到。
         with open(os.path.join(_PY_DIR, 'unpacker.py'), encoding='utf-8') as fh:
             source = fh.read()
-        self.assertEqual(4, source.count('_unique_export_path('))  # 1 处 def + 3 处调用
+        self.assertEqual(3, source.count('_unique_export_path('))  # 1 处 def + 2 处调用
         self.assertIn('def unpack_bundle(', source)
 
 

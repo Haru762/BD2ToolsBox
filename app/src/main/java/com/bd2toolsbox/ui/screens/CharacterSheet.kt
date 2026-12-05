@@ -1,17 +1,27 @@
 package com.bd2toolsbox.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayCircleOutline
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,7 +65,7 @@ data class SkinEntry(
 /**
  * 角色卡片 —— 点开某个角色后看到的东西。
  *
- * 按「过场动画 / 立绘 / 心契之约」分三段，段内**平铺**，有多少列多少，不折叠。
+ * 按资源类别分组，段内平铺，不折叠。
  * 每条给出皮肤名、来源、状态 tag，以及「预览」和「装入 / 卸载」两个动作。
  *
  * 「装入」内部自动判断要不要先转换 —— 用户不该为了装一个 mod 先自己跨过「转换」这道门。
@@ -73,144 +83,80 @@ fun CharacterSheet(
     onInstall: (SkinEntry) -> Unit,
     onInstallBatch: (List<SkinEntry>) -> Unit,
     onRemove: (ModInfo) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onRemoveEntry: ((SkinEntry) -> Unit)? = null
 ) {
-    // 与设置面板同一个坑：M3 1.2.1 的 BottomSheetDefaults.ContainerColor 取自
-    // colorScheme.surface，壁纸模式下那是透明的，面板会连着底下的列表一起透出来。
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         val meta = rememberUiRepositories().characterMetaRepository()
-        val nameCn = remember(characterName) {
+        val nameCn = remember(meta, characterName) {
             meta.forCharacter(characterName)?.nameCn.orEmpty()
         }
 
-        // 选中集用 mod 的 uri 而不是下标：entries 会随扫描结果重建，
-        // 下标会指到别的皮肤上去。卡片关掉即清空，不必往 ViewModel 里存。
-        // 用 mutableStateListOf 而不是 mutableStateSetOf：后者要 Compose 1.7，
-        // 这个工程的 BOM 是 2024.06。卡片里十几行，contains 是 O(n) 也无所谓。
-        val selected = remember { mutableStateListOf<String>() }
+        // 扫描会重建条目；用 URI 而不是下标跟踪选择。
+        var selected by remember(characterName) { mutableStateOf(emptySet<String>()) }
         val selectable = remember(entries) { entries.filterNot { it.installed } }
-        val chosen = remember(entries, selected.size) {
+        val chosen = remember(selectable, selected) {
             selectable.filter { it.primary.uri.toString() in selected }
         }
+        val groups = remember(entries) { entries.groupBy { it.category } }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp)
-        ) {
-            Row(
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val fontScale = maxOf(1f, LocalDensity.current.fontScale)
+            val inlineActions = maxWidth >= 380.dp * fontScale
+            val inlineSummary = maxWidth >= 300.dp * fontScale
+
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 24.dp)
             ) {
-                CharacterAvatar(characterName = characterName, size = 44.dp, cornerRadius = 10.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        characterName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold
+                CharacterSheetHeader(
+                    characterName = characterName,
+                    nameCn = nameCn,
+                    total = entries.size,
+                    installed = entries.size - selectable.size,
+                    inlineSummary = inlineSummary
+                )
+
+                if (chosen.isNotEmpty()) {
+                    CharacterSelectionBar(
+                        count = chosen.size,
+                        onClear = { selected = emptySet() },
+                        onInstall = { onInstallBatch(chosen) }
                     )
-                    if (nameCn.isNotBlank()) {
-                        Text(
-                            nameCn,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                } else if (selectable.size > 1) {
+                    FilledTonalButton(
+                        onClick = { selected = selectable.map { it.primary.uri.toString() }.toSet() },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("全选 ${selectable.size} 项未装入")
                     }
                 }
-                if (entries.isNotEmpty()) {
-                    Text(
-                        "${entries.size} 项",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
 
-            // 选中后出现的操作栏。跟着内容滚（卡片里一般十几行，滚不了多远），
-            // 换成固定吸顶要给 ModalBottomSheet 定高，代价大于收益。
-            if (chosen.isNotEmpty()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
+                if (entries.isEmpty()) {
+                    Text(
+                        "这个角色还没有 mod。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "已选 ${chosen.size} 项",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { selected.clear() }) { Text("取消") }
-                        Button(onClick = { onInstallBatch(chosen) }) {
-                            Text("装入 ${chosen.size} 项")
-                        }
-                    }
-                }
-            } else if (selectable.size > 1) {
-                // 没选东西时给一个「全选」入口。只有一条可装时不显示 ——
-                // 那时直接点那行的「装入」更快。
-                TextButton(
-                    onClick = {
-                        selectable.forEach {
-                            val k = it.primary.uri.toString()
-                            if (k !in selected) selected.add(k)
-                        }
-                    },
-                    modifier = Modifier.padding(start = 12.dp)
-                ) {
-                    Text("全选 ${selectable.size} 项未装入的", style = MaterialTheme.typography.labelMedium)
-                }
-            }
+                            .padding(horizontal = 20.dp, vertical = 32.dp)
+                    )
+                } else {
+                    ModCategory.entries.forEach { category ->
+                        val group = groups[category] ?: return@forEach
+                        SkinCategoryTitle(category, group.size)
 
-            // 同样不能用「空就 return@Column」——Composable lambda 里提前返回会让
-            // slot table 的 group 无法闭合，实测直接崩。用 if/else 表达。
-            if (entries.isEmpty()) {
-                Text(
-                    "这个角色还没有 mod。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 32.dp)
-                )
-            } else {
-                ModCategory.entries.forEach { cat ->
-                    val inCat = entries.filter { it.category == cat }
-                    if (inCat.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                cat.label,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 10.dp).weight(1f))
-                        }
-
-                        // 共用同一资源包时说明一下。修复「分次装入会互相覆盖」之后它们已能共存，
-                        // 所以这是陈述事实、解释为什么会看到别人的名字，不是警告。
-                        val shared = inCat.firstOrNull { it.sharedTotal > 1 }
+                        val shared = group.firstOrNull { it.sharedTotal > 1 }
                         if (shared != null) {
                             Text(
                                 "这一类的资源与其他角色打包在一起（共 ${shared.sharedTotal} 个候选），" +
@@ -221,17 +167,16 @@ fun CharacterSheet(
                             )
                         }
 
-                        inCat.forEach { e ->
+                        group.forEach { e ->
                             val key = e.primary.uri.toString()
-                            SkinRow(
+                            SkinEntryCard(
                                 entry = e,
                                 checked = key in selected,
-                                onCheckedChange = { on ->
-                                    if (on) { if (key !in selected) selected.add(key) } else selected.remove(key)
-                                },
+                                inlineActions = inlineActions,
+                                onCheckedChange = { selected = if (it) selected + key else selected - key },
                                 onPreview = { onPreview(e.primary) },
                                 onInstall = { onInstall(e) },
-                                onRemove = { onRemove(e.primary) }
+                                onRemove = { onRemoveEntry?.invoke(e) ?: onRemove(e.primary) }
                             )
                         }
                     }
@@ -241,48 +186,237 @@ fun CharacterSheet(
     }
 }
 
+// 保留旧调用中尾随 onDismiss 的写法。
 @Composable
-private fun SkinRow(
+fun CharacterSheet(
+    characterName: String,
+    entries: List<SkinEntry>,
+    onPreview: (ModInfo) -> Unit,
+    onInstall: (SkinEntry) -> Unit,
+    onInstallBatch: (List<SkinEntry>) -> Unit,
+    onRemove: (ModInfo) -> Unit,
+    onDismiss: () -> Unit
+) = CharacterSheet(
+    characterName = characterName,
+    entries = entries,
+    onPreview = onPreview,
+    onInstall = onInstall,
+    onInstallBatch = onInstallBatch,
+    onRemove = onRemove,
+    onDismiss = onDismiss,
+    onRemoveEntry = null
+)
+
+@Composable
+private fun CharacterSheetHeader(
+    characterName: String,
+    nameCn: String,
+    total: Int,
+    installed: Int,
+    inlineSummary: Boolean
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CharacterAvatar(characterName = characterName, size = 56.dp, cornerRadius = 14.dp)
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .semantics(mergeDescendants = true) { heading() }
+                ) {
+                    Text(
+                        characterName,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (nameCn.isNotBlank()) {
+                        Text(
+                            nameCn,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (inlineSummary) {
+                    CharacterCountPills(total, installed)
+                }
+            }
+            if (!inlineSummary) {
+                CharacterCountPills(total, installed, Modifier.align(Alignment.End))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CharacterCountPills(total: Int, installed: Int, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        SheetPill("共 $total 套", colors.surfaceVariant, colors.onSurfaceVariant)
+        SheetPill("已生效 $installed", colors.primaryContainer, colors.onPrimaryContainer)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CharacterSelectionBar(count: Int, onClear: () -> Unit, onInstall: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.primaryContainer,
+        contentColor = colors.onPrimaryContainer
+    ) {
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                Text("已选 $count 项", style = MaterialTheme.typography.labelLarge)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = onClear,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onPrimaryContainer)
+                ) {
+                    Text("取消")
+                }
+                Button(onClick = onInstall) { Text("装入 $count 项") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkinCategoryTitle(category: ModCategory, count: Int) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+            .semantics(mergeDescendants = true) { heading() },
+        shape = CircleShape,
+        color = colors.secondaryContainer,
+        contentColor = colors.onSecondaryContainer
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(category.label, style = MaterialTheme.typography.labelLarge)
+            Badge(containerColor = colors.surface, contentColor = colors.onSurface) {
+                Text(count.toString())
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkinEntryCard(
     entry: SkinEntry,
     checked: Boolean,
+    inlineActions: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     onPreview: () -> Unit,
     onInstall: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
+    val selection = if (!entry.installed) {
+        Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
+    } else {
+        Modifier
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(
+            1.dp,
+            if (entry.installed || checked) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(selection)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SkinEntryDetails(entry, checked, Modifier.weight(1f))
+                if (inlineActions) {
+                    SkinEntryActions(entry.installed, onPreview, onInstall, onRemove)
+                }
+            }
+            if (!inlineActions) {
+                SkinEntryActions(
+                    entry.installed,
+                    onPreview,
+                    onInstall,
+                    onRemove,
+                    modifier = Modifier.align(Alignment.End)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, modifier: Modifier = Modifier) {
     val meta = rememberUiRepositories().characterMetaRepository()
-    // 卡片是点开才建的（一次最多十几行），不像 95 行的列表那么怕卡首帧，
-    // 所以这里可以直接查、必要时顺手把表建起来。
     val fileId = entry.primary.resolvedFamilyKey
-    val costumeCn = remember(fileId) {
+    val costumeCn = remember(meta, fileId) {
         (meta.forFileId(fileId) ?: meta.forDatingId(fileId))?.costumeCn.orEmpty()
     }
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 8.dp, end = 20.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 已装入的不给勾选框，占位保持缩略图对齐。它们的动作是「卸载」，
-        // 混进批量装入的选择里只会让「装入 N 项」的 N 不可信。
         if (entry.installed) {
-            Spacer(Modifier.width(48.dp))
+            Spacer(Modifier.width(24.dp))
         } else {
-            Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+            Checkbox(checked = checked, onCheckedChange = null)
         }
-
-        SkinThumbnail(fileId = fileId, size = 44.dp, contentDescription = entry.costume)
-
-        Spacer(Modifier.width(12.dp))
-
-        Column(Modifier.weight(1f)) {
+        SkinThumbnail(fileId = fileId, size = 50.dp, cornerRadius = 10.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                // 有中文皮肤名就并排显示。皮肤名是用户在游戏里看到的说法，
-                // 而英文名才对得上 mod 文件夹，两个都留着。
-                if (costumeCn.isBlank()) entry.costume else "${entry.costume}  $costumeCn",
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
+                if (costumeCn.isNotBlank()) "$costumeCn · ${entry.costume}" else entry.costume,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
@@ -292,47 +426,72 @@ private fun SkinRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(3.dp))
             StatusTag(entry)
         }
+    }
+}
 
-        // 预览改成显式按钮。以前只能长按条目触发，那个入口太隐蔽，多数人不会发现。
-        TextButton(onClick = onPreview, contentPadding = PaddingValues(horizontal = 8.dp)) {
-            Icon(Icons.Default.PlayCircleOutline, null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(3.dp))
+@Composable
+private fun SkinEntryActions(
+    installed: Boolean,
+    onPreview: () -> Unit,
+    onInstall: () -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedButton(
+            onClick = onPreview,
+            shape = CircleShape,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+            contentPadding = PaddingValues(horizontal = 8.dp)
+        ) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(2.dp))
             Text("预览", style = MaterialTheme.typography.labelMedium)
         }
-
-        if (entry.installed) {
-            TextButton(
-                onClick = onRemove,
-                contentPadding = PaddingValues(horizontal = 8.dp),
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = MaterialTheme.colorScheme.error
+        Button(
+            onClick = if (installed) onRemove else onInstall,
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            colors = if (installed) {
+                ButtonDefaults.buttonColors(
+                    containerColor = colors.errorContainer,
+                    contentColor = colors.onErrorContainer
                 )
-            ) { Text("卸载", style = MaterialTheme.typography.labelMedium) }
-        } else {
-            Button(onClick = onInstall, contentPadding = PaddingValues(horizontal = 14.dp)) {
-                Text("装入", style = MaterialTheme.typography.labelMedium)
+            } else {
+                ButtonDefaults.buttonColors()
             }
+        ) {
+            Text(if (installed) "卸载" else "装入", style = MaterialTheme.typography.labelMedium)
         }
     }
 }
 
 @Composable
 private fun StatusTag(entry: SkinEntry) {
-    val (label, color) = when {
-        entry.installed -> "生效中" to MaterialTheme.colorScheme.primary
-        entry.onlyConverted -> "仅产物" to MaterialTheme.colorScheme.tertiary
-        entry.hasConverted -> "已转换" to MaterialTheme.colorScheme.secondary
-        else -> "未转换" to MaterialTheme.colorScheme.onSurfaceVariant
+    val colors = MaterialTheme.colorScheme
+    val (label, background, foreground) = when {
+        entry.installed -> Triple("生效中", colors.primaryContainer, colors.onPrimaryContainer)
+        entry.onlyConverted -> Triple("仅产物", colors.tertiaryContainer, colors.onTertiaryContainer)
+        entry.hasConverted -> Triple("已转换", colors.secondaryContainer, colors.onSecondaryContainer)
+        else -> Triple("未转换", colors.surfaceVariant, colors.onSurfaceVariant)
     }
-    Surface(color = color.copy(alpha = 0.14f), shape = RoundedCornerShape(4.dp)) {
+    SheetPill(label, background, foreground)
+}
+
+@Composable
+private fun SheetPill(label: String, background: Color, foreground: Color) {
+    Surface(shape = CircleShape, color = background, contentColor = foreground) {
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
-            color = color,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
         )
     }
 }

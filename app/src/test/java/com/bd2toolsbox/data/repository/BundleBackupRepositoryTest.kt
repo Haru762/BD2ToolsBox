@@ -3,7 +3,7 @@ package com.bd2toolsbox.data.repository
 import android.content.Context
 import com.bd2toolsbox.core.storage.BackupProvenance
 import com.bd2toolsbox.core.storage.BaselineSource
-import com.bd2toolsbox.core.storage.Digester
+import com.bd2toolsbox.core.storage.StreamingDigest
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -70,22 +70,11 @@ class BundleBackupRepositoryTest {
         external = temp.newFolder("external")
         val context = mockk<Context>()
         every { context.getExternalFilesDir(isNull()) } returns external
-        repo = BundleBackupRepository(context, DeterministicDigester())
+        repo = BundleBackupRepository(context)
     }
 
     @After
     fun tearDown() = unmockkAll()
-
-    /**
-     * 确定性的假摘要器：内容 → 稳定串。真 SHA-256 也行，但假摘要器让
-     * 「写入时记的摘要」与「读出来比对的摘要」这两件事在测试里一眼可算。
-     */
-    private class DeterministicDigester : Digester {
-        override fun digest(file: File): String {
-            val h = file.readBytes().joinToString(",")
-            return "d$h".padEnd(64, '0').take(64)
-        }
-    }
 
     /** 造一个源文件（待备份的字节）。 */
     private fun srcFile(bytes: ByteArray): File =
@@ -249,7 +238,7 @@ class BundleBackupRepositoryTest {
         assertEquals("h1", baseline.expectedHashDir)
         assertEquals(
             "摘要应当是**源文件**算出来的那份",
-            DeterministicDigester().digest(src), baseline.sha256,
+            StreamingDigest.sha256().digest(src), baseline.sha256,
         )
     }
 
@@ -355,6 +344,25 @@ class BundleBackupRepositoryTest {
             "基准尺寸记的是产物自己的尺寸（2048），不是 catalog 的",
             2048L, b.size,
         )
+    }
+
+    @Test
+    fun repairingAnAnchoredBackupFromTheGameRequiresItsDigestAndKeepsProvenance() {
+        val clean = srcFile(bytes(2048, 0x66))
+        val altered = srcFile(bytes(2048, 0x77))
+        assertTrue(repo.saveBackup("b5", "h5", clean,
+            BackupProvenance(BaselineSource.RESTORE_PRODUCT, catalogSize = 2054, anchoredInputSize = 2054)))
+        val damaged = repo.backupFile("b5", "h5")
+        altered.copyTo(damaged, overwrite = true)
+        assertFalse(repo.hasVerifiedBackup("b5", "h5", forRestore = true))
+
+        val fromGame = BackupProvenance(BaselineSource.GAME_DIR, catalogSize = 2054)
+        assertFalse(repo.saveBackup("b5", "h5", altered, fromGame, replaceExisting = true))
+        assertTrue(repo.saveBackup("b5", "h5", clean, fromGame, replaceExisting = true))
+
+        assertEquals(BaselineSource.RESTORE_PRODUCT, repo.trustedBaseline("b5", "h5")?.source)
+        assertTrue(repo.hasVerifiedBackup("b5", "h5", forRestore = true))
+        assertTrue(repo.hasVerifiedBackup("b5", "h5", forRestore = false))
     }
 
     // ==================================================================

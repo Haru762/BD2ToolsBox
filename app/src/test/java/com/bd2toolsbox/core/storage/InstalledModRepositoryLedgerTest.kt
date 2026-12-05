@@ -640,7 +640,7 @@ class InstalledModRepositoryLedgerTest {
         val after = repo.journalFile().readBytes()
 
         assertNotNull("在途时第二次 beginSubmit 必须返回错误", gateError)
-        assertEquals(OperationErrorKind.INVALID_INPUT, gateError!!.kind)
+        assertEquals(OperationErrorKind.BUSY, gateError!!.kind)
         assertArrayEquals(
             "在途提交期间的第二次 beginSubmit 必须被拒绝，不许把 op-1 的上下文覆盖掉",
             before, after
@@ -677,7 +677,7 @@ class InstalledModRepositoryLedgerTest {
         val after = repo.journalFile().readBytes()
 
         assertNotNull("op-2 仍在途 → 第三次 begin 必须被拒", gateError)
-        assertEquals(OperationErrorKind.INVALID_INPUT, gateError!!.kind)
+        assertEquals(OperationErrorKind.BUSY, gateError!!.kind)
         assertArrayEquals("op-1 的释放不得放行 op-3，journal 不变", before, after)
     }
 

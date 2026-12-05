@@ -3,10 +3,12 @@ package com.bd2toolsbox.ui.viewmodel
 import android.content.Context
 import com.bd2toolsbox.feature.install.DirectMoveCommitHost
 import android.net.Uri
+import android.widget.Toast
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
+import com.bd2toolsbox.core.model.pcExclusiveUriFor
 import com.bd2toolsbox.core.storage.JvmTestStagingIdentity
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.OperationJournalStore
@@ -61,6 +63,7 @@ class DirectInstallWiringTest {
         context = mockk(relaxed = true)
         every { context.filesDir } returns files
         every { context.externalCacheDir } returns temp.newFolder("external-cache")
+        every { context.getExternalFilesDir(null) } returns temp.newFolder("external-files")
         every { context.cacheDir } returns temp.newFolder("cache")
         every { context.applicationContext } returns context
         repo = InstalledModRepository(context)
@@ -68,6 +71,7 @@ class DirectInstallWiringTest {
         val character = CharacterRepository(context)
         val engine = mockk<com.bd2toolsbox.core.engine.ModEngine>(relaxed = true)
         every { engine.getBundleMeta(any(), any(), any()) } returns null
+        every { engine.validateBundle(any()) } returns (true to "valid")
         vm = spyk(MainViewModel(
             SavedStateHandle(),
             context,
@@ -87,11 +91,9 @@ class DirectInstallWiringTest {
             mockk(relaxed = true), // scan executor is not used by direct-install tests
             mockk(relaxed = true), // prepack executor is not used by direct-install tests
         ), recordPrivateCalls = true)
-        // SAF/primary-storage source read is an Android boundary: copy the host product dir.
-        every { vm["copyConvertedSourceInto"](any<Context>(), any<ModInfo>(), any<File>()) } answers {
-            val mod = secondArg<ModInfo>()
-            products.getValue(mod.targetHash!!).copyRecursively(thirdArg<File>(), overwrite = true)
-            true
+        // Resolve onto host storage, then let the real source-copy path select the file.
+        every { vm["resolveRealPath"](any<Uri>()) } answers {
+            products[firstArg<Uri>().toString().substringAfterLast('/')]?.absolutePath
         }
         setField("appContext", context)
         setField("installedModRepository", repo)
@@ -113,7 +115,9 @@ class DirectInstallWiringTest {
         every { ShizukuManager.isRunning() } returns true
         coEvery { ShizukuManager.listGameBundles() } returns null
         mockkStatic(Python::class)
-        every { Python.isStarted() } returns false
+        every { Python.isStarted() } returns true
+        mockkStatic(Toast::class)
+        every { Toast.makeText(any<Context>(), any<CharSequence>(), any<Int>()) } returns mockk(relaxed = true)
         coEvery { ShizukuManager.installConvertedBundle(any(), any()) } coAnswers {
             File(firstArg<String>()).copyRecursively(File(game, secondArg<String>()), overwrite = true)
             true to "copied"
@@ -155,7 +159,7 @@ class DirectInstallWiringTest {
 
     @Test fun replacedButUnrecordedIsNotReportedAsInstalled() = runTest(dispatcher) {
         val failingRepo = spyk(repo)
-        every { failingRepo.putAll(any()) } returns LedgerWrite.Failed(OperationError(OperationErrorKind.IO, "disk full"))
+        every { failingRepo.recordTargetOverwrites(any()) } returns LedgerWrite.Failed(OperationError(OperationErrorKind.IO, "disk full"))
         setField("installedModRepository", failingRepo)
         install(listOf(product("a")))
         val state = vm.moveState.value
@@ -178,5 +182,68 @@ class DirectInstallWiringTest {
         assertTrue(state.error, state.error.contains("1 个未装入"))
         assertEquals(1, vm.finalInstallResult.value!!.successfulJobs)
         assertEquals(listOf("content://mods/a"), repo.load().keys.toList())
+    }
+
+    @Test fun directInstallCopiesOnlyTheSelectedDataAndReplacesTheWholeBundleLedger() = runTest(dispatcher) {
+        val mod = product("a")
+        File(products.getValue("a"), "other-hash/__data").apply { parentFile!!.mkdirs(); writeText("not selected") }
+        File(products.getValue("a"), "hash/readme.txt").writeText("not selected")
+        repo.putAll(listOf(
+            InstalledModRecord("old:a", "old", "family", "a", "HD", false, 1L),
+            InstalledModRecord(pcExclusiveUriFor("a"), "PC", "family", "a", "HD", false, 1L),
+            InstalledModRecord("old:b", "other", "family", "b", "HD", false, 1L)
+        ))
+
+        install(listOf(mod))
+
+        assertTrue(vm.moveState.value is MoveState.Success)
+        assertEquals(listOf("hash/__data"), File(game, "a").walk().filter { it.isFile }
+            .map { it.relativeTo(File(game, "a")).invariantSeparatorsPath }.toList())
+        assertEquals("converted a", File(game, "a/hash/__data").readText())
+        assertEquals(setOf("content://mods/a", "old:b"), repo.load().keys)
+    }
+
+    @Test fun choosingTwoVariantsForOneBundleNeverStartsAnInstall() = runTest(dispatcher) {
+        val first = product("a")
+        val otherUri = mockk<Uri>()
+        every { otherUri.toString() } returns "content://mods/variant-a"
+        vm.installConvertedBundles(context, listOf(first, first.copy(uri = otherUri)))
+
+        assertTrue(vm.installJobs.value.isEmpty())
+        assertNull(vm.finalInstallResult.value)
+        verify(exactly = 0) { InstallService.start(any(), any()) }
+        coVerify(exactly = 0) { ShizukuManager.installConvertedBundle(any(), any()) }
+    }
+
+    @Test fun staleSelectionDoesNotAcquireTheInstallGate() = runTest(dispatcher) {
+        val mod = product("a")
+
+        install(listOf(mod.copy(targetHash = null)))
+
+        assertTrue(vm.installJobs.value.isEmpty())
+        verify(exactly = 0) { InstallService.start(any(), any()) }
+
+        install(listOf(mod))
+
+        assertTrue(vm.moveState.value is MoveState.Success)
+        assertEquals(setOf("content://mods/a"), repo.load().keys)
+    }
+
+    @Test fun stagedDataDriftDuringCopyLeavesRecoveryEvidenceAndDoesNotReplaceLedger() = runTest(dispatcher) {
+        val mod = product("a")
+        val old = InstalledModRecord("old:a", "old", "family", "a", "HD", false, 1L)
+        assertEquals(LedgerWrite.Written, repo.put(old))
+        coEvery { ShizukuManager.installConvertedBundle(any(), "a") } answers {
+            val staged = File(firstArg<String>())
+            File(staged, "hash/__data").writeText("CONVERTED A")
+            staged.copyRecursively(File(game, "a"), overwrite = true)
+            true to "copied"
+        }
+
+        install(listOf(mod))
+
+        assertTrue(vm.moveState.value is MoveState.Failed)
+        assertEquals(mapOf(old.modUri to old), repo.load())
+        assertTrue(repo.checkRecovery() is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
     }
 }

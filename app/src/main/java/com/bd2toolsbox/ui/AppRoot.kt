@@ -1,31 +1,39 @@
 package com.bd2toolsbox.ui
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -35,10 +43,10 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -46,23 +54,28 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,12 +84,10 @@ import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.PreviewState
 import com.bd2toolsbox.feature.cdk.CdkViewModel
 import com.bd2toolsbox.feature.update.UpdateViewModel
-import com.bd2toolsbox.ui.TopLevelTab
 import com.bd2toolsbox.ui.components.RecoveryBanner
 import com.bd2toolsbox.ui.components.TaskProgressPanel
 import com.bd2toolsbox.ui.components.WallpaperBackdrop
 import com.bd2toolsbox.ui.dialogs.*
-import com.bd2toolsbox.ui.rememberTopLevelNavState
 import com.bd2toolsbox.ui.screens.CdkScreen
 import com.bd2toolsbox.ui.screens.CharacterFilter
 import com.bd2toolsbox.ui.screens.CharacterScreen
@@ -84,6 +95,7 @@ import com.bd2toolsbox.ui.screens.CharacterSheet
 import com.bd2toolsbox.ui.screens.GuideScreen
 import com.bd2toolsbox.ui.screens.ModRoute
 import com.bd2toolsbox.ui.screens.OnboardingScreen
+import com.bd2toolsbox.ui.screens.SkinEntry
 import com.bd2toolsbox.ui.screens.WorkbenchSheet
 import com.bd2toolsbox.ui.screens.buildCharacterEntries
 import com.bd2toolsbox.ui.screens.buildSkinEntries
@@ -119,6 +131,14 @@ fun AppRoot(
     handoffs: AppSystemHandoffs,
 ) {
     val context = LocalContext.current
+    val startupRedeemNotice by cdkViewModel.startupRedeemNotice.collectAsStateWithLifecycle()
+    LaunchedEffect(startupRedeemNotice) {
+        startupRedeemNotice?.let { notice ->
+            Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+            cdkViewModel.consumeStartupRedeemNotice()
+        }
+    }
+
             // 取色开关、配色预设、壁纸都会让整个主题重组，所以在这一层收集
             val dynamicColor by viewModel.dynamicColor.collectAsStateWithLifecycle()
             val appTheme by viewModel.appTheme.collectAsStateWithLifecycle()
@@ -140,6 +160,7 @@ fun AppRoot(
 
                 var uninstallConfirmationTarget by remember { mutableStateOf<String?>(null) }
                 var removeModTarget by remember { mutableStateOf<ModInfo?>(null) }
+                var removeSkinTarget by remember { mutableStateOf<SkinEntry?>(null) }
                 var renameTarget by remember { mutableStateOf<ModInfo?>(null) }
                 var deleteFolderTarget by remember { mutableStateOf<ModInfo?>(null) }
                 var showUnpackDialog by remember { mutableStateOf(false) }
@@ -150,10 +171,6 @@ fun AppRoot(
                     contract = SafManager.PickDirectoryWithSpecialAccess(),
                     onResult = { uri ->
                         if (uri != null) {
-                            context.contentResolver.takePersistableUriPermission(
-                                uri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                            )
                             viewModel.addModSourceDir(context, uri).let { added ->
                                 // 选了个已记住目录的下级时列表不会变。不说一句的话，
                                 // 用户只看到「点了没反应」，会以为选目录失败了。
@@ -194,15 +211,8 @@ fun AppRoot(
                     if (!granted) notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
 
-                // 底栏三项：「Mods」「攻略」「兑换码」。攻略与兑换码都是纯在线
-                // 阅读，与 mod 处理互不牵扯，所以顶栏那排目录/筛选只在 Mods 出现；
-                // 「设置」照旧不占 tab，挂在顶栏右上角齿轮 —— 齿轮在另两页也会
-                // 出现（壁纸/配色是全局的）。
-                //
-                // T33：改用**可保存**的路由状态（见 ui/TopLevelNavigation.kt）——
-                // 旋转/字体缩放/深浅切换后不再掉回 Mods 第一页、设置面板也不再被关掉。
+                // T33：当前页和全局设置面板在配置变更后保留。
                 val nav = rememberTopLevelNavState()
-                val currentTab = nav.tab.id
                 val settingsOpen = nav.settingsOpen
 
                 // 返回键只关「盖在最上面那一层」（设置面板）。三个 tab 是平级的，
@@ -223,8 +233,6 @@ fun AppRoot(
                 // 而不是它处在哪个加工阶段。「全部」保留原来的平铺列表 ——
                 // 批量多选转换要用它，认不出角色的 mod 也只能在那里看到。
                 var byCharacter by rememberSaveable { mutableStateOf(true) }
-                // 左右滑切换视图的累积位移
-                var viewSwipeAccum by remember { mutableFloatStateOf(0f) }
                 var openedCharacter by rememberSaveable { mutableStateOf<String?>(null) }
                 var characterFilter by rememberSaveable { mutableStateOf(CharacterFilter.ALL) }
 
@@ -242,364 +250,123 @@ fun AppRoot(
                 Scaffold(
                     // T40：有壁纸时根容器透明，让底下的 WallpaperBackdrop 在页头露出来；
                     // 无壁纸时直接用主题 background，确保顶栏与状态栏底色始终与当前明暗主题一致。
-                    containerColor = if (wallpaperUri != null) {
-                        androidx.compose.ui.graphics.Color.Transparent
-                    } else {
-                        MaterialTheme.colorScheme.background
-                    },
+                    containerColor = if (wallpaperUri != null) Color.Transparent
+                        else MaterialTheme.colorScheme.background,
                     contentColor = MaterialTheme.colorScheme.onBackground,
                     // T46：内容区自己避让系统栏与刘海。以前只有 topBar 里的
                     // statusBarsPadding()，内容区靠 Scaffold 的默认 padding 兜 ——
                     // 刘海（displayCutout）与横屏时的侧边系统栏没被算进去。
                     contentWindowInsets = WindowInsets.safeDrawing,
                     topBar = {
-                        if (currentTab == 1) {
-                            // 攻略页头部：只有标题与设置齿轮。齿轮与 Mods 页是同一个
-                            // 入口 —— 壁纸、配色这些是全局观感，攻略页里也得能调。
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .statusBarsPadding()
-                                    .padding(start = 16.dp, end = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        "Wiki",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        "来自 GameKee 棕色尘埃2分区",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Spacer(Modifier.weight(1f))
-                                SettingsGear(openSettings)
-                            }
-                        } else if (currentTab == 2) {
-                            // 兑换码页自带标题行（含刷新），顶栏只补一个设置齿轮
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .statusBarsPadding()
-                                    .padding(end = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Spacer(Modifier.weight(1f))
-                                SettingsGear(openSettings)
-                            }
-                        } else
-                        // 一行放齐：目录入口 │ 筛选 │ 视图切换 │ 设置。
-                        // 不再写「mods」标题 —— 底栏那一项已经在说当前在 Mods 了。
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .statusBarsPadding()
-                                .padding(start = 8.dp, end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            var folderMenu by remember { mutableStateOf(false) }
-                            // 搜索状态全在 ViewModel 里（展开与否 / 查询词），顶栏只负责
-                            // 「点图标展开、再点收起」。原先它是列表里的第二行，
-                            // 现在挪到这儿 —— 顶栏本来就只放与当前列表强相关的东西。
-                            val isSearchActive by viewModel.isSearchActive.collectAsStateWithLifecycle()
-                            val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-                            // 搜索常驻顶栏：按角色视图点搜索时先切到全部再展开
-                            val searchExpanded = isSearchActive
-                            Box {
-                                IconButton(
-                                    onClick = { folderMenu = true },
-                                    modifier = Modifier.size(40.dp)
+                        AppTopBar(hasWallpaper = wallpaperUri != null) {
+                            when (nav.tab) {
+                                TopLevelTab.GUIDES -> PageTopBar(
+                                    title = "Wiki",
+                                    subtitle = "来自 GameKee 棕色尘埃2分区",
+                                    onSettings = openSettings
+                                )
+                                TopLevelTab.CDK -> PageTopBar(
+                                    title = "兑换码",
+                                    subtitle = "来自 GameKee · 兑换奖励直发游戏邮箱",
+                                    onSettings = openSettings
+                                )
+                                TopLevelTab.MODS -> ModsTopBar(
+                                    viewModel = viewModel,
+                                    byCharacter = byCharacter,
+                                    onViewChange = { byCharacter = it },
+                                    characterFilter = characterFilter,
+                                    onFilterChange = { characterFilter = it },
+                                    onSettings = openSettings
                                 ) {
-                                    Icon(Icons.Default.FolderOpen, contentDescription = "mod 文件夹", modifier = Modifier.size(22.dp))
-                                }
-                                DropdownMenu(
-                                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.extraSmall),
-                                    expanded = folderMenu,
-                                    onDismissRequest = { folderMenu = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        // 不再叫「更换」：现在是往已记住的目录里再添一个，
-                                        // 旧的不会被顶掉。
-                                        text = { Text(if (modSourceUri == null) "打开 mod 文件夹" else "添加 mod 文件夹") },
-                                        leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
-                                        onClick = { folderMenu = false; modSourceDirLauncher.launch(Unit) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("管理文件夹（${modSourceDirs.size}）") },
-                                        leadingIcon = { Icon(Icons.Default.Tune, null) },
-                                        enabled = modSourceDirs.isNotEmpty(),
-                                        onClick = { folderMenu = false; showDirsManage = true }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("重新扫描") },
-                                        leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                                        enabled = modSourceUri != null,
-                                        onClick = {
-                                            folderMenu = false
-                                            viewModel.rescanAllModSources()
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                if (pcExclusiveActiveCount > 0) {
-                                                    "官方 PC 独占（已生效 $pcExclusiveActiveCount）"
-                                                } else {
-                                                    "官方 PC 独占与反和谐"
+                                    var folderMenu by remember { mutableStateOf(false) }
+                                    Box {
+                                        ToolbarButton(
+                                            icon = Icons.Default.FolderOpen,
+                                            label = "mod 文件夹",
+                                            active = folderMenu,
+                                            onClick = { folderMenu = true }
+                                        )
+                                        DropdownMenu(
+                                            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.extraSmall),
+                                            expanded = folderMenu,
+                                            onDismissRequest = { folderMenu = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                // 不再叫「更换」：现在是往已记住的目录里再添一个，
+                                                // 旧的不会被顶掉。
+                                                text = { Text(if (modSourceUri == null) "打开 mod 文件夹" else "添加 mod 文件夹") },
+                                                leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
+                                                onClick = { folderMenu = false; modSourceDirLauncher.launch(Unit) }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("管理文件夹（${modSourceDirs.size}）") },
+                                                leadingIcon = { Icon(Icons.Default.Tune, null) },
+                                                enabled = modSourceDirs.isNotEmpty(),
+                                                onClick = { folderMenu = false; showDirsManage = true }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("重新扫描") },
+                                                leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                                                enabled = modSourceUri != null,
+                                                onClick = {
+                                                    folderMenu = false
+                                                    viewModel.rescanAllModSources()
                                                 }
                                             )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.AutoAwesome,
-                                                null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                            )
-                                        },
-                                        onClick = {
-                                            folderMenu = false
-                                            ensureNotificationPermission()
-                                            viewModel.openPcExclusiveDialog()
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("建立文件索引") },
-                                        leadingIcon = { Icon(Icons.Default.FindInPage, null) },
-                                        onClick = {
-                                            folderMenu = false
-                                            ensureNotificationPermission()
-                                            viewModel.requestGameScan()
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("导出日志") },
-                                        leadingIcon = { Icon(Icons.Default.BugReport, null) },
-                                        onClick = {
-                                            folderMenu = false
-                                            viewModel.exportLogs()
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("回到首页重选") },
-                                        leadingIcon = { Icon(Icons.Default.Close, null) },
-                                        enabled = modSourceUri != null,
-                                        onClick = { folderMenu = false; viewModel.clearModSourceDirectory() }
-                                    )
-                                }
-                            }
-
-                            // 筛选收进图标 + 二级菜单。原先是一整行 chip，六个筛选就占掉
-                            // 一行高度，而它们并非每次都要改；收起来能多露出一个角色。
-                            // 只在「按角色」视图出现 ——「全部」视图有自己的状态筛选（在列表内）。
-                            if (byCharacter) {
-                                var filterMenu by remember { mutableStateOf(false) }
-                                Box {
-                                    IconButton(onClick = { filterMenu = true }) {
-                                        Icon(
-                                            Icons.Default.FilterList,
-                                            contentDescription = "筛选",
-                                            // 收起来之后「当前有没有在筛」就看不见了，
-                                            // 所以非「全部」时把图标染成主色当作提示。
-                                            tint = if (characterFilter == CharacterFilter.ALL)
-                                                LocalContentColor.current
-                                            else MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    DropdownMenu(
-                                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.extraSmall),
-                                        expanded = filterMenu,
-                                        onDismissRequest = { filterMenu = false }
-                                    ) {
-                                        CharacterFilter.entries.forEach { f ->
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
-                                                        f.label,
-                                                        color = if (f.ready) Color.Unspecified
-                                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                                        if (pcExclusiveActiveCount > 0) {
+                                                            "官方 PC 独占（已生效 $pcExclusiveActiveCount）"
+                                                        } else {
+                                                            "官方 PC 独占与反和谐"
+                                                        }
                                                     )
                                                 },
                                                 leadingIcon = {
-                                                    // 用勾而不是 RadioButton：菜单里一行只需要
-                                                    // 「是不是当前这个」，勾更轻
-                                                    if (f == characterFilter && f.ready) {
-                                                        Icon(Icons.Default.Check, null)
-                                                    } else {
-                                                        Spacer(Modifier.width(24.dp))
-                                                    }
+                                                    Icon(
+                                                        Icons.Default.AutoAwesome,
+                                                        null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                    )
                                                 },
-                                                // 不做成 enabled=false：那样点了毫无反应，
-                                                // 用户分不清是坏了还是没做。点了给一句说明，菜单不关。
                                                 onClick = {
-                                                    if (f.ready) {
-                                                        characterFilter = f
-                                                        filterMenu = false
-                                                    } else {
-                                                        Toast.makeText(
-                                                            context,
-                                                            "这个筛选还需要一份角色名单（性别 / 联动），暂未启用",
-                                                            Toast.LENGTH_SHORT
-                                                        ).show()
-                                                    }
+                                                    folderMenu = false
+                                                    ensureNotificationPermission()
+                                                    viewModel.openPcExclusiveDialog()
                                                 }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("建立文件索引") },
+                                                leadingIcon = { Icon(Icons.Default.FindInPage, null) },
+                                                onClick = {
+                                                    folderMenu = false
+                                                    ensureNotificationPermission()
+                                                    viewModel.requestGameScan()
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("导出日志") },
+                                                leadingIcon = { Icon(Icons.Default.BugReport, null) },
+                                                onClick = {
+                                                    folderMenu = false
+                                                    viewModel.exportLogs()
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("回到首页重选") },
+                                                leadingIcon = { Icon(Icons.Default.Close, null) },
+                                                enabled = modSourceUri != null,
+                                                onClick = { folderMenu = false; viewModel.clearModSourceDirectory() }
                                             )
                                         }
                                     }
                                 }
                             }
-
-                            // 无信号标识：离线导致 N 个 mod 没做过期检查（截断名/文件头/
-                            // 结构三道本地检查照跑，跳过的只有查表那道）。只在 N>0 时出现，
-                            // 点按重新联网校验，取到表后计数归零、标识自然消失。
-                            val unverifiedCount by viewModel.unverifiedModCount.collectAsStateWithLifecycle()
-                            if (unverifiedCount > 0) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f),
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.clickable { viewModel.retryCatalogValidation() }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(
-                                            start = 8.dp, end = 10.dp, top = 5.dp, bottom = 5.dp
-                                        ),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            Icons.Default.WifiOff,
-                                            contentDescription = "$unverifiedCount 个 mod 未联网校验，点按重试",
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            "$unverifiedCount",
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(6.dp))
-                            }
-
-                            // 搜索：从列表的第二行上移到顶栏，收起时只占一个图标。
-                            // 展开时输入框吃掉剩余宽度，图标变叉号，再点一次收起并清空
-                            // 查询词（清空由 ViewModel 的 setSearchActive(false) 负责）。
-                            if (true) {
-                                if (searchExpanded) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(40.dp),
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(horizontal = 16.dp),
-                                            contentAlignment = Alignment.CenterStart
-                                        ) {
-                                            BasicTextField(
-                                                value = searchQuery,
-                                                onValueChange = viewModel::onSearchQueryChanged,
-                                                modifier = Modifier.fillMaxWidth(),
-                                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                ),
-                                                singleLine = true,
-                                                decorationBox = { innerTextField ->
-                                                    if (searchQuery.isEmpty()) {
-                                                        Text(
-                                                            "按名称搜索...",
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            // 顶栏挤，窄屏上留给输入框的宽度可能不足一行
-                                                            // 中文的高度固定 40.dp，让它断行会顶出圆角框，
-                                                            // 宁可截断
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                    innerTextField()
-                                                }
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                IconButton(
-                                    onClick = {
-                                    if (byCharacter) byCharacter = false
-                                    viewModel.setSearchActive(!isSearchActive)
-                                },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isSearchActive) Icons.Default.Close
-                                                      else Icons.Default.Search,
-                                        contentDescription = if (isSearchActive) "收起搜索" else "搜索",
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-
-
-                            // 搜索展开时输入框要吃掉整条剩余宽度；这颗 Spacer 若同时占着
-                            // weight，两者会各分一半，输入框只剩几十 dp。所以收起时才放它。
-                            if (!searchExpanded) Spacer(Modifier.weight(1f))
-
-                            FilterChip(
-                                selected = byCharacter,
-                                onClick = { byCharacter = true },
-                                label = { Text("按角色", style = MaterialTheme.typography.labelMedium) }
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            FilterChip(
-                                selected = !byCharacter,
-                                onClick = { byCharacter = false },
-                                label = { Text("全部", style = MaterialTheme.typography.labelMedium) }
-                            )
-                            Spacer(Modifier.width(2.dp))
-
-                            SettingsGear(
-                                onClick = {
-                                    viewModel.refreshBackupUsage()
-                                    viewModel.refreshPreviewCacheUsage()
-                                    viewModel.refreshSpineRuntimeUsage()
-                                    nav.openSettings()
-                                }
-                            )
                         }
                     },
                     bottomBar = {
-                        NavigationBar(
-                            containerColor = if (wallpaperUri != null) {
-                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainer
-                            }
-                        ) {
-                            NavigationBarItem(
-                                selected = nav.tab == TopLevelTab.MODS,
-                                onClick = { nav.select(TopLevelTab.MODS) },
-                                icon = { Icon(Icons.Default.Extension, contentDescription = null) },
-                                label = { Text("Mods") }
-                            )
-                            NavigationBarItem(
-                                selected = nav.tab == TopLevelTab.GUIDES,
-                                onClick = { nav.select(TopLevelTab.GUIDES) },
-                                icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
-                                label = { Text("Wiki") }
-                            )
-                            NavigationBarItem(
-                                selected = nav.tab == TopLevelTab.CDK,
-                                onClick = { nav.select(TopLevelTab.CDK) },
-                                icon = { Icon(Icons.Default.CardGiftcard, contentDescription = null) },
-                                label = { Text("兑换码") }
-                            )
-                        }
+                        AppBottomBar(nav, hasWallpaper = wallpaperUri != null)
                     }
                     ) { padding ->
                         // 有壁纸时内容区保持透明，由底层 WallpaperBackdrop + 可调 scrim 遮罩负责背景与可读性；
@@ -664,10 +431,10 @@ fun AppRoot(
                                     }
                                 )
                             }
-                            when (currentTab) {
-                                1 -> GuideScreen(guideViewModel)
-                                2 -> CdkScreen(cdkViewModel)
-                                else -> Column(modifier = Modifier.fillMaxSize()) {
+                            when (nav.tab) {
+                                TopLevelTab.GUIDES -> GuideScreen(guideViewModel)
+                                TopLevelTab.CDK -> CdkScreen(cdkViewModel)
+                                TopLevelTab.MODS -> Column(modifier = Modifier.fillMaxSize()) {
                                     val allMods by viewModel.modsList.collectAsStateWithLifecycle()
 
                                     // 左右滑切换 按角色 ↔ 全部：HorizontalPager 自带平滑翻页
@@ -676,11 +443,11 @@ fun AppRoot(
                                         initialPage = if (byCharacter) 0 else 1,
                                         pageCount = { 2 }
                                     )
-                                    // 页面滑完同步 byCharacter（FilterChip 的高亮跟着走）
+                                    // 页面滑完同步 byCharacter（分段控件的高亮跟着走）
                                     LaunchedEffect(pagerState.currentPage) {
                                         byCharacter = pagerState.currentPage == 0
                                     }
-                                    // FilterChip 点击时驱动 pager 滑过去（动画）
+                                    // 点分段控件时驱动 pager 滑过去（动画）
                                     LaunchedEffect(byCharacter) {
                                         val target = if (byCharacter) 0 else 1
                                         if (pagerState.currentPage != target) {
@@ -698,14 +465,23 @@ fun AppRoot(
                                         val entries = remember(characters, npcCharacters, allMods) {
                                             buildCharacterEntries(characters, npcCharacters, allMods)
                                         }
-                                        CharacterScreen(
-                                            entries = entries,
-                                            filter = characterFilter,
-                                            onPickCharacter = { openedCharacter = it },
-                                            // 预取整趟没拿到图时，列表正中给一句「请检查网络」
-                                            avatarSyncFailed = avatarSyncFailed,
-                                            onRetryAvatarSync = { viewModel.retryAvatarSync() }
-                                        )
+                                        Column(Modifier.fillMaxSize()) {
+                                            if (avatarSyncFailed && entries.isNotEmpty()) {
+                                                AvatarRetryNotice { viewModel.retryAvatarSync() }
+                                            }
+                                            Box(Modifier.weight(1f)) {
+                                                CharacterScreen(
+                                                    entries = entries,
+                                                    filter = characterFilter,
+                                                    onPickCharacter = { openedCharacter = it },
+                                                    pcExclusiveActiveCount = pcExclusiveActiveCount,
+                                                    onOpenPcExclusive = {
+                                                        ensureNotificationPermission()
+                                                        viewModel.openPcExclusiveDialog()
+                                                    }
+                                                )
+                                            }
+                                        }
                                     } else {  // page == 1，全部视图
                                         // T28：Route 负责采集与装配，Screen 只读 state + 发 events。
                                         ModRoute(
@@ -714,7 +490,10 @@ fun AppRoot(
                                             kindFilter = null,
                                             onSelectModSource = { modSourceDirLauncher.launch(Unit) },
                                             onUninstallRequest = { hash -> uninstallConfirmationTarget = hash },
-                                            onRemoveModRequest = { mod -> removeModTarget = mod },
+                                            onRemoveModRequest = { mod ->
+                                                removeSkinTarget = null
+                                                removeModTarget = mod
+                                            },
                                             onRenameRequest = { mod -> renameTarget = mod },
                                             onDeleteFolderRequest = { mod -> deleteFolderTarget = mod },
                                             onInstallConverted = { mods ->
@@ -764,9 +543,15 @@ fun AppRoot(
                         },
                         onRemove = { mod ->
                             openedCharacter = null
+                            removeSkinTarget = null
                             removeModTarget = mod
                         },
-                        onDismiss = { openedCharacter = null }
+                        onDismiss = { openedCharacter = null },
+                        onRemoveEntry = { entry ->
+                            openedCharacter = null
+                            removeSkinTarget = entry
+                            removeModTarget = entry.primary
+                        }
                     )
                 }
 
@@ -801,6 +586,7 @@ fun AppRoot(
                             viewModel.refreshBackupUsage()
                             showBackupManage = true
                         },
+                        onClearWikiCache = { guideViewModel.clearGuideCache() },
                     )
                 }
 
@@ -918,13 +704,16 @@ fun AppRoot(
                             // T44：确认后**复核目标集合** —— 确认期间新产生的备份不删，
                             // 指纹变了就把这次确认作废（界面会退回确认步骤重新问一次）。
                             val current = viewModel.backupFingerprint()
-                            if (confirmedFingerprint.isNotEmpty() &&
-                                confirmedFingerprint != current
-                            ) {
+                            if (confirmedFingerprint != current) {
                                 android.util.Log.i(
                                     "BackupPurge",
                                     "目标集合在确认后发生变化，已作废本次确认"
                                 )
+                                Toast.makeText(
+                                    context,
+                                    "备份内容刚刚发生变化，请重新确认清空",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             } else {
                                 viewModel.clearBackups()
                             }
@@ -932,7 +721,8 @@ fun AppRoot(
                         blocker = viewModel.backupPurgeBlocker(),
                         result = purgeResult,
                         onAcknowledgeResult = { viewModel.clearBackupPurgeResult() },
-                        onDismiss = { showBackupManage = false }
+                        onDismiss = { showBackupManage = false },
+                        currentFingerprint = { viewModel.backupFingerprint() }
                     )
                 }
 
@@ -1009,10 +799,24 @@ fun AppRoot(
                 RemoveModConfirmationDialog(
                     mod = removeModTarget,
                     onConfirm = { mod ->
-                        viewModel.removeSingleMod(context, mod)
+                        val skin = removeSkinTarget
+                        val hash = skin?.targetHash
+                        if (skin != null && hash != null) {
+                            val uris = setOfNotNull(
+                                skin.source?.uri?.toString(),
+                                skin.converted?.uri?.toString()
+                            )
+                            viewModel.removeModUrisFromBundle(context, hash, uris)
+                        } else {
+                            viewModel.removeSingleMod(context, mod)
+                        }
+                        removeSkinTarget = null
                         removeModTarget = null
                     },
-                    onDismiss = { removeModTarget = null }
+                    onDismiss = {
+                        removeSkinTarget = null
+                        removeModTarget = null
+                    }
                 )
 
                 RenameModDialog(
@@ -1069,10 +873,393 @@ fun AppRoot(
             }
 }
 
-/** 顶栏右上角的设置齿轮。三个 tab 共用同一个入口，点击行为由所在 tab 注入。 */
+@Composable
+private fun AppTopBar(hasWallpaper: Boolean, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.background.copy(alpha = if (hasWallpaper) 0.94f else 1f),
+        contentColor = colors.onBackground
+    ) {
+        Box(
+            modifier = Modifier
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )
+                .padding(horizontal = 8.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun TopBarRow(content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
+
+@Composable
+private fun PageTopBar(
+    title: String,
+    subtitle: String,
+    onSettings: () -> Unit
+) {
+    TopBarRow {
+        Column(
+            modifier = Modifier.weight(1f).padding(
+                start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp
+            )
+        ) {
+            Text(title, style = MaterialTheme.typography.titleLarge)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        SettingsGear(onSettings)
+    }
+}
+
+@Composable
+private fun ModsTopBar(
+    viewModel: MainViewModel,
+    byCharacter: Boolean,
+    onViewChange: (Boolean) -> Unit,
+    characterFilter: CharacterFilter,
+    onFilterChange: (CharacterFilter) -> Unit,
+    onSettings: () -> Unit,
+    folderMenu: @Composable () -> Unit
+) {
+    val searchActive by viewModel.isSearchActive.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val unverifiedCount by viewModel.unverifiedModCount.collectAsStateWithLifecycle()
+    val offlineLabel = if (unverifiedCount > 999) "999+" else unverifiedCount.toString()
+
+    BoxWithConstraints {
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val offlineWidth = if (unverifiedCount > 0) {
+            maxOf(48.dp, 36.dp + 8.dp * (offlineLabel.length * fontScale))
+        } else 0.dp
+        val switchWidth = 44.dp + 68.dp * fontScale
+        // Reserve room for the character filter even in the all-Mods view, so switching
+        // views does not change the toolbar height at the responsive breakpoint.
+        val buttonsWidth = 48.dp * 4
+        val inlineOffline = maxWidth >= buttonsWidth + offlineWidth
+        val inlineSwitch = maxWidth >= buttonsWidth + offlineWidth + switchWidth
+        val searchBesideSwitch = !inlineSwitch && inlineOffline && maxWidth >= switchWidth + 112.dp
+
+        Column(Modifier.fillMaxWidth()) {
+            TopBarRow {
+                folderMenu()
+                if (byCharacter) {
+                    CharacterFilterMenu(characterFilter, onFilterChange)
+                }
+                if (unverifiedCount > 0 && inlineOffline) {
+                    OfflineValidationPill(unverifiedCount, offlineLabel) {
+                        viewModel.retryCatalogValidation()
+                    }
+                }
+                ToolbarButton(
+                    icon = if (searchActive) Icons.Default.Close else Icons.Default.Search,
+                    label = if (searchActive) "收起搜索" else "搜索",
+                    active = searchActive,
+                    onClick = {
+                        // Only the flat list consumes the search query.
+                        if (byCharacter) onViewChange(false)
+                        viewModel.setSearchActive(!searchActive)
+                    }
+                )
+                Spacer(Modifier.weight(1f))
+                if (inlineSwitch) {
+                    ModsViewSwitch(byCharacter, onViewChange)
+                }
+                SettingsGear(onSettings)
+            }
+            if (!inlineSwitch) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (unverifiedCount > 0 && !inlineOffline) {
+                        OfflineValidationPill(unverifiedCount, offlineLabel) {
+                            viewModel.retryCatalogValidation()
+                        }
+                    }
+                    if (searchActive && searchBesideSwitch) {
+                        ModSearchField(
+                            query = searchQuery,
+                            onQueryChange = viewModel::onSearchQueryChanged,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    ModsViewSwitch(byCharacter, onViewChange)
+                }
+            }
+            if (searchActive && !searchBesideSwitch) {
+                ModSearchField(
+                    query = searchQuery,
+                    onQueryChange = viewModel::onSearchQueryChanged,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CharacterFilterMenu(
+    selected: CharacterFilter,
+    onSelect: (CharacterFilter) -> Unit
+) {
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        ToolbarButton(
+            icon = Icons.Default.FilterList,
+            label = "筛选",
+            active = expanded || selected != CharacterFilter.ALL,
+            onClick = { expanded = true }
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            CharacterFilter.entries.forEach { filter ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            filter.label,
+                            color = if (filter.ready) Color.Unspecified
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    leadingIcon = {
+                        if (filter == selected && filter.ready) {
+                            Icon(Icons.Default.Check, null)
+                        } else {
+                            Spacer(Modifier.width(24.dp))
+                        }
+                    },
+                    onClick = {
+                        if (filter.ready) {
+                            onSelect(filter)
+                            expanded = false
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "这个筛选还需要一份角色名单（性别 / 联动），暂未启用",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfflineValidationPill(count: Int, label: String, onRetry: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onRetry),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .background(colors.tertiaryContainer, CircleShape)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.WifiOff,
+                contentDescription = "$count 个 mod 未联网校验，点按重试",
+                modifier = Modifier.size(14.dp),
+                tint = colors.onTertiaryContainer
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onTertiaryContainer,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun AvatarRetryNotice(onRetry: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceContainerHigh,
+        contentColor = colors.onSurface
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "头像加载失败，请检查网络",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onRetry) { Text("重试") }
+        }
+    }
+}
+
+@Composable
+private fun ModSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    BasicTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = modifier.fillMaxWidth().clip(CircleShape).background(colors.surfaceContainerHigh),
+        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+        cursorBrush = SolidColor(colors.primary),
+        singleLine = true,
+        decorationBox = { field ->
+            Box(
+                modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        "按名称搜索...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                field()
+            }
+        }
+    )
+}
+
+@Composable
+private fun ModsViewSwitch(byCharacter: Boolean, onViewChange: (Boolean) -> Unit) {
+    Box {
+        Box(
+            Modifier.matchParentSize()
+                .padding(vertical = 5.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+        )
+        Row(
+            modifier = Modifier.selectableGroup().padding(horizontal = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ModsViewOption("按角色", selected = byCharacter, onClick = { onViewChange(true) })
+            ModsViewOption("全部", selected = !byCharacter, onClick = { onViewChange(false) })
+        }
+    }
+}
+
+@Composable
+private fun ModsViewOption(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val fill by animateColorAsState(
+        if (selected) colors.primaryContainer else Color.Transparent,
+        label = "modsViewSelection"
+    )
+    Box(
+        modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(CircleShape)
+            .selectable(selected = selected, onClick = onClick, role = Role.Tab),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            modifier = Modifier.background(fill, CircleShape)
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ToolbarButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+        Box(
+            modifier = Modifier.size(40.dp).background(
+                color = if (active) colors.primaryContainer else colors.surfaceContainerHigh,
+                shape = RoundedCornerShape(13.dp)
+            ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = label,
+                modifier = Modifier.size(20.dp),
+                tint = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
+            )
+        }
+    }
+}
+
 @Composable
 internal fun SettingsGear(onClick: () -> Unit = {}) {
-    IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
-        Icon(Icons.Default.Settings, contentDescription = "设置", modifier = Modifier.size(22.dp))
+    ToolbarButton(Icons.Default.Settings, label = "设置", onClick = onClick)
+}
+
+@Composable
+private fun AppBottomBar(nav: TopLevelNavState, hasWallpaper: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val itemColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = colors.onPrimaryContainer,
+        selectedTextColor = colors.primary,
+        indicatorColor = colors.primaryContainer,
+        unselectedIconColor = colors.onSurfaceVariant,
+        unselectedTextColor = colors.onSurfaceVariant
+    )
+    Column {
+        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
+        NavigationBar(
+            containerColor = colors.surfaceContainerLowest.copy(alpha = if (hasWallpaper) 0.94f else 1f),
+            tonalElevation = 0.dp
+        ) {
+            TopLevelTab.entries.forEach { tab ->
+                val (label, icon) = when (tab) {
+                    TopLevelTab.MODS -> "Mods" to Icons.Default.GridView
+                    TopLevelTab.GUIDES -> "Wiki" to Icons.AutoMirrored.Filled.MenuBook
+                    TopLevelTab.CDK -> "兑换码" to Icons.Default.CardGiftcard
+                }
+                NavigationBarItem(
+                    selected = nav.tab == tab,
+                    onClick = { nav.select(tab) },
+                    colors = itemColors,
+                    icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp)) },
+                    label = { Text(label, maxLines = 1) }
+                )
+            }
+        }
     }
 }

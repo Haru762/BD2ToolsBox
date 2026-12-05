@@ -8,6 +8,9 @@ import com.bd2toolsbox.core.storage.BaselineSource
 import com.bd2toolsbox.core.storage.Digester
 import com.bd2toolsbox.core.storage.StreamingDigest
 import com.bd2toolsbox.core.storage.TrustedBaseline
+import com.bd2toolsbox.core.storage.TargetContentAudit
+import com.bd2toolsbox.core.storage.PristineVerifier
+import com.bd2toolsbox.core.storage.Verdict
 import com.bd2toolsbox.core.model.BackupPurge
 import com.bd2toolsbox.core.model.PurgeOutcome
 import kotlinx.serialization.json.Json
@@ -142,7 +145,7 @@ class BundleBackupRepository(
     // T09 二轮整改：这里原先是一个 `private val gson = Gson()`，sidecar 的读写靠它
     // 反射取字段名。改成显式 JSON 键之后不再需要 —— 见 KEY_SCHEMA_VERSION 那组常量的注释。
 
-    private fun root(): File = File(context.getExternalFilesDir(null), DIR_NAME)
+    private fun root(): File = File(context.getExternalFilesDir(null) ?: context.filesDir, DIR_NAME)
     /** 某个 bundle 在指定内容哈希下的备份文件路径（不保证存在）。 */
     fun backupFile(bundleName: String, hashDir: String): File =
         File(root(), "$bundleName/$hashDir/$DATA_FILENAME")
@@ -163,53 +166,44 @@ class BundleBackupRepository(
      *
      * T09 起多两个参数：[provenance] 记录来源，采集时同时算 `sha256` 落进 sidecar。
      *
-     * **已有备份时直接返回 `true`，连 sidecar 都不补写** —— 补写等于替一份来源
+     * 默认已有备份时直接返回 `true`，连 sidecar 都不补写 —— 补写等于替一份来源
      * 不明的字节凭空声明来源，那正是本任务要消灭的东西。它保持「没有基准」的状态，
-     * 判定落 UNKNOWN。
+     * 判定落 UNKNOWN。替换必须提供新采集的原版字节，不能给旧文件补签。
      *
      * @return true 表示备份可用（本次写入成功，或此前已备份过）
      */
+    @Synchronized
     fun saveBackup(
         bundleName: String,
         hashDir: String,
         source: File,
         provenance: BackupProvenance,
+        replaceExisting: Boolean = false,
     ): Boolean {
-        if (hasBackup(bundleName, hashDir)) return true
+        if (!replaceExisting && hasBackup(bundleName, hashDir)) return true
         if (!source.isFile || source.length() <= 0) return false
         val dest = backupFile(bundleName, hashDir)
-        // 摘要必须在**拷贝之前**在源文件上算，理由有两条：
-        // 一是源文件此刻确定存在且非空（上面刚判过），二是拷完再算就要读两遍。
-        // 读不了（权限/IO）就整个失败 —— 一份没有摘要的备份是**没有基准**的备份，
-        // 存下来只会污染后续判定，不如不存。
-        val sha256 = try {
-            digester.digest(source)
-        } catch (e: Exception) {
-            Log.w(TAG, "备份摘要计算失败，放弃本次备份：$bundleName/$hashDir", e)
-            return false
-        }
         val size = source.length()
+        val existingAnchor = if (replaceExisting && provenance.source == BaselineSource.GAME_DIR) {
+            byteAnchoredBaseline(bundleName, hashDir)
+        } else null
         return try {
-            dest.parentFile?.mkdirs()
-            // 先写临时文件再改名，避免中途失败留下一个残缺备份被当成有效的
-            val tmp = File(dest.parentFile, "$DATA_FILENAME.tmp")
-            source.inputStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
-            if (dest.exists()) dest.delete()
-            val ok = tmp.renameTo(dest)
-            if (!ok) {
-                tmp.delete()
-                return false
+            var sha256 = ""
+            AtomicFileWriter().write(dest, verifyBeforeCommit = { staged ->
+                check(staged.length() == size) { "备份大小与原版不符" }
+                sha256 = digester.digest(staged)
+                check(TargetContentAudit.isValidSha256(sha256)) { "备份摘要无效" }
+                if (existingAnchor != null) {
+                    check(sha256 == existingAnchor.sha256 && size == existingAnchor.size) { "原版与可信摘要不符" }
+                }
+            }) { output ->
+                source.inputStream().use { it.copyTo(output) }
             }
-            true
+            // Exact recovery of previously anchored bytes keeps the stronger provenance.
+            existingAnchor != null || writeMeta(bundleName, hashDir, sha256, size, provenance)
         } catch (e: Exception) {
             Log.e(TAG, "写备份失败：$bundleName/$hashDir", e)
             false
-        }.also { ok ->
-            // sidecar 在备份**落盘成功之后**才写。反过来的话，写 sidecar 成功而备份失败
-            // 会留下「元数据在、备份没了」的状态 —— 那种状态骗得过 trustedBaseline()。
-            if (ok) {
-                writeMeta(bundleName, hashDir, sha256, size, provenance)
-            }
         }
     }
 
@@ -240,12 +234,11 @@ class BundleBackupRepository(
         if (meta.catalogVerified != true) return null
         val source = BaselineSource.fromWire(meta.source) ?: return null
         val sha = meta.sha256
-        if (sha.isNullOrBlank()) return null
+        if (!TargetContentAudit.isValidSha256(sha) || meta.size <= 0 || meta.size != backup.length() ||
+            source == BaselineSource.CATALOG_MANIFEST) return null
         return TrustedBaseline(
             sha256 = sha,
-            // sidecar 里没记尺寸（老版本或异常写入，字段默认 0）时退回文件实际长度 ——
-            // 尺寸只用于扫描层的弱比对，不该因为它缺了就把整份基准作废。
-            size = if (meta.size > 0) meta.size else backup.length(),
+            size = meta.size,
             source = source,
             expectedHashDir = hashDir,
         )
@@ -271,6 +264,16 @@ class BundleBackupRepository(
     fun byteAnchoredBaseline(bundleName: String, hashDir: String): TrustedBaseline? =
         trustedBaseline(bundleName, hashDir)
             ?.takeIf { it.source in BaselineSource.BYTE_ANCHORED }
+
+    /** A captured GAME_DIR original is eligible for rollback, not for new mod generation. */
+    fun reuseBaseline(bundleName: String, hashDir: String, forRestore: Boolean): TrustedBaseline? =
+        if (forRestore) trustedBaseline(bundleName, hashDir)
+        else byteAnchoredBaseline(bundleName, hashDir)
+
+    fun hasVerifiedBackup(bundleName: String, hashDir: String, forRestore: Boolean): Boolean {
+        val baseline = reuseBaseline(bundleName, hashDir, forRestore) ?: return false
+        return PristineVerifier(digester).classifyBackup(backupFile(bundleName, hashDir), baseline) == Verdict.PRISTINE
+    }
 
     /** 已备份的 bundle -> 内容哈希。用于卸载时判断哪些能本地秒还原。 */
     fun listBackups(): Map<String, String> {
@@ -394,9 +397,7 @@ class BundleBackupRepository(
     /**
      * 写 sidecar。用 T07 的 [AtomicFileWriter]（**不**再造一份原子写）。
      *
-     * 写失败只记日志、不算备份失败：备份字节已经在盘上了，卸载照样能本地还原；
-     * 丢的只是「它可信」这条证据 —— 那种情况下判定退回 UNKNOWN，是安全的一侧。
-     * 反过来说，**绝不能**因为 sidecar 写成功就说备份可信。
+     * 没有 sidecar 就不能校验备份；失败必须传回调用方。
      */
     private fun writeMeta(
         bundleName: String,
@@ -404,7 +405,7 @@ class BundleBackupRepository(
         sha256: String,
         size: Long,
         provenance: BackupProvenance,
-    ) {
+    ): Boolean {
         val meta = BackupMeta(
             schemaVersion = META_SCHEMA_VERSION,
             sha256 = sha256,
@@ -416,12 +417,14 @@ class BundleBackupRepository(
             quality = provenance.quality,
             capturedAt = System.currentTimeMillis(),
         )
-        try {
+        return try {
             AtomicFileWriter().write(metaFile(bundleName, hashDir)) { out: OutputStream ->
                 out.write(toJson(meta).toByteArray(Charsets.UTF_8))
             }
+            true
         } catch (e: Exception) {
             Log.w(TAG, "来源元数据写入失败（判定将退回 UNKNOWN）：$bundleName/$hashDir", e)
+            false
         }
     }
 

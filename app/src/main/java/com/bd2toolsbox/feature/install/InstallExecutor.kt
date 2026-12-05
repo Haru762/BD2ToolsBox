@@ -4,15 +4,17 @@ import android.util.Log
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationId
-import com.bd2toolsbox.core.model.isPcExclusiveModUri
 import com.bd2toolsbox.core.storage.JournalTarget
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.MoveInstallStaging
-import com.bd2toolsbox.data.model.InstalledModRecord
+import com.bd2toolsbox.core.storage.StreamingDigest
+import com.bd2toolsbox.core.storage.clearTargetLedger
+import com.bd2toolsbox.core.storage.TargetContentAudit
 import com.bd2toolsbox.data.repository.ConvertedSubmitResult
 import com.bd2toolsbox.data.repository.InstalledModRepository
 import com.bd2toolsbox.data.repository.MoveInstallSubmitter
 import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -42,48 +44,49 @@ class InstallExecutor @Inject constructor(
         restoredTargets: Set<String>
     ): MoveExecutionResult {
         repository.checkSubmitAllowed()?.let {
-            return MoveExecutionResult(ConvertedSubmitResult(false, it, it.message, true))
+            return MoveExecutionResult(ConvertedSubmitResult(false, it, it.message, repository.submitBlockRequiresRecovery(it)))
         }
         val notices = mutableListOf<LedgerNotice>()
         val connection = access.acquire()
         try {
-            val prepared = MoveInstallStaging(stagingRoot).prepare(shared, targets)
+            val restoreFacts = targets.mapNotNull { target ->
+                target.recoveryFacts?.takeIf { it.clearTargetLedger }?.let { facts ->
+                    if (target.modUris.isNotEmpty() || facts.formatVersion != 1 ||
+                        !TargetContentAudit.isValidSha256(facts.expectedContentSha256)) {
+                        throw IOException("还原事实无效：${target.bundleName}")
+                    }
+                    target.bundleName to facts.copy(ledgerUpserts = emptyList())
+                }
+            }.toMap()
+            // The legacy staging codec expects upsert facts. Bind restore digests to its
+            // owned copy before reattaching the clear-ledger facts for submission.
+            val prepared = MoveInstallStaging(stagingRoot).prepare(shared, targets.map {
+                if (it.bundleName in restoreFacts) it.copy(recoveryFacts = null) else it
+            })
             try {
                 prepared.verifyUnchanged()?.let {
                     return MoveExecutionResult(ConvertedSubmitResult(false, it, it.message, false))
                 }
-                // 只删除本次实际还原的目标；失败/未选中的目标永远不能被批量清账。
-                val removals = prepared.targets.filter {
-                    it.modUris.isEmpty() && it.bundleName in restoredTargets
-                }.map { it.bundleName }
-                val submitted = MoveInstallSubmitter(repository).submit(
-                    operationId = id.value,
-                    targets = prepared.targets,
-                    moveFiles = move@{
-                        for (target in prepared.targets) {
-                            prepared.verifyTarget(target.bundleName)?.let { return@move false to it.message }
-                            val copied = access.installConvertedBundle(
-                                File(prepared.sourceDir, target.bundleName).absolutePath, target.bundleName
-                            )
-                            if (!copied.first) return@move copied
-                            prepared.verifyTarget(target.bundleName)?.let { return@move false to it.message }
-                        }
-                        true to "已成功装入游戏目录！"
-                    },
-                    commitLedger = {
-                        var error = recordSuccessfulInstall(prepared.targets, notices)
-                        if (error == null) {
-                            for (hash in removals) {
-                                val removal = repository.removeByTargetHash(hash)
-                                notices.add(LedgerNotice("卸载后清理账本", removal))
-                                if (removal is LedgerWrite.Failed) {
-                                    error = removal.error
-                                    break
-                                }
-                            }
-                        }
-                        error
+                val boundTargets = prepared.targets.map { target ->
+                    val facts = restoreFacts[target.bundleName] ?: return@map target
+                    val stagedData = File(prepared.sourceDir, "${target.bundleName}/${target.hashDir}/__data")
+                    if (StreamingDigest.sha256().digest(stagedData) != facts.expectedContentSha256) {
+                        throw IOException("还原文件已改变，拒绝提交：${target.bundleName}")
                     }
+                    target.copy(recoveryFacts = facts)
+                }
+                val submitted = MoveInstallSubmitter(repository).submitTargets(
+                    operationId = id.value,
+                    targets = boundTargets,
+                    validate = { prepared.verifyTarget(it.bundleName) },
+                    replace = { target ->
+                        val copied = access.installConvertedBundle(
+                            File(prepared.sourceDir, target.bundleName).absolutePath, target.bundleName
+                        )
+                        val drift = if (copied.first) prepared.verifyTarget(target.bundleName) else null
+                        if (drift == null) copied else false to drift.message
+                    },
+                    commitLedger = { recordSuccessfulInstall(boundTargets, restoredTargets, notices) }
                 )
                 val result = if (submitted.completedSuccessfully) {
                     val warnings = prepared.cleanupSources()
@@ -102,47 +105,22 @@ class InstallExecutor @Inject constructor(
         }
     }
 
-    private fun recordSuccessfulInstall(targets: List<JournalTarget>, notices: MutableList<LedgerNotice>): OperationError? {
-        val records = targets.flatMap { it.recoveryFacts?.ledgerUpserts.orEmpty() }.map {
-            InstalledModRecord(it.modUri, it.modName, it.familyKey, it.snapshotTargetHash,
-                it.quality, it.usedAstc, it.installedAt)
-        }
-        val writeError = when (val result = repository.putAll(records)) {
-            is LedgerWrite.Written -> null
-            is LedgerWrite.Repaired -> {
-                notices.add(LedgerNotice("装入记账", result))
-                null
-            }
-            is LedgerWrite.Failed -> {
-                notices.add(LedgerNotice("装入记账", result))
-                result.error
-            }
-        }
-        if (writeError != null) return writeError
-
-        // 同一 bundle 在「官方 PC 独占」与「用户自定义 Mod」之间切换覆盖时，清理已被覆盖的对向旧账本记录
-        for (target in targets) {
-            val upserts = target.recoveryFacts?.ledgerUpserts.orEmpty()
-            if (upserts.isEmpty()) continue
-            val newUris = upserts.map { it.modUri }.toSet()
-            val installingPcExclusive = newUris.any { isPcExclusiveModUri(it) }
-            val staleUris = repository.listByTargetHash(target.bundleName)
-                .map { it.modUri }
-                .filter { existingUri ->
-                    existingUri !in newUris &&
-                        (installingPcExclusive || isPcExclusiveModUri(existingUri))
-                }
-            for (staleUri in staleUris) {
-                when (val removal = repository.remove(staleUri)) {
-                    is LedgerWrite.Written -> Unit
-                    is LedgerWrite.Repaired -> notices.add(LedgerNotice("清理已覆盖记录", removal))
-                    is LedgerWrite.Failed -> {
-                        notices.add(LedgerNotice("清理已覆盖记录", removal))
-                        return removal.error
-                    }
+    private fun recordSuccessfulInstall(
+        targets: List<JournalTarget>,
+        restoredTargets: Set<String>,
+        notices: MutableList<LedgerNotice>
+    ): OperationError? {
+        val overwrites = buildMap {
+            for (target in targets) {
+                val facts = target.recoveryFacts
+                if (facts != null) put(target.bundleName, facts.ledgerUpserts)
+                else if (target.modUris.isEmpty() && target.bundleName in restoredTargets) {
+                    put(target.bundleName, emptyList())
                 }
             }
         }
-        return null
+        val result = repository.recordTargetOverwrites(overwrites)
+        if (result !is LedgerWrite.Written) notices.add(LedgerNotice("装入记账", result))
+        return (result as? LedgerWrite.Failed)?.error
     }
 }

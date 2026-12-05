@@ -123,6 +123,18 @@ class StageAndroidPythonTest(unittest.TestCase):
         self.assertFalse(os.path.exists(stray), "残留文件必须被清掉")
         self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
 
+    def test_interpreter_caches_do_not_change_staged_sources(self):
+        excludes = self._real_excludes()
+        first = staging.stage(self.source, self.dest, excludes)
+        caches = [
+            write(self.source, "repacker/__pycache__/repacker.cpython-312.pyc"),
+            write(self.source, "repacker/__pycache__/stray.py"),
+            write(self.source, "repacker/repacker.pyc"),
+            write(self.source, "repacker/repacker.PYO"),
+        ]
+        self.assertEqual(first, staging.stage(self.source, self.dest, excludes))
+        self.assertTrue(all(os.path.isfile(cache) for cache in caches))
+
     def test_manifest_has_no_absolute_paths_and_mtime_is_normalised(self):
         report = staging.stage(self.source, self.dest, self._real_excludes())
         blob = json.dumps(report, sort_keys=True)

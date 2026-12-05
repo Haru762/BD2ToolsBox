@@ -132,6 +132,7 @@ class MoveInstallSubmitterTest {
         assertFalse(commitCalled)
         assertFalse(result.filesReplaced)
         assertNotNull(result.error)
+        assertFalse(result.requiresReconciliation)
     }
 
     @Test

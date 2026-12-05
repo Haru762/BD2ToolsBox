@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import struct
+import tempfile
 import threading
 
 import requests
@@ -88,37 +89,45 @@ def _fetch_maintenance_binary():
 def _maintenance_via_java():
     """设备路径：java.net.HttpURLConnection 手搓请求与读流。"""
     from java.net import URL
-    from java.lang import String
-
     conn = URL(MAINTENANCE_URL).openConnection()
-    conn.setRequestMethod("PUT")
-    for k, v in _MAINTENANCE_HEADERS.items():
-        conn.setRequestProperty(k, v)
-    conn.setDoOutput(True)
-    out = conn.getOutputStream()
-    out.write(b"EAQ=")
-    out.flush()
-    out.close()
+    try:
+        conn.setConnectTimeout(15000)
+        conn.setReadTimeout(20000)
+        conn.setRequestMethod("PUT")
+        for k, v in _MAINTENANCE_HEADERS.items():
+            conn.setRequestProperty(k, v)
+        conn.setDoOutput(True)
+        out = conn.getOutputStream()
+        try:
+            out.write(b"EAQ=")
+            out.flush()
+        finally:
+            out.close()
 
-    if conn.getResponseCode() != 200:
-        print(f"Failed to get CDN version. HTTP Code: {conn.getResponseCode()}")
-        return None
+        code = conn.getResponseCode()
+        if code != 200:
+            print(f"Failed to get CDN version. HTTP Code: {code}")
+            return None
 
-    stream = conn.getInputStream()
-    encoding = conn.getContentEncoding()
-    if encoding and "gzip" in str(encoding).lower():
-        from java.util.zip import GZIPInputStream
-        stream = GZIPInputStream(stream)
-    from java.io import BufferedReader, InputStreamReader
-    reader = BufferedReader(InputStreamReader(stream))
-    chunks = []
-    while True:
-        line = reader.readLine()
-        if line is None:
-            break
-        chunks.append(str(line))
-    reader.close()
-    return base64.b64decode(json.loads("".join(chunks))['data'])
+        stream = conn.getInputStream()
+        try:
+            encoding = conn.getContentEncoding()
+            if encoding and "gzip" in str(encoding).lower():
+                from java.util.zip import GZIPInputStream
+                stream = GZIPInputStream(stream)
+            from java.io import BufferedReader, InputStreamReader
+            reader = BufferedReader(InputStreamReader(stream))
+            chunks = []
+            while True:
+                line = reader.readLine()
+                if line is None:
+                    break
+                chunks.append(str(line))
+            return base64.b64decode(json.loads("".join(chunks))['data'])
+        finally:
+            stream.close()
+    finally:
+        conn.disconnect()
 
 
 def catalog_file_name(quality, version):
@@ -262,20 +271,37 @@ def _candidate_urls(base_url, download_name, bundle_name, bundle_hash):
 
 def _download_to(url, dest, bundle_size, progress_callback=None):
     """流式下载一个文件，进度回调按 KB 汇报。返回 (成功, 错误)。"""
+    part_path = None
     try:
-        response = requests.get(url, stream=True, timeout=120)
-        response.raise_for_status()
-        done = 0
-        with open(dest, 'wb') as f:
-            for chunk in response.iter_content(chunk_size=65536):
-                if chunk:
+        with requests.get(url, stream=True, timeout=120) as response:
+            response.raise_for_status()
+            done = 0
+            with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=os.path.dirname(os.path.abspath(dest)),
+                    prefix=os.path.basename(dest) + ".", suffix=".part", delete=False) as f:
+                part_path = f.name
+                for chunk in response.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
                     f.write(chunk)
                     done += len(chunk)
+                    if bundle_size > 0 and done > bundle_size:
+                        return False, f"Bundle size mismatch: expected {bundle_size} bytes, got at least {done}"
                     if progress_callback:
                         progress_callback(f"Downloading... {done / 1024:.2f} KB / {bundle_size / 1024:.2f} KB")
+        if not done or (bundle_size > 0 and done != bundle_size):
+            return False, f"Bundle size mismatch: expected {bundle_size} bytes, got {done}"
+        os.replace(part_path, dest)
+        part_path = None
         return True, None
-    except requests.exceptions.RequestException as e:
+    except (OSError, requests.exceptions.RequestException) as e:
         return False, str(e)
+    finally:
+        if part_path is not None:
+            try:
+                os.remove(part_path)
+            except OSError:
+                pass
 
 
 def find_and_download_bundle(catalog_content, version, quality, hashed_name,

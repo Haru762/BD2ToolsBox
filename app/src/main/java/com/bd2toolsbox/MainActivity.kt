@@ -108,7 +108,6 @@ import com.bd2toolsbox.ui.theme.BD2ModManagerTheme
 import android.widget.Toast
 import com.bd2toolsbox.ui.viewmodel.GuideViewModel
 import com.bd2toolsbox.ui.viewmodel.MainViewModel
-import com.bd2toolsbox.utils.SafManager
 import com.bd2toolsbox.service.ShizukuManager
 import rikka.shizuku.Shizuku
 
@@ -152,10 +151,8 @@ class MainActivity : ComponentActivity() {
 
     private val shizukuPermissionListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-            if (requestCode == SHIZUKU_PERMISSION_REQUEST_CODE) {
-                if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    // Permission granted, UI will update automatically via state
-                }
+            if (requestCode == SHIZUKU_PERMISSION_REQUEST_CODE && grantResult == PackageManager.PERMISSION_GRANTED) {
+                runOnUiThread { viewModel.recheckShizuku() }
             }
         }
 

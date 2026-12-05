@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 自更新 APK 的存放目录（应用专属外部存储 updates/） -->
+<!-- 自更新 APK 的应用专属目录。 -->
 <paths>
     <external-files-path name="updates" path="updates/" />
+    <files-path name="internal_updates" path="updates/" />
 </paths>

@@ -4,15 +4,18 @@ import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import javax.inject.Inject
@@ -21,8 +24,7 @@ import javax.inject.Singleton
 /**
  * GitHub Releases 的更新检查。
  *
- * 只有「关于」里手动点一次「检查更新」才会走这里 —— 不做启动自动检查。发现新
- * 版本后支持应用内下载安装：按本机已装包的架构自动选 release 里对应的 APK，
+ * 发现新版本后支持应用内下载安装：按本机架构自动选 release 里对应的 APK，
  * 走系统 DownloadManager 下载（通知栏有进度），完成后弹「安装」由用户确认拉起
  * 系统安装器 —— 不弹架构选择，也不再跳浏览器。
  *
@@ -35,8 +37,7 @@ import javax.inject.Singleton
  *   时是 404。两种都算「没拿到」，提示文案与断网一致
  * - tag_name 带 v 前缀（本项目发版都带），比较前统一去掉
  *
- * 沿用全项目惯例：HttpURLConnection + Gson，不引网络库。这里只读 release 的公开
- * 信息，不发通知、不写任何本地状态。
+ * 沿用全项目惯例：HttpURLConnection + kotlinx.serialization，不引网络库。
  */
 @Singleton
 class UpdateRepository @Inject constructor(@ApplicationContext private val appContext: Context) {
@@ -62,41 +63,50 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
         private const val KEY_DL_ID = "download_id"
         private const val KEY_DL_EXPECTED_BYTES = "download_expected_bytes"
         private const val KEY_DL_FILE_NAME = "download_file_name"
+        private const val KEY_DL_VERSION = "download_version"
+        private const val KEY_DL_INTERNAL = "download_internal"
+        private const val KEY_DL_INVALIDATED = "download_invalidated"
         private const val KEY_BETA_CHANNEL = "beta_channel_enabled"
 
-        /**
-         * 版本号比较，a 比 b 新返回正数。
-         *
-         * 1. 先按主版本分段数值比较（"0.3.10" > "0.3.9"）；
-         * 2. 主版本相同时：
-         *    - 正式版（无 `-` 预发布后缀）高于预发布版（"0.3.5" > "0.3.5-beta.2"）；
-         *    - 两个预发布版之间按后缀中的数字序列依次比较（"0.3.5-beta.2" > "0.3.5-beta.1"）。
-         */
+        private fun cleanVersion(version: String) =
+            version.trim().removePrefix("v").removePrefix("V").trim()
+
+        /** SemVer precedence; build metadata does not affect ordering. */
         fun compare(a: String, b: String): Int {
-            val cleanA = a.trim().removePrefix("v").removePrefix("V").trim()
-            val cleanB = b.trim().removePrefix("v").removePrefix("V").trim()
-            val mainA = cleanA.substringBefore('-')
-            val mainB = cleanB.substringBefore('-')
-            val pa = mainA.split('.')
-            val pb = mainB.split('.')
+            val cleanA = cleanVersion(a).substringBefore('+')
+            val cleanB = cleanVersion(b).substringBefore('+')
+            val pa = cleanA.substringBefore('-').split('.')
+            val pb = cleanB.substringBefore('-').split('.')
             for (i in 0 until maxOf(pa.size, pb.size)) {
-                val x = pa.getOrNull(i).orEmpty().takeWhile { it.isDigit() }.toIntOrNull() ?: 0
-                val y = pb.getOrNull(i).orEmpty().takeWhile { it.isDigit() }.toIntOrNull() ?: 0
-                if (x != y) return x.compareTo(y)
+                val x = pa.getOrNull(i).orEmpty().takeWhile { it in '0'..'9' }
+                val y = pb.getOrNull(i).orEmpty().takeWhile { it in '0'..'9' }
+                compareNumeric(x, y).takeIf { it != 0 }?.let { return it }
             }
             val preA = cleanA.substringAfter('-', "")
             val preB = cleanB.substringAfter('-', "")
             if (preA.isEmpty() && preB.isEmpty()) return 0
             if (preA.isEmpty()) return 1 // 正式版 > 同主版本预发布版
             if (preB.isEmpty()) return -1
-            val numsA = Regex("\\d+").findAll(preA).mapNotNull { it.value.toIntOrNull() }.toList()
-            val numsB = Regex("\\d+").findAll(preB).mapNotNull { it.value.toIntOrNull() }.toList()
-            for (i in 0 until maxOf(numsA.size, numsB.size)) {
-                val x = numsA.getOrNull(i) ?: 0
-                val y = numsB.getOrNull(i) ?: 0
-                if (x != y) return x.compareTo(y)
+            val idsA = preA.split('.')
+            val idsB = preB.split('.')
+            for ((x, y) in idsA.zip(idsB)) {
+                val numericX = x.isNotEmpty() && x.all { it in '0'..'9' }
+                val numericY = y.isNotEmpty() && y.all { it in '0'..'9' }
+                val order = when {
+                    numericX && numericY -> compareNumeric(x, y)
+                    numericX -> -1
+                    numericY -> 1
+                    else -> x.compareTo(y)
+                }
+                if (order != 0) return order
             }
-            return preA.compareTo(preB, ignoreCase = true)
+            return idsA.size.compareTo(idsB.size)
+        }
+
+        private fun compareNumeric(a: String, b: String): Int {
+            val x = a.trimStart('0')
+            val y = b.trimStart('0')
+            return x.length.compareTo(y.length).takeIf { it != 0 } ?: x.compareTo(y)
         }
     }
 
@@ -139,10 +149,13 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
 
     /** 是否启用了 Beta 测试版更新通道（默认关闭，仅接收 GA 稳定版）。 */
     fun isBetaChannelEnabled(): Boolean =
-        dlPrefs().getBoolean(KEY_BETA_CHANNEL, installedVersion().contains("-beta", ignoreCase = true) || installedVersion().contains("-preview", ignoreCase = true))
+        dlPrefs().getBoolean(KEY_BETA_CHANNEL, installedVersion().substringBefore('+').contains('-'))
 
+    @Synchronized
     fun setBetaChannelEnabled(enabled: Boolean) {
-        dlPrefs().edit().putBoolean(KEY_BETA_CHANNEL, enabled).apply()
+        if (enabled != isBetaChannelEnabled()) {
+            dlPrefs().edit().putBoolean(KEY_BETA_CHANNEL, enabled).putBoolean(KEY_DL_INVALIDATED, true).apply()
+        }
     }
 
     /**
@@ -164,7 +177,7 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
         val arr = Json.parseToJsonElement(body) as? JsonArray
         arr?.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
-            val isDraft = (obj["draft"] as? JsonPrimitive)?.content == "true"
+            val isDraft = obj.bool("draft") == true
             if (isDraft) null else parseReleaseObject(obj)
         }?.maxWithOrNull { a, b -> compare(a.version, b.version) }
     } catch (e: Exception) {
@@ -181,20 +194,17 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
     }
 
     private fun parseReleaseObject(root: JsonObject): Release? {
-        val version = (root["tag_name"] as? JsonPrimitive)?.content
-            .orEmpty().trim().removePrefix("v").removePrefix("V").trim()
+        val version = cleanVersion(root.text("tag_name").orEmpty())
         if (version.isEmpty()) {
             Log.w(TAG, "release 响应里没有可用的 tag_name")
             return null
         }
-        val isPre = (root["prerelease"] as? JsonPrimitive)?.content == "true" ||
-            version.contains("-beta", ignoreCase = true) ||
-            version.contains("-rc", ignoreCase = true)
+        val isPre = root.bool("prerelease") == true || version.substringBefore('+').contains('-')
         return Release(
             version = version,
-            notes = (root["body"] as? JsonPrimitive)?.content.orEmpty(),
-            htmlUrl = (root["html_url"] as? JsonPrimitive)?.content
-                ?.takeIf { it.isNotBlank() } ?: RELEASES_PAGE,
+            notes = root.text("body").orEmpty(),
+            htmlUrl = root.text("html_url")
+                ?.takeIf { it.startsWith("https://") } ?: RELEASES_PAGE,
             apkAssets = parseApkAssets(root),
             isPrerelease = isPre
         )
@@ -218,6 +228,8 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
                 return null
             }
             conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "请求失败: $url (${e.message})")
             null
@@ -236,13 +248,9 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
 
     /** id 对应的下载是否已成功完成。 */
     fun isDownloadSuccessful(id: Long): Boolean {
-        val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-            ?: return false
+        if (id < 0) return false
         return try {
-            dm.query(DownloadManager.Query().setFilterById(id)).use { c ->
-                val col = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
-                c.moveToFirst() && c.getInt(col) == DownloadManager.STATUS_SUCCESSFUL
-            }
+            downloadStatus(id) == DownloadManager.STATUS_SUCCESSFUL
         } catch (e: Exception) {
             Log.w(TAG, "查询下载状态失败", e)
             false
@@ -250,122 +258,180 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
     }
 
     /** 本 app 发起的下载是否仍在进行（含排队/暂停）。 */
+    @Synchronized
     fun hasActiveDownload(): Boolean {
         val id = currentDownloadId()
-        if (id == -1L) return false
-        val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-            ?: return false
+        if (id < 0L) return false
         return try {
-            dm.query(DownloadManager.Query().setFilterById(id)).use { c ->
-                val col = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
-                var active = false
-                while (c.moveToNext()) {
-                    when (c.getInt(col)) {
-                        DownloadManager.STATUS_PENDING,
-                        DownloadManager.STATUS_RUNNING,
-                        DownloadManager.STATUS_PAUSED -> active = true
-                    }
-                }
-                active
+            // A channel switch invalidates installation, not the system's ongoing file write.
+            when (downloadStatus(id)) {
+                DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED -> true
+                else -> false
             }
         } catch (e: Exception) {
-            false
+            Log.w(TAG, "无法确认更新下载已结束，暂保留 APK", e)
+            true
         }
+    }
+
+    internal var downloadStatus: (Long) -> Int? = ::queryDownloadStatus
+
+    private fun queryDownloadStatus(id: Long): Int? {
+        val manager = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            ?: throw IOException("DownloadManager 不可用")
+        val cursor = manager.query(DownloadManager.Query().setFilterById(id))
+            ?: throw IOException("无法查询下载记录")
+        return cursor.use { if (it.moveToFirst()) it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else null }
     }
 
     /**
      * 排队下载与本机架构对应的 APK。返回资产（名与字节数给完成后的提示用）；
      * release 没带 APK 或已有下载在进行中返回 null，由调用方提示。
      */
-    fun startApkDownload(release: Release): ApkAsset? {
+    @Synchronized
+    fun startApkDownload(release: Release, betaChannel: Boolean = isBetaChannelEnabled()): ApkAsset? {
+        if (betaChannel != isBetaChannelEnabled() || (!betaChannel && release.isPrerelease)) return null
         val asset = pickApkAsset(release) ?: return null
-        if (hasActiveDownload()) return null
+        if (!isApkName(asset.name) || hasActiveDownload()) return null
         val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
             ?: return null
-        // 旧包清掉，updates/ 只留当前这次——目录不至于越积越大
+        val prefs = dlPrefs()
+        val previousId = currentDownloadId()
+        if (previousId >= 0) dm.remove(previousId)
+        if (prefs.getBoolean(KEY_DL_INTERNAL, false)) {
+            prefs.getString(KEY_DL_FILE_NAME, null)?.takeIf(::isApkName)?.let {
+                File(File(appContext.filesDir, "updates"), it).delete()
+            }
+        }
         updateDir().listFiles()?.forEach { it.delete() }
+        val externalAvailable = appContext.getExternalFilesDir(null) != null
         val req = DownloadManager.Request(Uri.parse(asset.url))
             .setTitle(asset.name)
             .setDescription("BD2 ToolsBox ${release.version}")
             .setMimeType("application/vnd.android.package-archive")
-            .setDestinationInExternalFilesDir(appContext, null, "updates/" + asset.name)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-        dlPrefs().edit()
+        // DownloadManager cannot write into filesDir. With no external volume, use its own
+        // storage and copy the verified download into filesDir after it completes.
+        if (externalAvailable) req.setDestinationInExternalFilesDir(appContext, null, "updates/${asset.name}")
+        prefs.edit()
             .putLong(KEY_DL_ID, dm.enqueue(req))
             .putLong(KEY_DL_EXPECTED_BYTES, asset.bytes)
             .putString(KEY_DL_FILE_NAME, asset.name)
+            .putString(KEY_DL_VERSION, release.version)
+            .putBoolean(KEY_DL_INTERNAL, !externalAvailable)
+            .putBoolean(KEY_DL_INVALIDATED, false)
             .apply()
         return asset
     }
 
-    /**
-     * release 该下的那个包是否已经完整下好。
-     *
-     * 严禁只判 `f.length() > 0`：DownloadManager 直接在目标路径边下边写，
-     * 断网留下的半截文件或正在下载中的文件都有 `length() > 0`。
-     * 必须同时确认：无进行中下载、字节数与 release 元数据一致（若已知）、
-     * 且若有 DownloadManager 记录则状态为 STATUS_SUCCESSFUL。
-     */
     fun isApkDownloaded(release: Release): Boolean {
-        if (hasActiveDownload()) return false
         val asset = pickApkAsset(release) ?: return false
-        val f = File(updateDir(), asset.name)
-        if (!f.isFile || f.length() <= 0) return false
-        if (asset.bytes > 0 && f.length() != asset.bytes) return false
-        val id = currentDownloadId()
-        if (id != -1L && !isDownloadSuccessful(id)) return false
-        return true
+        val prefs = dlPrefs()
+        if (prefs.getString(KEY_DL_VERSION, null)?.let { compare(it, release.version) != 0 } == true ||
+            prefs.getString(KEY_DL_FILE_NAME, null) != asset.name
+        ) return false
+        val file = downloadedApkFile() ?: return false
+        return file.name == asset.name && validLength(file, asset.bytes)
     }
 
     /** 下载完成后的完整 APK 文件；下载未完成、空文件或字节数不符均返回 null。 */
     fun downloadedApkFile(): File? {
-        if (hasActiveDownload()) return null
         val prefs = dlPrefs()
+        val id = currentDownloadId()
+        // An allocated file can already have its final length before the first bytes arrive.
+        if (prefs.getBoolean(KEY_DL_INVALIDATED, false) || id < 0 || !isDownloadSuccessful(id)) return null
         val expectedBytes = prefs.getLong(KEY_DL_EXPECTED_BYTES, -1L)
-        val expectedName = prefs.getString(KEY_DL_FILE_NAME, null)
-        val candidate = if (!expectedName.isNullOrBlank()) {
-            File(updateDir(), expectedName).takeIf { it.isFile }
+        val expectedName = prefs.getString(KEY_DL_FILE_NAME, null)?.takeIf(::isApkName) ?: return null
+        if (prefs.getString(KEY_DL_VERSION, null)?.let { !isNewerThanInstalled(it) } == true) return null
+        val candidate = if (prefs.getBoolean(KEY_DL_INTERNAL, false)) {
+            materializeInternalApk(id, expectedName, expectedBytes)
         } else {
-            updateDir().listFiles()?.firstOrNull { it.isFile && it.length() > 0 }
+            val external = appContext.getExternalFilesDir(null) ?: return null
+            File(File(external, "updates"), expectedName)
         } ?: return null
-        if (candidate.length() <= 0) return null
-        if (expectedBytes > 0 && candidate.length() != expectedBytes) return null
-        return candidate
+        return candidate.takeIf {
+            validLength(it, expectedBytes) && id == currentDownloadId() && !prefs.getBoolean(KEY_DL_INVALIDATED, false)
+        }
     }
 
+    private val internalApkLock = Any()
+
+    private fun materializeInternalApk(id: Long, name: String, expectedBytes: Long): File? =
+        synchronized(internalApkLock) {
+            val target = File(File(appContext.filesDir, "updates"), name)
+            if (validLength(target, expectedBytes)) return@synchronized target
+            val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                ?: return@synchronized null
+            try {
+                AtomicFileWriter().write(target, verifyBeforeCommit = { staged ->
+                    if (!validLength(staged, expectedBytes) || id != currentDownloadId() ||
+                        dlPrefs().getBoolean(KEY_DL_INVALIDATED, false)
+                    ) throw IOException("APK 下载记录已失效或大小不符")
+                }) { out ->
+                    ParcelFileDescriptor.AutoCloseInputStream(dm.openDownloadedFile(id)).use { it.copyTo(out) }
+                }
+                target
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "无法读取已完成的更新包", e)
+                null
+            }
+        }
+
+    private fun validLength(file: File, expectedBytes: Long): Boolean =
+        file.isFile && file.length() > 0 && (expectedBytes <= 0 || file.length() == expectedBytes)
+
+    private fun isApkName(name: String): Boolean =
+        name.endsWith(".apk", ignoreCase = true) && '/' !in name && '\\' !in name
+
     internal fun updateDir(): File =
-        File(appContext.getExternalFilesDir(null), "updates").apply { mkdirs() }
+        File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, "updates").apply { mkdirs() }
 
     internal var supportedAbisProvider: () -> List<String> = {
         Build.SUPPORTED_ABIS?.toList().orEmpty()
     }
 
     /**
-     * 这个 release 里该给本机下哪个包：与本机已装包同架构优先（按
-     * SUPPORTED_ABIS 首位匹配文件名），没有对应的退到通用包，再没有退第一个。
-     * 不做选择界面——用户装的是什么包是明确的，替他选对就行。
+     * 按设备 ABI 优先序选包；没有明确匹配时不回退到未知架构资产。
      */
     private fun pickApkAsset(release: Release): ApkAsset? {
-        // T32：按设备 ABI 选包；没有匹配资产就返回 null（明确失败），
-        // 不回退 universal、不退回错误架构。选择规则见 ApkSelector。
-        return com.bd2toolsbox.feature.update.ApkSelector.select(
-            release.apkAssets,
-            supportedAbisProvider()
-        )
+        return UpdateApkSelection.select(release.apkAssets, supportedAbisProvider())
     }
 
     private fun parseApkAssets(root: JsonObject): List<ApkAsset> = try {
         (root["assets"] as? JsonArray)
             ?.mapNotNull { el ->
                 val a = el as? JsonObject ?: return@mapNotNull null
-                val name = (a["name"] as? JsonPrimitive)?.content
-                    ?.takeIf { it.endsWith(".apk") } ?: return@mapNotNull null
-                val url = (a["browser_download_url"] as? JsonPrimitive)?.content
+                val name = a.text("name")?.takeIf(::isApkName) ?: return@mapNotNull null
+                val url = a.text("browser_download_url")?.takeIf { it.startsWith("https://") }
                     ?: return@mapNotNull null
-                ApkAsset(name, url, (a["size"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L)
+                ApkAsset(name, url, a.long("size") ?: 0L)
             }.orEmpty()
     } catch (e: Exception) {
         Log.w(TAG, "assets 解析失败", e)
         emptyList()
+    }
+
+}
+
+internal object UpdateApkSelection {
+    fun tokensFor(abi: String): List<String> = when (val token = abi.trim().lowercase()) {
+        "arm64-v8a", "arm64" -> listOf("arm64-v8a", "arm64")
+        "armeabi-v7a", "armeabi" -> listOf("armeabi-v7a", "armeabi")
+        "x86_64", "x64" -> listOf("x86_64", "x64")
+        "x86" -> listOf("x86")
+        "" -> emptyList()
+        else -> listOf(token)
+    }
+
+    fun select(assets: List<UpdateRepository.ApkAsset>, supportedAbis: List<String>): UpdateRepository.ApkAsset? {
+        for (abi in supportedAbis) {
+            for (token in tokensFor(abi)) {
+                val pattern = Regex("(?<![a-z0-9_])${Regex.escape(token)}(?![a-z0-9_])", RegexOption.IGNORE_CASE)
+                assets.firstOrNull { pattern.containsMatchIn(it.name) }?.let { return it }
+            }
+        }
+        return null
     }
 }

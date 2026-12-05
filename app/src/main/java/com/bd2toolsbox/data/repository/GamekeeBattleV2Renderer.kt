@@ -1,17 +1,13 @@
 package com.bd2toolsbox.data.repository
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /** v2 模板的纯 HTML 渲染；不依赖 Android，便于用接口夹具做回归测试。 */
 internal object GamekeeBattleV2Renderer {
-    fun render(battleId: Long, data: JsonObject): String {
+    fun render(battleId: Long, data: JsonObject, catalog: GamekeeBattleRoleCatalog.Snapshot = GamekeeBattleRoleCatalog.load()): String {
         val raw = requireNotNull(data["content"]) { "v2 阵容缺少 content" }
-        val parsed = if (raw is JsonPrimitive) Json.parseToJsonElement(raw.content) else raw
-        require(parsed is JsonObject) { "v2 阵容 content 不是对象" }
-        val content = parsed
+        val content = raw as? JsonObject ?: requireNotNull(parseObject(raw.jsonText())) { "v2 阵容 content 不是对象" }
         val roundInfos = requireNotNull(content.array("roundInfos")) { "v2 阵容缺少回合" }
         require(roundInfos.size > 0) { "v2 阵容回合为空" }
 
@@ -23,42 +19,67 @@ internal object GamekeeBattleV2Renderer {
         } else listOf(content)
         val title = data.text("title").ifBlank { content.text("title") }
             .ifBlank { "阵容组件 #$battleId" }
-        val out = StringBuilder("<div class=\"battle battle-v2\"><div class=\"b-head\">")
-        out.append("<span class=\"b-title\">⚔️ ").append(esc(title))
-            .append("</span><span class=\"b-meta\">v2</span></div>")
+        val modal = "bv3_m_v2_$battleId"
+        val out = StringBuilder("<section class=\"bv3-lineup\">")
+        out.append("<input type=\"checkbox\" class=\"bv3-modal-toggle\" id=\"").append(modal).append("\">")
+        out.append("<article class=\"bv3-summary battle-v2\"><header class=\"bv3-summary-head\"><div class=\"bv3-heading\">")
+            .append("<div class=\"bv3-kicker\">经典阵容 <span> / </span> V2</div><h3>").append(esc(title)).append("</h3></div>")
+            .append("<label class=\"bv3-open-btn\" for=\"").append(modal).append("\">查看回合轴 &#x25B8;</label></header>")
+        val firstRound = groups.firstOrNull()?.array("roundInfos").objects().firstOrNull()
+        val actionPreview = firstRound?.array("ourSortData").objects().filter(::hasActor)
+            .ifEmpty { firstRound?.array("ourPositionData").objects().filter(::hasActor) }
+        if (actionPreview.isNotEmpty()) {
+            out.append("<div class=\"bv3-portraits\">")
+            for (actor in actionPreview.take(5)) out.appendPreview(actor, catalog, modal)
+            out.append("</div>")
+        }
+        val remark = content.text("remark").ifBlank { data.text("desc") }
+        if (remark.isNotBlank() && remark != "请输入文本") out.append("<p class=\"bv3-excerpt\">").append(wikiText(remark)).append("</p>")
+        out.append("</article><div class=\"bv3-modal\" role=\"dialog\" aria-modal=\"true\" aria-label=\"").append(esc(title)).append("\">")
+            .append("<label class=\"bv3-backdrop\" for=\"").append(modal).append("\" aria-hidden=\"true\"></label>")
+            .append("<div class=\"bv3-dialog\"><header class=\"bv3-nav\"><div class=\"bv3-nav-title\"><small>经典阵容</small><strong>")
+            .append(esc(title)).append("</strong></div><label class=\"bv3-close-btn\" for=\"").append(modal)
+            .append("\">&#x2715; 关闭</label></header><div class=\"bv3-dialog-content\">")
 
         var roundOffset = 0
+        val groupId = "bv3_v2_teams_$battleId"
+        if (groups.size > 1) out.append("<div class=\"tabs\">")
         groups.forEachIndexed { groupIndex, group ->
             val rounds = requireNotNull(group.array("roundInfos")) { "v2 队伍缺少回合" }
             val battleType = group.number("currentTab") ?: content.number("currentTab") ?: 1
             val showEnemy = group.flag("isShowEnemy") ?: content.flag("isShowEnemy") ?: false
-            if (grouped) {
-                val groupTitle = group.text("title").ifBlank { "队伍 " + (groupIndex + 1) }
-                out.append("<h4 class=\"b-v2-group\">").append(esc(groupTitle)).append("</h4>")
+            val renderGroup: StringBuilder.() -> Unit = {
+                appendSettings(group.obj("spSetting") ?: content.obj("spSetting"))
+                rounds.forEachIndexed { roundIndex, round ->
+                    require(round is JsonObject) { "v2 回合数据异常" }
+                    appendRound(round, roundOffset + roundIndex, roundIndex == 0, battleType, showEnemy,
+                        group.obj("unionSetting") ?: content.obj("unionSetting"), catalog)
+                }
+                if (grouped) appendRemark("队伍备注", group.text("remark"))
             }
-            out.appendSettings(group.obj("spSetting") ?: content.obj("spSetting"))
-            rounds.forEachIndexed { roundIndex, round ->
-                require(round is JsonObject) { "v2 回合数据异常" }
-                out.appendRound(
-                    round, roundOffset + roundIndex, battleType, showEnemy,
-                    group.obj("unionSetting") ?: content.obj("unionSetting")
-                )
+            if (groups.size > 1) {
+                val label = group.text("title").ifBlank { "${groupIndex + 1}队" }
+                out.wikiTab(groupId, "${groupId}_$groupIndex", label, groupIndex == 0, renderGroup)
+            } else {
+                out.renderGroup()
             }
             roundOffset += rounds.size
-            if (grouped) out.appendRemark("队伍备注", group.text("remark"))
         }
+        if (groups.size > 1) out.append("</div>")
         require(roundOffset > 0) { "v2 阵容没有可展示的回合" }
-        out.appendRemark("阵容备注", content.text("remark").ifBlank { data.text("desc") })
-        out.append("<div class=\"b-foot\">阵容模拟器 v2 · 按保存的回合数据展示</div></div>")
+        out.appendRemark("阵容备注", remark)
+        out.append("</div></div></div></section>")
         return out.toString()
     }
 
     private fun StringBuilder.appendRound(
         round: JsonObject,
         roundIndex: Int,
+        open: Boolean,
         battleType: Int,
         showEnemy: Boolean,
-        defaultUnion: JsonObject?
+        defaultUnion: JsonObject?,
+        catalog: GamekeeBattleRoleCatalog.Snapshot
     ) {
         val positions = round.array("ourPositionData") ?: JsonArray(emptyList())
         val actions = round.array("ourSortData")?.mapNotNull {
@@ -67,16 +88,16 @@ internal object GamekeeBattleV2Renderer {
         // 官网普通/魔兽为 4 列，联合为 5 列。保留数组里的空位，不能按角色 index 排序。
         val columns = if (battleType == 2) 5 else 4
         append("<details class=\"b-v2-round\"")
-        if (roundIndex == 0) append(" open")
+        if (open) append(" open")
         append("><summary>回合 ").append(roundIndex * 2 + 1).append("</summary>")
         append("<div class=\"b-team-t\">己方站位 · 面向右侧 · 角标为行动顺序</div>")
-        if (positions.size > 0) appendGrid(positions, columns, actions)
+        if (positions.isNotEmpty()) appendGrid(positions, columns, actions, catalog)
         else append("<p class=\"b-v2-note\">未提供己方站位数据</p>")
 
         val enemies = round.array("enemyData")
         if (showEnemy && enemies != null && enemies.size > 0) {
             append("<details class=\"b-v2-enemy\"><summary>敌方站位</summary>")
-            appendGrid(enemies, columns, emptyList(), enemy = true)
+            appendGrid(enemies, columns, emptyList(), catalog, enemy = true)
             append("</details>")
         }
 
@@ -85,7 +106,7 @@ internal object GamekeeBattleV2Renderer {
             append("<p class=\"b-v2-note\">未提供行动顺序</p>")
         } else {
             append("<ol class=\"b-v2-actions\">")
-            actions.forEach { appendAction(it) }
+            actions.forEach { appendAction(it, catalog) }
             append("</ol>")
         }
         round.number("extraAdd")?.takeIf { it != 0 }?.let {
@@ -112,9 +133,10 @@ internal object GamekeeBattleV2Renderer {
         cells: JsonArray,
         columns: Int,
         actions: List<JsonObject>,
+        catalog: GamekeeBattleRoleCatalog.Snapshot,
         enemy: Boolean = false
     ) {
-        append("<div class=\"b-v2-grid")
+        append("<div class=\"table-scroll b-v2-board-scroll\"><div class=\"b-v2-grid")
         if (columns == 5) append(" b-v2-grid-5")
         append("\">")
         cells.forEachIndexed { index, element ->
@@ -132,17 +154,17 @@ internal object GamekeeBattleV2Renderer {
                     append("<span class=\"b-v2-order\" aria-label=\"行动顺序 ")
                         .append(order + 1).append("\">").append(order + 1).append("</span>")
                 }
-                appendAvatar(actor, enemy, bgClass)
+                appendAvatar(actor, catalog, enemy, bgClass)
                 append("<span class=\"b-v2-name\">").append(esc(actorName(actor, enemy))).append("</span>")
             } else {
                 append("<span aria-label=\"空位\">·</span>")
             }
             append("</div>")
         }
-        append("</div>")
+        append("</div></div>")
     }
 
-    private fun StringBuilder.appendAction(actor: JsonObject) {
+    private fun StringBuilder.appendAction(actor: JsonObject, catalog: GamekeeBattleRoleCatalog.Snapshot) {
         val skin = actor.obj("currentSkin")
         val actionType = actor.text("actionType")
         val actionLabel = when (actionType) {
@@ -153,7 +175,7 @@ internal object GamekeeBattleV2Renderer {
             else -> actionType.ifBlank { "动作未注明" }
         }
         append("<li><div class=\"b-v2-action\">")
-        appendAvatar(actor)
+        appendAvatar(actor, catalog)
         append("<div class=\"b-v2-action-info\"><strong>").append(esc(actorName(actor)))
             .append("</strong>")
         skin?.text("name")?.takeIf { it.isNotBlank() }?.let {
@@ -182,25 +204,54 @@ internal object GamekeeBattleV2Renderer {
         append("</div></div></li>")
     }
 
-    private fun StringBuilder.appendAvatar(actor: JsonObject, enemy: Boolean = false, bgClass: String = "") {
+    private fun resolvedSkin(actor: JsonObject, catalog: GamekeeBattleRoleCatalog.Snapshot): GamekeeBattleRoleCatalog.ResolvedRoleSkin? {
         val skinObj = actor.obj("currentSkin")
-        val catalogSkin = GamekeeBattleRoleCatalog.findSkinByNameCode(skinObj?.text("name_code"))
-            ?: GamekeeBattleRoleCatalog.findRoleByIdOrName(actor.number("id"), actor.text("name"))?.let { r ->
+        return catalog.skin(skinObj?.text("name_code"))
+            ?: (catalog.role(actor.long("content_id")) ?: catalog.roleByIdOrName(actor.number("id"), actor.text("name")))?.let { r ->
                 val sName = skinObj?.text("name").orEmpty()
                 val sk = r.skins.firstOrNull { it.name == sName } ?: r.skins.firstOrNull()
                 if (sk != null) GamekeeBattleRoleCatalog.ResolvedRoleSkin(r, sk) else null
             }
-        val url = listOf(
+    }
+
+    private fun avatar(actor: JsonObject, catalogSkin: GamekeeBattleRoleCatalog.ResolvedRoleSkin?): String? {
+        val skinObj = actor.obj("currentSkin")
+        return listOf(
             skinObj?.text("icon").orEmpty(),
             actor.text("cover_url"),
             actor.text("icon"),
             catalogSkin?.skin?.icon.orEmpty(),
             catalogSkin?.role?.icon1.orEmpty()
-        ).asSequence().mapNotNull { imageUrl(it) }.firstOrNull()
+        ).firstNotNullOfOrNull { wikiUrl(it) }
+    }
+
+    private fun StringBuilder.appendPreview(actor: JsonObject, catalog: GamekeeBattleRoleCatalog.Snapshot, modal: String) {
+        val match = resolvedSkin(actor, catalog)
+        val name = actorName(actor)
+        val attr = actor.text("attr").ifBlank { match?.role?.element.orEmpty() }
+        val id = match?.role?.contentId ?: actor.long("content_id")?.takeIf { it > 0 }
+        val tag = if (id == null) "label" else "a"
+        append('<').append(tag).append(" class=\"bv3-portrait ").append(GamekeeBattleAssets.attrBgClass(attr)).append('"')
+        if (id == null) append(" for=\"").append(modal).append('"') else {
+            append(" href=\"https://www.gamekee.com/zsca2/tj/").append(id).append(".html")
+            match?.skin?.styleTab?.let { append("?style=").append(it) }
+            append('"')
+        }
+        append('>')
+        val url = avatar(actor, match)
+        if (url == null) append("<span class=\"bv3-placeholder\">").append(esc(name.take(1))).append("</span>")
+        else wikiImage(url, "bv3-cover", name)
+        wikiImage(match?.role?.elementIcon ?: GamekeeBattleAssets.attrIcon(attr).ifBlank { null }, "bv3-element", attr)
+        val rank = actor.obj("currentStrengthen")?.text("name")?.takeIf { it.matches(Regex("\\+[0-5]")) }
+        if (rank != null) append("<span class=\"bv3-rank\">").append(rank).append("</span>")
+        append("<span class=\"bv3-portrait-name\">").append(esc(name)).append("</span></").append(tag).append('>')
+    }
+
+    private fun StringBuilder.appendAvatar(actor: JsonObject, catalog: GamekeeBattleRoleCatalog.Snapshot, enemy: Boolean = false, bgClass: String = "") {
+        val url = avatar(actor, if (enemy) null else resolvedSkin(actor, catalog))
         val cls = if (bgClass.isNotBlank()) "b-v2-avatar $bgClass" else "b-v2-avatar"
         if (url != null) {
-            append("<img class=\"").append(cls).append("\" src=\"").append(esc(url))
-                .append("\" alt=\"").append(esc(actorName(actor, enemy))).append("\" loading=\"lazy\">")
+            wikiImage(url, cls, actorName(actor, enemy))
         } else {
             append("<span class=\"").append(cls).append(" b-v2-no-avatar\" aria-hidden=\"true\">?</span>")
         }
@@ -239,30 +290,10 @@ internal object GamekeeBattleV2Renderer {
         actor.text("name").ifBlank { actor.obj("currentSkin")?.text("role_name").orEmpty() }
             .ifBlank { if (enemy) "敌方" else "未命名角色" }
 
-    private fun imageUrl(value: String): String? = when {
-        value.startsWith("//") -> "https:$value"
-        value.startsWith("https://") -> value
-        value.startsWith("http://") -> "https://" + value.removePrefix("http://")
-        else -> null
-    }
-
     private fun JsonObject.text(name: String): String =
-        (this[name] as? JsonPrimitive)?.content.orEmpty()
+        this[name].jsonText().orEmpty()
 
     private fun JsonObject.number(name: String): Int? = text(name).toIntOrNull()
 
-    private fun JsonObject.flag(name: String): Boolean? = when (text(name)) {
-        "true", "1" -> true
-        "false", "0" -> false
-        else -> null
-    }
-
-    private fun JsonObject.obj(name: String): JsonObject? =
-        this[name] as? JsonObject
-
-    private fun JsonObject.array(name: String): JsonArray? =
-        this[name] as? JsonArray
-
-    private fun esc(value: String): String = value.replace("&", "&amp;")
-        .replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+    private fun JsonObject.flag(name: String): Boolean? = bool(name)
 }

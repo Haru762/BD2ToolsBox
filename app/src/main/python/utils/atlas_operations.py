@@ -1,69 +1,81 @@
-"""Spine .atlas 图集索引的页块解析。
-
-.atlas 的结构：每页（一张 png）一个小节，节首是页名（以 .png 结尾的行），
-随后是 size:/filter:/format: 等页级属性行，其余行是精灵条目（名字 +
-bounds/xy 等属性）。repacker 合并图集时要的是每页三样东西：精灵行原文、
-filter 行（缺省补 Linear）、页大小行，这里原样交出去不做语义解释。
-"""
+"""Spine atlas page headers and lossless region text."""
 from typing import Dict, Optional, Tuple
 
-# 页里没有 filter 行时补的缺省值（注意保留行首空格，repacker 原样回写）
 DEFAULT_FILTER_LINE = ' filter: Linear, Linear'
 
 
+def atlas_page_indices(lines):
+    """Page names are separated by blank lines, not by a .png suffix."""
+    new_page = True
+    for i, line in enumerate(lines):
+        stripped = line.strip().lstrip('\ufeff')
+        if not stripped:
+            new_page = True
+        elif new_page and (':' not in stripped or stripped.lower().endswith('.png')):
+            yield i
+            new_page = False
+
+
 def parse_atlas_file(atlas_path: str) -> Tuple[Optional[Dict], Optional[str]]:
-    """把 .atlas 解析成 {页名: {'sprites': str, 'filter_line': str, size_line?}}。
-
-    成功返回 (dict, None)；读不到文件返回 (None, 错误信息)。
-    没有任何 .png 页头的文件也按「首行当页名」出一个小节，与逐块切分的
-    老实现行为一致（空文件则返回空 dict）。
-    """
     try:
-        with open(atlas_path, 'r', encoding='utf-8') as f:
-            text = f.read()
-    except FileNotFoundError:
-        return None, f"Atlas file not found at {atlas_path}"
-    except Exception as e:
-        return None, f"Error reading atlas file: {e}"
+        with open(atlas_path, 'r', encoding='utf-8-sig') as f:
+            lines = f.read().splitlines()
+        starts = list(atlas_page_indices(lines))
+        pages = {}
+        for start, end in zip(starts, starts[1:] + [len(lines)]):
+            name = lines[start].strip()
+            headers = {}
+            region = start + 1
+            while region < end:
+                line = lines[region]
+                key, sep, _ = line.strip().partition(':')
+                if not sep:
+                    break
+                headers[key] = line
+                region += 1
+            while end > region and not lines[end - 1].strip():
+                end -= 1
+            page = {'headers': headers, 'sprites': '\n'.join(lines[region:end]),
+                    'filter_line': headers.get('filter', DEFAULT_FILTER_LINE)}
+            if 'size' in headers:
+                page['size_line'] = headers['size']
+            if name in pages:
+                raise ValueError(f"Duplicate atlas page: {name}")
+            pages[name] = page
+        return pages, None
+    except (OSError, ValueError) as e:
+        return None, f"Error reading atlas {atlas_path}: {e}"
 
-    pages: Dict[str, dict] = {}
-    name = None      # 当前页名
-    size_line = None
-    filter_line = None
-    sprite_lines = []
 
-    def flush():
-        nonlocal name, size_line, filter_line, sprite_lines
-        if name is None:
-            return
-        # 页尾的空行去掉（下一页头之前的分隔空行不算精灵内容）
-        while sprite_lines and sprite_lines[-1] == '':
-            sprite_lines.pop()
-        page = {
-            'sprites': '\n'.join(sprite_lines),
-            'filter_line': filter_line if filter_line is not None else DEFAULT_FILTER_LINE,
-        }
-        if size_line is not None:
-            page['size_line'] = size_line
-        pages[name] = page
+def page_pma(page):
+    return page['headers'].get('pma', '').partition(':')[2].strip().lower() == 'true'
 
-    for line in text.strip().split('\n'):
-        stripped_line = line.strip()
-        if stripped_line.lower().endswith('.png') and ':' not in stripped_line:
-            flush()
-            name, size_line, filter_line, sprite_lines = stripped_line, None, None, []
-        elif name is None:
-            # 页头之前的内容：把首个非空行当页名开一个隐式小节（空文件则一节都没有）
-            if stripped_line:
-                name, size_line, filter_line, sprite_lines = stripped_line, None, None, []
-        else:
-            stripped = line.strip()
-            if stripped.startswith('size:'):
-                size_line = line
-            elif stripped.startswith('filter:'):
-                filter_line = line
-            else:
-                sprite_lines.append(line)
-    flush()
 
-    return pages, None
+def page_header_lines(page, size=None):
+    headers = dict(page['headers'])
+    if size is not None:
+        headers['size'] = ' size: {},{}'.format(*size)
+    elif 'size' not in headers:
+        headers['size'] = ' size: 0,0'
+    headers.setdefault('filter', DEFAULT_FILTER_LINE)
+    return [headers.pop('size'), *headers.values()]
+
+
+def _shift_bounds(sprites, dx, dy=0):
+    """Shift both modern bounds and legacy xy; keep region sizes intact."""
+    moved = []
+    for line in sprites.splitlines():
+        key, sep, values = line.lstrip().partition(':')
+        count = {'bounds': 4, 'xy': 2}.get(key)
+        if sep and count:
+            try:
+                coords = [int(value) for value in values.split(',')]
+                if len(coords) == count:
+                    coords[0] += dx
+                    coords[1] += dy
+                    indent = line[:len(line) - len(line.lstrip())]
+                    line = f"{indent}{key}: {','.join(map(str, coords))}"
+            except ValueError:
+                pass
+        moved.append(line)
+    return '\n'.join(moved)

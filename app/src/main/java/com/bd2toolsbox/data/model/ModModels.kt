@@ -295,6 +295,7 @@ data class InstallJob(
     val pcExclusive: Boolean = false,
     /** PC 独占任务写入账本时使用的可读名称。 */
     val pcExclusiveLabel: String? = null,
+    val jobId: String = java.util.UUID.randomUUID().toString(),
 )
 
 data class FailedJobInfo(

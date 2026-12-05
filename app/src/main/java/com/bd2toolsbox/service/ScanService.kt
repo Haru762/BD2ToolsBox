@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -21,14 +20,16 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 游戏资源扫描期间的前台服务：把进程钉在前台，并在通知栏显示进度条。
@@ -50,8 +51,14 @@ class ScanService : Service() {
 
     @Inject lateinit var scanExecutor: ScanExecutor
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var worker: Job? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var activeRun: PendingRun? = null
+
+    private class PendingRun(val request: ScanRunRequest) {
+        val id = UUID.randomUUID().toString()
+        val result = CompletableDeferred<ScanRun>()
+        val progress = MutableStateFlow<ScanRunProgress?>(null)
+    }
 
     /**
      * 生产宿主（T23）：把扫描交给本服务执行。
@@ -66,15 +73,15 @@ class ScanService : Service() {
             request: ScanRunRequest,
             onProgress: (ScanRunProgress) -> Unit
         ): ScanRun? = kotlinx.coroutines.coroutineScope {
-            clearRunResult()
-            if (!run(context, request)) return@coroutineScope null
+            val pending = PendingRun(request)
+            if (!enqueue(context, pending)) return@coroutineScope null
             val progressJob = launch {
-                scanProgress.collect { p ->
+                pending.progress.collect { p ->
                     if (p != null) onProgress(p)
                 }
             }
             try {
-                scanRunResult.first { it != null }
+                pending.result.await()
             } finally {
                 progressJob.cancel()
             }
@@ -133,8 +140,8 @@ class ScanService : Service() {
 
         const val ACTION_RUN = "com.bd2toolsbox.action.SCAN_RUN"
 
-        @Volatile
-        private var pendingRun: ScanRunRequest? = null
+        private const val EXTRA_REQUEST_ID = "requestId"
+        private val pendingRuns = ConcurrentHashMap<String, PendingRun>()
 
         private val _runResult = MutableStateFlow<ScanRun?>(null)
         val scanRunResult: StateFlow<ScanRun?> = _runResult.asStateFlow()
@@ -152,17 +159,20 @@ class ScanService : Service() {
          *
          * 请求经 companion 直传（同进程，与 InstallService/PrepackService 同一手法）。
          */
-        fun run(context: Context, request: ScanRunRequest): Boolean {
-            pendingRun = request
+        fun run(context: Context, request: ScanRunRequest): Boolean = enqueue(context, PendingRun(request))
+
+        private fun enqueue(context: Context, pending: PendingRun): Boolean {
+            pendingRuns[pending.id] = pending
             val intent = Intent(context, ScanService::class.java).apply {
                 action = ACTION_RUN
-                putExtra(EXTRA_TOTAL, request.checkResult.needsScanCount)
+                putExtra(EXTRA_REQUEST_ID, pending.id)
+                putExtra(EXTRA_TOTAL, pending.request.checkResult.needsScanCount)
             }
             return try {
                 context.startForegroundService(intent)
                 true
             } catch (e: Exception) {
-                pendingRun = null
+                pendingRuns.remove(pending.id, pending)
                 Log.w(TAG, "扫描的前台服务启动被拒: ${e.message}")
                 false
             }
@@ -210,43 +220,25 @@ class ScanService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_RUN -> {
-                val request = pendingRun
-                pendingRun = null
-                if (request == null) {
-                    Log.w(TAG, "收到 ACTION_RUN 但没有待执行扫描，忽略")
-                    stopForegroundCompat()
-                    stopSelf()
-                    return START_NOT_STICKY
+                if (!started) total = intent.getIntExtra(EXTRA_TOTAL, total)
+                promoteForeground()
+                val pending = intent.getStringExtra(EXTRA_REQUEST_ID)?.let(pendingRuns::remove)
+                when {
+                    pending == null -> if (activeRun == null && pendingRuns.isEmpty() && stopSelfResult(startId)) {
+                        stopForegroundCompat()
+                    }
+                    activeRun != null -> publish(pending, ScanRun.Failed("已有扫描正在进行，请稍后重试"))
+                    else -> startRun(pending)
                 }
-                started = true
-                done = 0
-                bundleName = ""
-                text = ""
-                summaryPosted = false
-                total = request.checkResult.needsScanCount
-                startForeground(NOTIFICATION_ID, buildProgressNotification())
-                worker?.cancel()
-                worker = scope.launch { executeRun(request) }
             }
 
             ACTION_START -> {
-                if (!started) {
-                    started = true
-                    done = 0
-                    bundleName = ""
-                    text = ""
-                }
-                total = intent.getIntExtra(EXTRA_TOTAL, total)
-                Log.i(TAG, "前台服务启动，本批 $total 个")
-                // 每次 startForegroundService 都要求 5 秒内兑现一次 startForeground，
-                // 没兑现系统就按 ForegroundServiceDidNotStartInTime 杀进程。重复 START
-                // （扫描进行中又来一次）也要调 —— startForeground 幂等，只是重申前台
-                // 状态；进度字段保留当前值，不归零。
-                startForeground(NOTIFICATION_ID, buildProgressNotification())
+                if (activeRun == null) total = intent.getIntExtra(EXTRA_TOTAL, total)
+                promoteForeground()
             }
 
             ACTION_UPDATE -> {
-                if (!started) {
+                if (!started || activeRun != null) {
                     // 没经过 START 就来 UPDATE（异常路径）：当没收到，别凭空挂通知
                 } else {
                     done = intent.getIntExtra(EXTRA_DONE, done)
@@ -264,6 +256,7 @@ class ScanService : Service() {
             }
 
             ACTION_FINISH -> {
+                if (activeRun != null || pendingRuns.isNotEmpty()) return START_NOT_STICKY
                 val succeeded = intent.getIntExtra(EXTRA_DONE, 0)
                 val failed = intent.getIntExtra(EXTRA_FAILED, 0)
                 Log.i(TAG, "扫描收尾：成功 $succeeded 失败 $failed")
@@ -273,6 +266,7 @@ class ScanService : Service() {
             }
 
             ACTION_STOP -> {
+                if (activeRun != null || pendingRuns.isNotEmpty()) return START_NOT_STICKY
                 Log.i(TAG, "前台服务收尾")
                 stopForegroundCompat()
                 stopSelf()
@@ -282,40 +276,77 @@ class ScanService : Service() {
         return START_NOT_STICKY
     }
 
-    /**
-     * 真正执行扫描（T23）。跑在服务自己的 scope 上，不随 ViewModel 销毁而取消。
-     * 结果（含失败原因）一律落进 [_runResult]，界面只负责展示。
-     */
-    private suspend fun executeRun(request: ScanRunRequest) {
-        val result = try {
-            scanExecutor.run(
-                outputDir = request.outputDir,
-                cacheDir = request.cacheDir,
-                checkResult = request.checkResult
-            ) { index, totalCount, name, message ->
-                _scanProgress.value = ScanRunProgress(index, totalCount, name, message)
-                // 通知栏：主进度通道，界面死活无关
-                update(this, index, totalCount, name, message)
+    private fun promoteForeground() {
+        startForeground(NOTIFICATION_ID, buildProgressNotification())
+        started = true
+        summaryPosted = false
+    }
+
+    private fun startRun(pending: PendingRun) {
+        activeRun = pending
+        done = 0
+        bundleName = ""
+        text = ""
+        total = pending.request.checkResult.needsScanCount
+        clearRunResult()
+        scope.launch {
+            val progressJob = launch {
+                pending.progress.collect { progress ->
+                    if (progress == null || activeRun !== pending) return@collect
+                    done = progress.currentIndex
+                    total = progress.total
+                    bundleName = progress.bundleName
+                    text = progress.message
+                    val now = System.currentTimeMillis()
+                    if (now - lastNotifyMs >= NOTIFY_INTERVAL_MS || done >= total) {
+                        lastNotifyMs = now
+                        getSystemService(NotificationManager::class.java)
+                            ?.notify(NOTIFICATION_ID, buildProgressNotification())
+                    }
+                }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            ScanRun.Failed("扫描被中断：服务已停止")
-        } catch (e: Exception) {
-            Log.e(TAG, "扫描执行失败", e)
-            ScanRun.Failed(e.message ?: e.javaClass.simpleName)
-        }
-        _runResult.value = result
-        when (result) {
-            is ScanRun.Finished -> finish(this, result.scanned, result.failed)
-            is ScanRun.Failed -> stop(this)
+            val request = pending.request
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    scanExecutor.run(request.outputDir, request.cacheDir, request.checkResult) { index, count, name, message ->
+                        val progress = ScanRunProgress(index, count, name, message)
+                        pending.progress.value = progress
+                        _scanProgress.value = progress
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                ScanRun.Failed("扫描被中断：服务已停止")
+            } catch (e: Exception) {
+                Log.e(TAG, "扫描执行失败", e)
+                ScanRun.Failed(e.message ?: e.javaClass.simpleName)
+            } finally {
+                progressJob.cancel()
+            }
+            if (activeRun === pending) {
+                activeRun = null
+                if (pendingRuns.isEmpty()) {
+                    if (result is ScanRun.Finished) {
+                        summaryPosted = true
+                        postSummary(result.scanned, result.failed)
+                    } else stopForegroundCompat()
+                    stopSelf()
+                }
+                publish(pending, result)
+            }
         }
     }
 
+    private fun publish(pending: PendingRun, result: ScanRun) {
+        _runResult.value = result
+        pending.result.complete(result)
+    }
+
     override fun onDestroy() {
-        // finish 路径不能在这里清退：摘要刚 post 完 stopSelf 就触发 onDestroy，
-        // 无差别 cancel 会把它一并删掉（测试抓到的时序）。摘要要留着给用户看，
-        // 下次 START 用同 id 覆盖它。
-        if (!summaryPosted) stopForegroundCompat()
+        val interrupted = activeRun
+        activeRun = null
         scope.cancel()
+        if (interrupted != null) publish(interrupted, ScanRun.Failed("扫描被中断：服务已停止"))
+        if (!summaryPosted) stopForegroundCompat()
         super.onDestroy()
     }
 

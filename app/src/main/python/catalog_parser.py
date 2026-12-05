@@ -150,14 +150,15 @@ read_int32_from_byte_array = read_int32
 read_object_from_byte_array = read_serialized_object
 
 # 资源地址里的角色/立绘/剧情包模式；() 里是 file_id 本体
+DATING_ID_PATTERN = r'illust_dating\d+(?:_\d+)?'
 _FILE_ID_IN_ADDRESS = re.compile(
-    r'(cutscene_char\d{6}|char\d{6}|illust_dating\d+|illust_special\d+|illust_talk\d+|npc\d+|specialillust\w+|storypack\w+|\bRhythmHitAnim\b)',
+    rf'(cutscene_char\d{{6}}|char\d{{6}}|{DATING_ID_PATTERN}|illust_special\d+|illust_talk\d+|npc\d+|specialillust\w+|storypack\w+|\bRhythmHitAnim\b)',
     re.IGNORECASE)
 
 # idle 槽除了 .skel.bytes 外，新目录结构里角色/ NPC / 约会立绘还会用这些
 # prefab 形式登记；白名单收窄，免得把无关 prefab 也归进 idle
 _IDLE_EXTRA_PREFAB = re.compile(
-    r'(^|/)(illust_char\d{6}_\d+|illust_npc\d+_\d+|illust_dating\d+)\.prefab$',
+    rf'(^|/)(illust_char\d{{6}}_\d+|illust_npc\d+_\d+|{DATING_ID_PATTERN})\.prefab$',
     re.IGNORECASE)
 
 
