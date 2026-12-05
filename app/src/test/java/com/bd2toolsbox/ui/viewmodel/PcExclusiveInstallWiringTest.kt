@@ -1,0 +1,329 @@
+package com.bd2toolsbox.ui.viewmodel
+
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
+import com.bd2toolsbox.core.fileaccess.GameFileAccess
+import com.bd2toolsbox.core.model.PcExclusiveCategory
+import com.bd2toolsbox.core.model.PcExclusivePlanState
+import com.bd2toolsbox.core.model.PcExclusiveTarget
+import com.bd2toolsbox.core.model.pcExclusiveUriFor
+import com.bd2toolsbox.core.storage.JvmTestStagingIdentity
+import com.bd2toolsbox.core.storage.LedgerWrite
+import com.bd2toolsbox.core.storage.StagingDirectoryLease
+import com.bd2toolsbox.data.model.BundleCleanState
+import com.bd2toolsbox.data.model.InstallJob
+import com.bd2toolsbox.data.model.InstalledModRecord
+import com.bd2toolsbox.data.model.JobStatus
+import com.bd2toolsbox.data.model.ModInfo
+import com.bd2toolsbox.data.model.ModInstallState
+import com.bd2toolsbox.data.model.MoveState
+import com.bd2toolsbox.data.model.RepackJob
+import com.bd2toolsbox.data.model.ResolutionState
+import com.bd2toolsbox.data.repository.BundleBackupRepository
+import com.bd2toolsbox.data.repository.CharacterRepository
+import com.bd2toolsbox.data.repository.InstalledModRepository
+import com.bd2toolsbox.data.repository.ModRepository
+import com.bd2toolsbox.data.repository.PreviewCacheRepository
+import com.bd2toolsbox.feature.install.DirectMoveCommitHost
+import com.bd2toolsbox.feature.install.InstallExecutor
+import com.bd2toolsbox.feature.install.UninstallExecutor
+import com.bd2toolsbox.feature.mods.DirectScanRunHost
+import com.bd2toolsbox.service.ShizukuManager
+import io.mockk.Runs
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.mockkStatic
+import io.mockk.unmockkAll
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PcExclusiveInstallWiringTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val dispatcher = StandardTestDispatcher()
+    private lateinit var scope: CoroutineScope
+    private lateinit var vm: MainViewModel
+    private lateinit var repo: InstalledModRepository
+    private lateinit var access: GameFileAccess
+    private lateinit var engine: com.bd2toolsbox.core.engine.ModEngine
+    private lateinit var shared: File
+    private lateinit var game: File
+
+    @Before fun setup() {
+        Dispatchers.setMain(dispatcher)
+        mockkStatic(android.util.Log::class, Environment::class)
+        every { android.util.Log.w(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.w(any<String>(), any<String>(), any<Throwable>()) } returns 0
+        every { android.util.Log.i(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.d(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.e(any<String>(), any<String>()) } returns 0
+        every { android.util.Log.e(any<String>(), any<String>(), any<Throwable>()) } returns 0
+
+        val downloads = temp.newFolder("Download")
+        shared = File(downloads, "Shared").apply { mkdir() }
+        game = temp.newFolder("game")
+        val cache = temp.newFolder("external-cache")
+        val files = temp.newFolder("files")
+        every { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) } returns downloads
+
+        val context = mockk<Context>(relaxed = true)
+        every { context.filesDir } returns files
+        every { context.externalCacheDir } returns cache
+        every { context.getExternalFilesDir(null) } returns temp.newFolder("external-files")
+        every { context.applicationContext } returns context
+
+        repo = InstalledModRepository(context)
+        scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val character = CharacterRepository(context)
+        engine = mockk(relaxed = true)
+        every { engine.getBundleMeta(any(), any(), any()) } returns null
+
+        access = mockk()
+        every { access.acquire() } returns Any()
+        every { access.release(any()) } just Runs
+        coEvery { access.installConvertedBundle(any(), any()) } coAnswers {
+            File(firstArg<String>()).copyRecursively(File(game, secondArg<String>()), overwrite = true)
+            true to "copied"
+        }
+
+        val executor = InstallExecutor(repo, access)
+        val uninstallExecutor = UninstallExecutor(repo)
+        vm = MainViewModel(
+            SavedStateHandle(),
+            context,
+            character,
+            ModRepository(context, character),
+            repo,
+            BundleBackupRepository(context),
+            PreviewCacheRepository(context),
+            engine,
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            DirectMoveCommitHost(executor),
+            uninstallExecutor,
+            DirectScanRunHost(mockk(relaxed = true)),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+        )
+        setField("installScope", scope)
+
+        mockkObject(StagingDirectoryLease.Companion)
+        every { StagingDirectoryLease.NIO_FILE_KEY } returns JvmTestStagingIdentity
+        mockkObject(ShizukuManager)
+        every { ShizukuManager.acquireConnection() } returns Any()
+        every { ShizukuManager.releaseConnection(any()) } just Runs
+        every { ShizukuManager.isRunning() } returns true
+        coEvery { ShizukuManager.listGameBundles() } returns null
+    }
+
+    @After fun cleanup() {
+        scope.cancel()
+        vm.viewModelScope.cancel()
+        unmockkAll()
+        Dispatchers.resetMain()
+    }
+
+    private fun setField(name: String, value: Any?) {
+        MainViewModel::class.java.getDeclaredField(name).apply { isAccessible = true }.set(vm, value)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> field(name: String): T = MainViewModel::class.java.getDeclaredField(name)
+        .apply { isAccessible = true }.get(vm) as T
+
+    private fun jobs() = field<MutableStateFlow<List<InstallJob>>>("_installJobs")
+
+    private fun stageData(bundle: String, content: String) =
+        File(shared, "$bundle/hash/__data").apply { parentFile!!.mkdirs(); writeText(content) }
+
+    private suspend fun joinMove() {
+        scope.coroutineContext[Job]!!.children.toList().joinAll()
+    }
+
+    @Test
+    fun pcExclusiveCommitWritesDedicatedLedgerAndRestoresWithoutTouchingUserMods() = runTest(dispatcher) {
+        // 1. Pre-existing user mod installed on another bundle ("user_bundle")
+        assertTrue(
+            repo.put(
+                InstalledModRecord(
+                    modUri = "content://mods/user_bundle",
+                    modName = "User Custom Mod",
+                    familyKey = "char000101",
+                    snapshotTargetHash = "user_bundle",
+                    quality = "HD",
+                    usedAstc = true,
+                    installedAt = 100L,
+                )
+            ) is LedgerWrite.Written
+        )
+
+        // 2. Stage and commit a PC-exclusive bundle ("pc_bundle")
+        stageData("pc_bundle", "PC_V3_CONTENT")
+        jobs().value = listOf(
+            InstallJob(
+                job = RepackJob("pc_bundle", emptyList()),
+                status = JobStatus.Finished("pc_bundle/hash/__data"),
+                pcExclusive = true,
+                pcExclusiveLabel = "[PC独占] 神圣悠丝缇亚 · 纯白圣诞",
+            )
+        )
+        vm.moveFilesToGame()
+        joinMove()
+        assertTrue(vm.moveState.value.toString(), vm.moveState.value is MoveState.Success)
+        assertEquals("PC_V3_CONTENT", File(game, "pc_bundle/hash/__data").readText())
+        assertEquals(
+            setOf("content://mods/user_bundle", pcExclusiveUriFor("pc_bundle")),
+            repo.load().keys,
+        )
+
+        // 3. Uninstalled user mod targeting "pc_bundle" stays NOT_INSTALLED rather than MODIFIED_BY_OTHER
+        setField("bundleCleanStates", mapOf("pc_bundle" to BundleCleanState.MODIFIED))
+        val uninstalledUri = mockk<Uri>()
+        every { uninstalledUri.toString() } returns "content://mods/uninstalled_same_bundle"
+        val sampleMod = ModInfo(
+            name = "Uninstalled Mod",
+            character = "Sacred Justia",
+            costume = "Pure Santa",
+            type = "idle",
+            isEnabled = false,
+            uri = uninstalledUri,
+            targetHashedName = "pc_bundle",
+            isDirectory = true,
+            resolutionState = ResolutionState.KNOWN,
+        )
+        val applyMethod = MainViewModel::class.java.getDeclaredMethod("applyInstallState", List::class.java)
+            .apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val evaluated = applyMethod.invoke(vm, listOf(sampleMod)) as List<ModInfo>
+        assertEquals(ModInstallState.NOT_INSTALLED, evaluated.single().installState)
+
+        // 4. Targeted restore of PC-exclusive bundle removes only pc_exclusive:// record, keeping user_bundle
+        stageData("pc_bundle", "RESTORED_PRISTINE")
+        setField("pendingUninstallTargetHashes", setOf("pc_bundle"))
+        jobs().value = listOf(
+            InstallJob(
+                job = RepackJob("pc_bundle", emptyList()),
+                status = JobStatus.Finished("pc_bundle/hash/__data"),
+            )
+        )
+        vm.moveFilesToGame()
+        joinMove()
+        assertTrue(vm.moveState.value is MoveState.Success)
+        assertEquals("RESTORED_PRISTINE", File(game, "pc_bundle/hash/__data").readText())
+        assertEquals(setOf("content://mods/user_bundle"), repo.load().keys)
+    }
+
+    @Test
+    fun installingUserModOverPcExclusiveBundleSupersedesPcExclusiveLedgerEntry() = runTest(dispatcher) {
+        assertTrue(
+            repo.put(
+                InstalledModRecord(
+                    modUri = pcExclusiveUriFor("shared_bundle"),
+                    modName = "[PC独占] 杰尼斯",
+                    familyKey = pcExclusiveUriFor("shared_bundle"),
+                    snapshotTargetHash = "shared_bundle",
+                    quality = "HD",
+                    usedAstc = true,
+                    installedAt = 100L,
+                )
+            ) is LedgerWrite.Written
+        )
+
+        val userUri = mockk<Uri>()
+        every { userUri.toString() } returns "content://mods/custom_zenith"
+        val userMod = ModInfo(
+            name = "Custom Zenith",
+            character = "Zenith",
+            costume = "Stranger Bunny",
+            type = "idle",
+            isEnabled = true,
+            uri = userUri,
+            targetHashedName = "shared_bundle",
+            isDirectory = true,
+            resolutionState = ResolutionState.KNOWN,
+            resolvedFamilyKey = "char061492",
+        )
+        stageData("shared_bundle", "CUSTOM_ZENITH_DATA")
+        jobs().value = listOf(
+            InstallJob(
+                job = RepackJob("shared_bundle", listOf(userMod)),
+                status = JobStatus.Finished("shared_bundle/hash/__data"),
+            )
+        )
+        vm.moveFilesToGame()
+        joinMove()
+        assertTrue(vm.moveState.value is MoveState.Success)
+        assertEquals(setOf("content://mods/custom_zenith"), repo.load().keys)
+    }
+
+    @Test
+    fun planStateReadyFiltersCensorCloudAndConflictsCorrectly() {
+        val tStanding = PcExclusiveTarget(
+            bundleName = "b_stand",
+            bundleHash = "h1",
+            sizeBytes = 1000L,
+            category = PcExclusiveCategory.STANDING,
+            fileId = "char003502",
+            assetHint = "char003502.skel.bytes",
+            isLocallyCached = true,
+        )
+        val tConflict = PcExclusiveTarget(
+            bundleName = "b_conflict",
+            bundleHash = "h2",
+            sizeBytes = 2000L,
+            category = PcExclusiveCategory.CUTSCENE,
+            fileId = "char061492",
+            assetHint = "cut_A_v3.asset",
+            conflictingModNames = listOf("My Custom Cutscene"),
+        )
+        val tCloud = PcExclusiveTarget(
+            bundleName = "b_cloud",
+            bundleHash = "h3",
+            sizeBytes = 500L,
+            category = PcExclusiveCategory.CENSOR_CLOUD,
+            fileId = "censor_cloud",
+            assetHint = "CensorCloud/Entries",
+        )
+        val readyDefault = PcExclusivePlanState.Ready(
+            version = "20261202213730",
+            degraded = false,
+            targets = listOf(tStanding, tConflict, tCloud),
+            includeCensorCloud = true,
+            skipModdedBundles = true,
+        )
+        assertEquals(listOf("b_stand", "b_cloud"), readyDefault.effectiveTargets.map { it.bundleName })
+        assertEquals(1, readyDefault.locallyCachedCount)
+        assertEquals(500L, readyDefault.estimatedDownloadBytes)
+
+        val readyNoCloudOverwrite = readyDefault.copy(includeCensorCloud = false, skipModdedBundles = false)
+        assertEquals(listOf("b_stand", "b_conflict"), readyNoCloudOverwrite.effectiveTargets.map { it.bundleName })
+        assertEquals(2000L, readyNoCloudOverwrite.estimatedDownloadBytes)
+    }
+}

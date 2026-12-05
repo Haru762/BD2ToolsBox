@@ -9,6 +9,7 @@
   mod 解析    ensure_asset_index / resolve_mod_files / resolve_mod_batch
   下载与转换  download_bundle / unpack_bundle / restore_bundle / main
   自救工具    merge_spine_assets
+  PC独占资源  list_pc_exclusive_targets / apply_pc_exclusive_bundle
   装入校验    validate_bundle
 """
 import json
@@ -28,6 +29,7 @@ import spine_merger
 import resolver
 import local_bundle_indexer
 import catalog_indexer
+import pc_exclusive
 
 # --- catalog 的进程内缓存 ---
 # 换安装批次（cache_key 变化）即清空；键是 (画质, 版本)。跨批次的复用靠磁盘
@@ -672,6 +674,87 @@ def merge_spine_assets(mod_dir_path, progress_callback=None):
         error_message = _fail(None)[1]
         report(f"An error occurred during spine merge: {error_message}")
         return False, error_message
+
+
+# ---------------------------------------------------------------------------
+# 官方 PC 独占资源（_v3 / 反和谐迷雾）自动发现与无损重打包
+# ---------------------------------------------------------------------------
+
+def list_pc_exclusive_targets(output_dir, quality="HD", include_censor_cloud=True, progress_callback=None):
+    """Kotlin 入口：解析当前版本 catalog，返回可装入的官方 PC 独占目标 JSON。
+
+    返回 (True, json_str) 或 (False, 错误原因)。
+    json_str 结构：{"version": str, "degraded": bool, "targets": [{bundleName, bundleHash, sizeBytes, category, fileId, assetHint}, ...]}
+    """
+    report = _reporter(progress_callback)
+    try:
+        quality = cdn_downloader.normalize_quality(quality)
+        version = cdn_downloader.get_cdn_version(quality)
+        degraded = False
+        targets = None
+
+        if version:
+            cached = pc_exclusive.load_cached_pc_exclusive_targets(output_dir, quality, version)
+            if cached is not None:
+                report(f"PC exclusive targets ready from disk cache: {len(cached)} items (version {version}).")
+                targets = cached
+            else:
+                with catalog_cache_lock:
+                    _prune_catalog_cache(cdn_downloader.catalog_cache_key(quality, version))
+                catalog_content, error = cdn_downloader.download_catalog(
+                    output_dir, quality, version, catalog_cache, catalog_cache_lock, progress_callback
+                )
+                if not error and catalog_content:
+                    targets = pc_exclusive.load_or_build_pc_exclusive_targets(
+                        output_dir, quality, version, catalog_content
+                    )
+                    report(f"PC exclusive targets built: {len(targets)} items (version {version}).")
+
+        if targets is None:
+            ok_disk, payload = _cached_table_from_disk(
+                output_dir, pc_exclusive.PC_EXCLUSIVE_CACHE_PREFIX, "targetsMap", quality
+            )
+            if ok_disk and isinstance(payload, dict) and isinstance(payload.get("items"), list):
+                targets = payload["items"]
+                degraded = True
+                report("使用离线缓存的 PC 独占资源目标表。")
+            else:
+                disk_catalog = _latest_disk_catalog(output_dir, quality)
+                if disk_catalog:
+                    targets = pc_exclusive.discover_targets_from_catalog(disk_catalog)
+                    degraded = True
+                    report("使用磁盘缓存 catalog 解析 PC 独占资源目标表。")
+
+        if targets is None:
+            return False, "无法获取 CDN 目录（请检查网络后重试）。"
+
+        filtered = pc_exclusive.filter_pc_exclusive_targets(targets, bool(include_censor_cloud))
+        result_json = json.dumps(
+            {
+                "version": version or "offline",
+                "degraded": degraded,
+                "targets": filtered,
+            },
+            ensure_ascii=False,
+        )
+        return True, result_json
+    except Exception:
+        error_message = _fail(None)[1]
+        report(f"Error listing PC exclusive targets: {error_message}")
+        return False, error_message
+
+
+def apply_pc_exclusive_bundle(original_bundle_path, output_path, progress_callback=None):
+    """Kotlin 入口：将单个原版安卓 bundle 无损转换为 PC 独占（_v3 / 去迷雾）游戏缓存格式。
+
+    返回 (True, 摘要或 "NOOP") 或 (False, 错误原因)。
+    """
+    report = _reporter(progress_callback)
+    return pc_exclusive.apply_pc_exclusive_bundle(
+        original_bundle_path=original_bundle_path,
+        output_path=output_path,
+        progress_callback=report,
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -1,11 +1,19 @@
 package com.bd2toolsbox.core.engine
 
+import com.bd2toolsbox.core.model.PcExclusiveCatalogResult
+import com.bd2toolsbox.core.model.PcExclusiveCategory
+import com.bd2toolsbox.core.model.PcExclusiveTarget
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -188,6 +196,63 @@ class ChaquopyModEngine(
 
     override fun mergeSpineAssets(modPath: String, onProgress: (String) -> Unit): Pair<Boolean, String> =
         callPair("merge_spine_assets", modPath, Progress(onProgress))
+
+    override fun listPcExclusiveTargets(
+        outputDir: String,
+        quality: String,
+        includeCensorCloud: Boolean,
+        onProgress: (String) -> Unit,
+    ): Pair<Boolean, PcExclusiveCatalogResult?> =
+        callMain(
+            "list_pc_exclusive_targets",
+            2,
+            outputDir,
+            quality,
+            includeCensorCloud,
+            Progress(onProgress),
+            onFailure = { false to null },
+        ) { cells ->
+            if (!cells[0].asBool()) return@callMain false to null
+            val root = Json.parseToJsonElement(cells[1].asText()).jsonObject
+            val version = root["version"]?.jsonPrimitive?.takeIf { it.isString }?.content
+                ?: throw IllegalArgumentException("Missing PC exclusive catalog version")
+            val degraded = root["degraded"]?.jsonPrimitive?.booleanOrNull ?: false
+            val rawTargets = root["targets"]?.jsonArray
+                ?: throw IllegalArgumentException("Missing PC exclusive targets array")
+            val targets = rawTargets.map { element ->
+                val obj = element.jsonObject
+                val bundleName = obj["bundleName"]?.jsonPrimitive?.takeIf { it.isString }?.content
+                    ?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("Missing bundleName in PC exclusive target")
+                val bundleHash = obj["bundleHash"]?.jsonPrimitive?.content.orEmpty()
+                val sizeBytes = obj["sizeBytes"]?.jsonPrimitive?.longOrNull ?: 0L
+                val category = PcExclusiveCategory.fromWire(
+                    obj["category"]?.jsonPrimitive?.content.orEmpty()
+                )
+                val fileId = obj["fileId"]?.jsonPrimitive?.content.orEmpty().ifBlank { bundleName }
+                val assetHint = obj["assetHint"]?.jsonPrimitive?.content.orEmpty()
+                PcExclusiveTarget(
+                    bundleName = bundleName,
+                    bundleHash = bundleHash,
+                    sizeBytes = sizeBytes,
+                    category = category,
+                    fileId = fileId,
+                    assetHint = assetHint,
+                )
+            }
+            true to PcExclusiveCatalogResult(
+                version = version,
+                degraded = degraded,
+                targets = targets,
+            )
+        }
+
+    override fun applyPcExclusiveBundle(
+        originalBundlePath: String,
+        outputPath: String,
+        onProgress: (String) -> Unit,
+    ): Pair<Boolean, String> =
+        callPair("apply_pc_exclusive_bundle", originalBundlePath, outputPath, Progress(onProgress))
 
     // A failed scan check has no valid String sentinel: "[]" would incorrectly mean up-to-date.
     override fun checkScanNeeded(outputDir: String, bundleListJson: String, onProgress: (String) -> Unit): String =

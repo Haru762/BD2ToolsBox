@@ -290,7 +290,11 @@ data class InstallJob(
      * so it has no Download/Shared output that a later move may pick up. Travels with the
      * job through every status copy, instead of living in a ViewModel flag that can go stale.
      */
-    val producesDownload: Boolean = true
+    val producesDownload: Boolean = true,
+    /** true = 官方 PC 独占资源（_v3 / 反和谐）无损转换任务，不走 SAF mod 解包。 */
+    val pcExclusive: Boolean = false,
+    /** PC 独占任务写入账本时使用的可读名称。 */
+    val pcExclusiveLabel: String? = null,
 )
 
 data class FailedJobInfo(

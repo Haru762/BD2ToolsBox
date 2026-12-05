@@ -1,0 +1,196 @@
+import json
+import os
+import struct
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PY_DIR = os.path.join(ROOT, "app", "src", "main", "python")
+VENDOR_DIR = os.path.join(PY_DIR, "vendor")
+for p in (PY_DIR, VENDOR_DIR):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import catalog_parser
+import pc_exclusive
+
+
+def _uvarint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _skel_str(s: str | None) -> bytes:
+    if s is None:
+        return b"\x00"
+    raw = s.encode("utf-8")
+    return _uvarint(len(raw) + 1) + raw
+
+
+def _build_minimal_skel(version: str, slot_attachment_names: list[str], anim_names: list[str], nonessential: bool = False) -> bytes:
+    """Constructs a clean synthetic Spine 4.1 / 4.2 binary .skel up through animations."""
+    is_42 = version.startswith("4.2")
+    buf = bytearray()
+    buf.extend(b"\x01\x02\x03\x04\x05\x06\x07\x08")  # 8B hash
+    buf.extend(_skel_str(version))
+    buf.extend(struct.pack(">ffff", 0.0, 0.0, 100.0, 100.0))
+    if is_42:
+        buf.extend(struct.pack(">f", 100.0))  # referenceScale
+    buf.append(1 if nonessential else 0)
+    if nonessential:
+        buf.extend(struct.pack(">f", 30.0))
+        buf.extend(_skel_str("./images/"))
+        buf.extend(_skel_str(""))
+
+    # String table (contains slot/skin attachment names, including deceptive *_v3 names!)
+    buf.extend(_uvarint(len(slot_attachment_names)))
+    for s in slot_attachment_names:
+        buf.extend(_skel_str(s))
+
+    # 1 root bone
+    buf.extend(_uvarint(1))
+    buf.extend(_skel_str("root_v3"))  # bone name ending with _v3 BEFORE after_slots must NOT be touched!
+    buf.extend(struct.pack(">8f", 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0))
+    if is_42:
+        buf.extend(b"\x00\x00")
+        if nonessential:
+            buf.extend(b"\xff\xff\xff\xff")
+            buf.extend(_skel_str(None))
+            buf.append(1)
+    else:
+        buf.extend(_uvarint(0))
+        buf.append(0)
+        if nonessential:
+            buf.extend(b"\xff\xff\xff\xff")
+
+    # 1 slot
+    buf.extend(_uvarint(1))
+    buf.extend(_skel_str("body_slot_v3"))  # slot name ending with _v3 BEFORE after_slots must NOT be touched!
+    buf.extend(_uvarint(0))
+    buf.extend(b"\xff\xff\xff\xff\x00\x00\x00\x00")
+    buf.extend(_uvarint(1 if slot_attachment_names else 0))
+    buf.extend(_uvarint(0))
+    if is_42 and nonessential:
+        buf.append(1)
+
+    # Constraints (0 IK, 0 transform, 0 path, + 0 physics if 4.2) + 0 skins + 0 events
+    for _ in range(6 if is_42 else 5):
+        buf.extend(_uvarint(0))
+
+    # Animations section
+    buf.extend(_uvarint(len(anim_names)))
+    for anim in anim_names:
+        buf.extend(_skel_str(anim))
+        buf.extend(_uvarint(0))  # 0 timelines
+    return bytes(buf)
+
+
+class PcExclusiveEngineTest(unittest.TestCase):
+
+    def test_skel_42_promotes_v3_without_double_swap_or_header_corruption(self):
+        raw = _build_minimal_skel(
+            version="4.2.43",
+            slot_attachment_names=["bra_v3", "bra"],
+            anim_names=["idle", "idle_v2", "idle_v3", "motion", "motion_v3"],
+            nonessential=False,
+        )
+        patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
+        self.assertEqual(len(raw), len(patched))
+        self.assertEqual({"idle_v3": "idle", "motion_v3": "motion"}, promoted)
+
+        # Header bone/slot/string-table tokens before after_slots remain untouched
+        after_slots = pc_exclusive.find_skel_after_slots_offset(raw)
+        self.assertEqual(raw[:after_slots], patched[:after_slots])
+
+        # In animation tail: original "idle" became "idle_v0", and "idle_v3" became "idle"
+        tail = patched[after_slots:]
+        self.assertIn(_skel_str("idle_v0"), tail)
+        self.assertIn(_skel_str("idle"), tail)
+        self.assertNotIn(_skel_str("idle_v3"), tail)
+        self.assertIn(_skel_str("motion_v0"), tail)
+        self.assertIn(_skel_str("motion"), tail)
+        self.assertNotIn(_skel_str("motion_v3"), tail)
+
+    def test_skel_41_with_nonessential_fields_and_suffix_collision_avoidance(self):
+        # Pre-occupy "A_cut_v0" so backup suffix allocator picks "A_cut_v1" cleanly
+        raw = _build_minimal_skel(
+            version="4.1.24",
+            slot_attachment_names=["cape_v3"],
+            anim_names=["A_cut", "A_cut_v0", "A_cut_v3"],
+            nonessential=True,
+        )
+        patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
+        self.assertEqual(len(raw), len(patched))
+        self.assertEqual({"A_cut_v3": "A_cut"}, promoted)
+        tail = patched[pc_exclusive.find_skel_after_slots_offset(patched):]
+        self.assertIn(_skel_str("A_cut_v1"), tail)
+        self.assertIn(_skel_str("A_cut"), tail)
+        self.assertNotIn(_skel_str("A_cut_v3"), tail)
+
+    def test_skel_without_v3_animations_is_noop_even_if_header_has_v3_strings(self):
+        raw = _build_minimal_skel(
+            version="4.2.43",
+            slot_attachment_names=["B_strap_light_v3"],
+            anim_names=["cut_A", "loop"],
+        )
+        patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
+        self.assertEqual({}, promoted)
+        self.assertEqual(raw, patched)
+
+    def test_animation_reference_asset_rewrites_target_animation_keeping_asset_name(self):
+        header = (b"\x00" * 12) + struct.pack("<i", 1) + struct.pack("<iq", 0, 123456789)
+        m_name = pc_exclusive._encode_aligned_unity_str("A_cut_v3")
+        skel_pptr = struct.pack("<iq", 0, 987654321)
+        anim_name = pc_exclusive._encode_aligned_unity_str("A_cut_v3")
+        raw_mb = header + m_name + skel_pptr + anim_name
+
+        patched = pc_exclusive.patch_animation_reference_raw(raw_mb, {"A_cut_v3": "A_cut"})
+        self.assertIsNotNone(patched)
+        parsed_name, after_name = pc_exclusive._read_aligned_unity_str(patched, 28)
+        parsed_anim, end_pos = pc_exclusive._read_aligned_unity_str(patched, after_name + 12)
+        self.assertEqual("A_cut_v3", parsed_name)
+        self.assertEqual("A_cut", parsed_anim)
+        self.assertEqual(len(patched), end_pos)
+
+        # Unrelated MonoBehaviour must return None
+        self.assertIsNone(pc_exclusive.patch_animation_reference_raw(raw_mb, {"other_v3": "other"}))
+
+    def test_catalog_parser_preserves_cutscene_and_skel_precedence_for_240_layout(self):
+        # Verify segment-first matching on 2.40 CutScenes/Character/CharXXXXXX/... paths
+        addr_cut = "CutScenes/Character/Char003502/SkeletonData/cutscene_char003502/cutscene_char003502.skel.bytes"
+        seg = addr_cut.rsplit("/", 1)[-1]
+        m = catalog_parser._FILE_ID_IN_ADDRESS.search(seg)
+        self.assertIsNotNone(m)
+        self.assertEqual("cutscene_char003502", m.group(1).lower())
+
+    def test_filter_pc_exclusive_targets_respects_censor_cloud_toggle(self):
+        sample = [
+            {"bundleName": "b1", "category": "standing"},
+            {"bundleName": "b2", "category": "censor_cloud"},
+        ]
+        self.assertEqual(2, len(pc_exclusive.filter_pc_exclusive_targets(sample, True)))
+        self.assertEqual(
+            [{"bundleName": "b1", "category": "standing"}],
+            pc_exclusive.filter_pc_exclusive_targets(sample, False),
+        )
+
+    def test_apply_pc_exclusive_bundle_missing_file_fails_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, msg = pc_exclusive.apply_pc_exclusive_bundle(
+                os.path.join(tmp, "missing_bundle"),
+                os.path.join(tmp, "out", "__data"),
+            )
+            self.assertFalse(ok)
+            self.assertIn("不存在", msg)
+
+
+if __name__ == "__main__":
+    unittest.main()

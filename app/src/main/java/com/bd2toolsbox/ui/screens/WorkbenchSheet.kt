@@ -66,6 +66,7 @@ import com.bd2toolsbox.ui.viewmodel.MainViewModel
 fun WorkbenchSheet(
     viewModel: MainViewModel,
     updateViewModel: com.bd2toolsbox.feature.update.UpdateViewModel,
+    onOpenPcExclusive: () -> Unit = { viewModel.openPcExclusiveDialog() },
     onUninstallAll: () -> Unit,
     onUnpackTool: () -> Unit,
     onRecheckShizuku: () -> Unit,
@@ -88,6 +89,7 @@ fun WorkbenchSheet(
     val previewCache by viewModel.previewCacheUsage.collectAsStateWithLifecycle()
     val spineRuntime by viewModel.spineRuntimeUsage.collectAsStateWithLifecycle()
     val prepackProgress by viewModel.prepackProgress.collectAsStateWithLifecycle()
+    val pcExclusiveActiveCount by viewModel.pcExclusiveActiveCount.collectAsStateWithLifecycle()
 
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
@@ -243,6 +245,22 @@ fun WorkbenchSheet(
 
             // ---------------------------------------------------------- 游戏目录
             WorkbenchSection("游戏目录") {
+                WorkbenchRow(
+                    title = "官方 PC 独占与反和谐",
+                    subtitle = if (pcExclusiveActiveCount > 0) {
+                        "已生效 $pcExclusiveActiveCount 个资源包 · 点击管理或还原"
+                    } else {
+                        "一键装入官方 PC 端 _v3 动画、演出与去圣光迷雾"
+                    },
+                    onClick = onOpenPcExclusive,
+                    trailing = {
+                        Icon(
+                            Icons.Default.ChevronRight,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                )
                 WorkbenchRow(
                     title = "一键卸载全部 mod",
                     subtitle = "把改过的资源还原成官方原版",

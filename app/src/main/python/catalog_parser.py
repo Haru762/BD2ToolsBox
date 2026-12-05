@@ -178,7 +178,8 @@ def parse_catalog_for_bundle_names(catalog_content):
         if not isinstance(asset_key, str):
             continue
 
-        match = _FILE_ID_IN_ADDRESS.search(asset_key)
+        seg = asset_key.rsplit('/', 1)[-1]
+        match = _FILE_ID_IN_ADDRESS.search(seg) or _FILE_ID_IN_ADDRESS.search(asset_key)
         if not match:
             continue
         file_id = match.group(1).lower()
@@ -199,5 +200,9 @@ def parse_catalog_for_bundle_names(catalog_content):
         bundle = catalog.bundle_of(i)
         bundle_name = bundle and bundle.get('bundle_name')
         if bundle_name:
-            asset_map.setdefault(file_id, {})[slot] = bundle_name
+            slots = asset_map.setdefault(file_id, {})
+            if ext.endswith('.skel.bytes'):
+                slots[slot] = bundle_name
+            else:
+                slots.setdefault(slot, bundle_name)
     return asset_map

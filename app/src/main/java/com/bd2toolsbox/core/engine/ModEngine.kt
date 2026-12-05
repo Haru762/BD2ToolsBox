@@ -1,5 +1,6 @@
 package com.bd2toolsbox.core.engine
 
+import com.bd2toolsbox.core.model.PcExclusiveCatalogResult
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -69,6 +70,21 @@ interface ModEngine {
     ): Pair<Boolean, JSONArray?>
 
     fun mergeSpineAssets(modPath: String, onProgress: (String) -> Unit): Pair<Boolean, String>
+
+    // ---------------------------------------------------------------- 官方 PC 独占资源
+
+    fun listPcExclusiveTargets(
+        outputDir: String,
+        quality: String,
+        includeCensorCloud: Boolean = true,
+        onProgress: (String) -> Unit,
+    ): Pair<Boolean, PcExclusiveCatalogResult?>
+
+    fun applyPcExclusiveBundle(
+        originalBundlePath: String,
+        outputPath: String,
+        onProgress: (String) -> Unit,
+    ): Pair<Boolean, String>
 
     // ---------------------------------------------------------------- 本地扫描（三步 API）
 

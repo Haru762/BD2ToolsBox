@@ -37,6 +37,10 @@ import com.bd2toolsbox.core.model.ModScanProgress
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.model.OperationId
+import com.bd2toolsbox.core.model.PC_EXCLUSIVE_URI_PREFIX
+import com.bd2toolsbox.core.model.PcExclusiveCategory
+import com.bd2toolsbox.core.model.PcExclusivePlanState
+import com.bd2toolsbox.core.model.PcExclusiveTarget
 import com.bd2toolsbox.core.model.PlannedMod
 import com.bd2toolsbox.core.model.PrepackPlan
 import com.bd2toolsbox.core.model.PreviewAssets
@@ -44,6 +48,8 @@ import com.bd2toolsbox.core.model.RepackPlanBuilder
 import com.bd2toolsbox.core.model.UninstallPlan
 import com.bd2toolsbox.core.model.BackupPurge
 import com.bd2toolsbox.core.model.PurgeOutcome
+import com.bd2toolsbox.core.model.isPcExclusiveModUri
+import com.bd2toolsbox.core.model.pcExclusiveUriFor
 import com.bd2toolsbox.core.storage.BackupProvenance
 import com.bd2toolsbox.core.storage.BaselineSource
 import com.bd2toolsbox.core.storage.CatalogAnchor
@@ -1242,6 +1248,209 @@ class MainViewModel @Inject constructor(
         settingsRepository.setQuality(quality)
     }
 
+    // ------------------------------------------------ 官方 PC 独占资源（_v3 / 反和谐）
+
+    private val _pcExclusiveState = MutableStateFlow<PcExclusivePlanState>(PcExclusivePlanState.Hidden)
+    val pcExclusiveState: StateFlow<PcExclusivePlanState> = _pcExclusiveState.asStateFlow()
+
+    private val _pcExclusiveActiveCount = MutableStateFlow(0)
+    val pcExclusiveActiveCount: StateFlow<Int> = _pcExclusiveActiveCount.asStateFlow()
+
+    fun refreshPcExclusiveActiveCount() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val records = installedModRepository.load()
+            val states = bundleCleanStates
+            val count = records.values.count { rec ->
+                isPcExclusiveModUri(rec.modUri) &&
+                    (states.isEmpty() || states[rec.snapshotTargetHash] == BundleCleanState.MODIFIED)
+            }
+            _pcExclusiveActiveCount.value = count
+        }
+    }
+
+    fun openPcExclusiveDialog() {
+        val context = appContext ?: return
+        if (hasActiveInstallTask()) {
+            toast(context, "当前有装入或还原任务正在进行，请稍候")
+            return
+        }
+        _pcExclusiveState.value = PcExclusivePlanState.Loading("正在同步官方目录与本地游戏状态...")
+        viewModelScope.launch {
+            try {
+                val ready = withContext(Dispatchers.IO) {
+                    PythonRuntime.ensureStarted(context)
+                    refreshBundleCleanStates()
+                    val (ok, catalogResult) = modEngine.listPcExclusiveTargets(
+                        outputDir = context.filesDir.absolutePath,
+                        quality = _selectedQuality.value,
+                        includeCensorCloud = true,
+                    ) { msg ->
+                        _pcExclusiveState.value = PcExclusivePlanState.Loading(msg)
+                    }
+                    if (!ok || catalogResult == null) {
+                        return@withContext PcExclusivePlanState.Failed(
+                            cleanScanError ?: "无法读取官方资源目录，请检查网络后重试。"
+                        )
+                    }
+                    val records = installedModRepository.load()
+                    val enriched = catalogResult.targets.map { raw ->
+                        val bname = raw.bundleName
+                        val clean = bundleCleanStates[bname]
+                        val hashDir = gameBundleHashes[bname]
+                        val hasBackup = hashDir != null && backupRepository.hasBackup(bname, hashDir)
+                        val locallyCached = hasBackup || (clean == BundleCleanState.PRISTINE && hashDir != null)
+                        val isPcInstalled = records.containsKey(pcExclusiveUriFor(bname)) &&
+                            (bundleCleanStates.isEmpty() || clean == BundleCleanState.MODIFIED)
+                        val conflicts = records.values
+                            .filter { it.snapshotTargetHash == bname && !isPcExclusiveModUri(it.modUri) }
+                            .map { it.modName }
+                        raw.copy(
+                            displayTitle = resolvePcExclusiveDisplayTitle(raw),
+                            isInstalled = isPcInstalled,
+                            isLocallyCached = locallyCached,
+                            conflictingModNames = conflicts,
+                        )
+                    }
+                    val activeBundles = records.values
+                        .filter { isPcExclusiveModUri(it.modUri) }
+                        .map { it.snapshotTargetHash }
+                        .filter { bname ->
+                            bundleCleanStates.isEmpty() || bundleCleanStates[bname] == BundleCleanState.MODIFIED
+                        }
+                        .toSet()
+                    _pcExclusiveActiveCount.value = activeBundles.size
+                    PcExclusivePlanState.Ready(
+                        version = catalogResult.version,
+                        degraded = catalogResult.degraded,
+                        targets = enriched,
+                        includeCensorCloud = true,
+                        skipModdedBundles = true,
+                        activeInstalledBundles = activeBundles,
+                    )
+                }
+                _pcExclusiveState.value = ready
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.e("MainViewModel", "加载 PC 独占资源列表失败", e)
+                _pcExclusiveState.value = PcExclusivePlanState.Failed(
+                    "加载失败：${e.message ?: "未知异常"}"
+                )
+            }
+        }
+    }
+
+    fun dismissPcExclusiveDialog() {
+        _pcExclusiveState.value = PcExclusivePlanState.Hidden
+    }
+
+    fun setPcExclusiveIncludeCensorCloud(enabled: Boolean) {
+        val current = _pcExclusiveState.value as? PcExclusivePlanState.Ready ?: return
+        _pcExclusiveState.value = current.copy(includeCensorCloud = enabled)
+    }
+
+    fun setPcExclusiveSkipModdedBundles(enabled: Boolean) {
+        val current = _pcExclusiveState.value as? PcExclusivePlanState.Ready ?: return
+        _pcExclusiveState.value = current.copy(skipModdedBundles = enabled)
+    }
+
+    fun startInstallPcExclusive(context: Context) {
+        val ready = _pcExclusiveState.value as? PcExclusivePlanState.Ready ?: return
+        val targets = ready.effectiveTargets
+        if (targets.isEmpty()) {
+            toast(context, "当前没有可装入的目标项")
+            return
+        }
+        _pcExclusiveState.value = PcExclusivePlanState.Hidden
+        pendingUninstallTargetHash = null
+        pendingUninstallTargetHashes = emptySet()
+        pendingRecordClear = false
+        _moveState.value = MoveState.Idle
+        batchStartTimeMs = System.currentTimeMillis()
+        _installJobs.value = targets.map { target ->
+            InstallJob(
+                job = RepackJob(target.bundleName, emptyList()),
+                pcExclusive = true,
+                pcExclusiveLabel = "[PC独占] ${target.displayTitle}",
+            )
+        }
+        _finalInstallResult.value = null
+        _showInstallDialog.value = true
+        processInstallJobs(context)
+    }
+
+    fun startRestorePcExclusive(context: Context) {
+        val ready = _pcExclusiveState.value as? PcExclusivePlanState.Ready
+        val bundles = ready?.activeInstalledBundles?.takeIf { it.isNotEmpty() }
+            ?: installedModRepository.load().values
+                .filter { isPcExclusiveModUri(it.modUri) }
+                .map { it.snapshotTargetHash }
+                .toSet()
+        if (bundles.isEmpty()) {
+            toast(context, "当前没有已装入的 PC 独占资源需要还原")
+            return
+        }
+        _pcExclusiveState.value = PcExclusivePlanState.Hidden
+        pendingUninstallTargetHash = null
+        pendingUninstallTargetHashes = bundles
+        pendingRecordClear = false
+        _moveState.value = MoveState.Idle
+        batchStartTimeMs = System.currentTimeMillis()
+        _installJobs.value = bundles.map { bundleName ->
+            InstallJob(RepackJob(bundleName, emptyList()))
+        }
+        _finalInstallResult.value = null
+        _showInstallDialog.value = true
+        processInstallJobs(context)
+    }
+
+    private fun resolvePcExclusiveDisplayTitle(target: PcExclusiveTarget): String {
+        return when (target.category) {
+            PcExclusiveCategory.CENSOR_CLOUD -> "全局去圣光与反和谐白雾（433 处配置）"
+            PcExclusiveCategory.GACHA -> "3.5 周年 UP 抽卡横幅原版立绘（4 幅）"
+            PcExclusiveCategory.DATING -> {
+                val meta = characterMetaRepository.forDatingId(target.fileId)
+                val partSuffix = Regex("dating\\d+_(\\d+)", RegexOption.IGNORE_CASE)
+                    .find(target.fileId)?.groupValues?.getOrNull(1)
+                    ?.let { " · 阶段 $it" }.orEmpty()
+                if (meta != null) {
+                    val charLabel = meta.characterCn.ifBlank { meta.character }
+                    val cosLabel = meta.costumeCn.ifBlank { meta.costume }
+                    "$charLabel · $cosLabel（心契之约$partSuffix）"
+                } else {
+                    val fallback = characterRepository.findBestMatch(target.fileId.substringBeforeLast('_'), emptyList())
+                        ?: characterRepository.findBestMatch(target.fileId, emptyList())
+                    if (fallback != null) {
+                        "${fallback.character} · ${fallback.costume}$partSuffix"
+                    } else {
+                        "${target.fileId}（心契之约$partSuffix）"
+                    }
+                }
+            }
+            PcExclusiveCategory.STANDING,
+            PcExclusiveCategory.CUTSCENE,
+            PcExclusiveCategory.BATTLE -> {
+                val meta = characterMetaRepository.forFileId(target.fileId)
+                val baseName = if (meta != null) {
+                    val charLabel = meta.characterCn.ifBlank { meta.character }
+                    val cosLabel = meta.costumeCn.ifBlank { meta.costume }
+                    "$charLabel · $cosLabel"
+                } else {
+                    val fallback = characterRepository.findBestMatch(
+                        target.fileId,
+                        listOf(target.assetHint),
+                    )
+                    if (fallback != null && !isUnknownCharacter(fallback.character)) {
+                        "${fallback.character} · ${fallback.costume}"
+                    } else {
+                        target.fileId
+                    }
+                }
+                "$baseName（${target.category.label}）"
+            }
+        }
+    }
+
     // ------------------------------------------------ 一键卸载
 
     private val _uninstallPlan = MutableStateFlow<UninstallPlan?>(null)
@@ -1446,6 +1655,7 @@ class MainViewModel @Inject constructor(
 
     private fun finishInitialization() {
         _isUpdatingCharacters.value = false
+        refreshPcExclusiveActiveCount()
         if (modSourceDirs.value.isNotEmpty()) rescanAllModSources()
         // 头像预取排在扫描后面触发，但不等它 —— 扫描（Python + 文件遍历）与下几十张
         // 小图谁也不该等谁。此时角色表已经读完，URL 拼得出来。
@@ -1860,29 +2070,41 @@ class MainViewModel @Inject constructor(
                 }
             }
 
-            // ---- 解包 mod 文件到临时目录 ----
-            updateJobStatus(hashedName, JobStatus.Installing("Extracting mod files..."))
-            if (modAssetsDir.exists()) modAssetsDir.deleteRecursively()
-            modAssetsDir.mkdirs()
-            val modsToExtract = installJob.job.modsToInstall
-            for ((modIdx, mod) in modsToExtract.withIndex()) {
-                val targetDir = if (modsToExtract.size > 1) File(modAssetsDir, "mod_$modIdx") else modAssetsDir
-                extractModInto(mod, context, targetDir)
-            }
-
-            // ---- 重打包（或纯还原）----
-            updateJobStatus(hashedName, JobStatus.Installing("Repacking bundle..."))
+            // ---- 解包 / 重打包 / PC独占提升 / 纯还原 ----
             repackedDataCache = File(context.cacheDir, "repacked/${relativePath.path}")
             repackedDataCache.parentFile?.mkdirs()
 
-            if (installJob.job.modsToInstall.isEmpty()) {
-                restoreBaseBundle(hashedName, originalDataCache, repackedDataCache, baseIsGameFormat, relativePath)
-            } else {
-                val (ok, message) = modEngine.repackBundle(
-                    originalDataCache.absolutePath, modAssetsDir.absolutePath,
-                    repackedDataCache.absolutePath, useAstc.value
+            if (installJob.pcExclusive) {
+                updateJobStatus(hashedName, JobStatus.Installing("正在应用官方 PC 独占资源..."))
+                val (ok, message) = modEngine.applyPcExclusiveBundle(
+                    originalDataCache.absolutePath,
+                    repackedDataCache.absolutePath,
                 ) { progress -> updateJobStatus(hashedName, JobStatus.Installing(progress)) }
-                if (!ok) throw Exception("Repack failed: $message")
+                if (!ok) throw Exception("PC 独占资源转换失败: $message")
+                if (message == "NOOP") {
+                    updateJobStatus(hashedName, JobStatus.Finished(""))
+                    return
+                }
+            } else {
+                updateJobStatus(hashedName, JobStatus.Installing("Extracting mod files..."))
+                if (modAssetsDir.exists()) modAssetsDir.deleteRecursively()
+                modAssetsDir.mkdirs()
+                val modsToExtract = installJob.job.modsToInstall
+                for ((modIdx, mod) in modsToExtract.withIndex()) {
+                    val targetDir = if (modsToExtract.size > 1) File(modAssetsDir, "mod_$modIdx") else modAssetsDir
+                    extractModInto(mod, context, targetDir)
+                }
+
+                updateJobStatus(hashedName, JobStatus.Installing("Repacking bundle..."))
+                if (installJob.job.modsToInstall.isEmpty()) {
+                    restoreBaseBundle(hashedName, originalDataCache, repackedDataCache, baseIsGameFormat, relativePath)
+                } else {
+                    val (ok, message) = modEngine.repackBundle(
+                        originalDataCache.absolutePath, modAssetsDir.absolutePath,
+                        repackedDataCache.absolutePath, useAstc.value
+                    ) { progress -> updateJobStatus(hashedName, JobStatus.Installing(progress)) }
+                    if (!ok) throw Exception("Repack failed: $message")
+                }
             }
 
             // ---- 落到公共目录 ----
@@ -2462,7 +2684,7 @@ class MainViewModel @Inject constructor(
             val recoverable = HashSet<String>()
             for (hash in targets.mapNotNull { it.targetHash }.distinct()) {
                 val victims = installedModRepository.listByTargetHash(hash)
-                    .filterNot { it.modUri in selectedUris }
+                    .filterNot { it.modUri in selectedUris || isPcExclusiveModUri(it.modUri) }
                 if (victims.isEmpty()) continue
                 casualties[hash] = victims.map { it.modName }
                 // 源文件都还在的话，改走「转换所选」就能靠重打包保住它们
@@ -2653,7 +2875,7 @@ class MainViewModel @Inject constructor(
                     else ShizukuManager.installConvertedBundle(prepared.sourceDir.absolutePath, bundleName)
                 },
                 commitLedger = {
-                    when (val write = installedModRepository.putAll(
+                    val writeErr = when (val write = installedModRepository.putAll(
                         frozen.map {
                             InstalledModRecord(
                                 it.modUri, it.modName, it.familyKey, it.snapshotTargetHash,
@@ -2664,6 +2886,10 @@ class MainViewModel @Inject constructor(
                         is LedgerWrite.Failed -> write.error
                         else -> null
                     }
+                    if (writeErr == null) {
+                        installedModRepository.remove(pcExclusiveUriFor(bundleName))
+                    }
+                    writeErr
                 }
             )
             result
@@ -3286,18 +3512,25 @@ class MainViewModel @Inject constructor(
                 _moveState.value = MoveState.Failed("这批产物已走直接装入流程，不能再次搬运；如有失败请先核对。")
                 return@launch
             }
-            val jobs = displayedJobs.filter { it.status is JobStatus.Finished }.map {
-                it.copy(job = it.job.copy(modsToInstall = it.job.modsToInstall.toList()))
-            }
+            val jobs = displayedJobs
+                .filter { it.status is JobStatus.Finished && (it.status as JobStatus.Finished).relativePath.isNotBlank() }
+                .map {
+                    it.copy(job = it.job.copy(modsToInstall = it.job.modsToInstall.toList()))
+                }
             val quality = _selectedQuality.value
             val astc = _useAstc.value
             val installedAt = System.currentTimeMillis()
             val clearRestored = pendingRecordClear
             val removeTarget = pendingUninstallTargetHash
+            val removeTargets = pendingUninstallTargetHashes
             val backupEnabled = _backupOriginals.value
             val selectedBundles = jobs.map { it.job.hashedName }.toSet()
             val failedBackups = unfinishedBackupsSnapshot().filter { it.hashedName in selectedBundles }
             val cache = appContext!!.externalCacheDir
+            if (jobs.isEmpty() && displayedJobs.isNotEmpty() && displayedJobs.none { it.status is JobStatus.Failed }) {
+                _moveState.value = MoveState.Success("当前资源已是目标状态，无需覆盖游戏文件")
+                return@launch
+            }
             if (jobs.isEmpty() || cache == null) {
                 _moveState.value = MoveState.Failed("没有可提交的转换产物或无法访问外部暂存目录")
                 return@launch
@@ -3320,7 +3553,8 @@ class MainViewModel @Inject constructor(
                     val shared = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Shared")
                     val targets = journalTargetsForJobs(shared, jobs, quality, astc, installedAt)
                     val removals = targets.filter {
-                        it.modUris.isEmpty() && (clearRestored || it.bundleName == removeTarget)
+                        it.modUris.isEmpty() &&
+                            (clearRestored || it.bundleName == removeTarget || it.bundleName in removeTargets)
                     }.map { it.bundleName }.toSet()
                     MoveCommitRequest(
                         id = "move-" + java.util.UUID.randomUUID(),
@@ -3357,6 +3591,7 @@ class MainViewModel @Inject constructor(
                     if (_installJobs.value === displayedJobs || _installJobs.value.isEmpty()) {
                         pendingRecordClear = false
                         pendingUninstallTargetHash = null
+                        pendingUninstallTargetHashes = emptySet()
                     }
                     _moveState.value = MoveState.Success(result.message)
                 } else {
@@ -3399,16 +3634,32 @@ class MainViewModel @Inject constructor(
     ): List<JournalTarget> = jobs.map { installJob ->
         val hashedName = installJob.job.hashedName
         val relative = (installJob.status as JobStatus.Finished).relativePath
-        val upserts = installJob.job.modsToInstall.map { mod ->
-            LedgerRecord(
-                modUri = mod.uri.toString(),
-                modName = mod.name,
-                familyKey = mod.resolvedFamilyKey ?: hashedName,
-                snapshotTargetHash = hashedName,
-                quality = quality,
-                usedAstc = astc,
-                installedAt = installedAt
+        val upserts = if (installJob.pcExclusive) {
+            val modUri = pcExclusiveUriFor(hashedName)
+            val label = installJob.pcExclusiveLabel?.takeIf { it.isNotBlank() } ?: "[PC独占] $hashedName"
+            listOf(
+                LedgerRecord(
+                    modUri = modUri,
+                    modName = label,
+                    familyKey = "$PC_EXCLUSIVE_URI_PREFIX$hashedName",
+                    snapshotTargetHash = hashedName,
+                    quality = quality,
+                    usedAstc = astc,
+                    installedAt = installedAt,
+                )
             )
+        } else {
+            installJob.job.modsToInstall.map { mod ->
+                LedgerRecord(
+                    modUri = mod.uri.toString(),
+                    modName = mod.name,
+                    familyKey = mod.resolvedFamilyKey ?: hashedName,
+                    snapshotTargetHash = hashedName,
+                    quality = quality,
+                    usedAstc = astc,
+                    installedAt = installedAt
+                )
+            }
         }
         JournalMoveFacts.target(downloadShared, hashedName, relative, upserts.map { it.modUri }, upserts)
     }
@@ -3416,6 +3667,7 @@ class MainViewModel @Inject constructor(
     /** 不重新扫描 mod 目录，只按最新的检测结果刷新状态徽章。 */
     private fun refreshInstallStates() {
         _modsList.value = applyInstallState(_modsList.value)
+        refreshPcExclusiveActiveCount()
     }
 
     /**
@@ -4170,6 +4422,7 @@ class MainViewModel @Inject constructor(
 
     /** 正在还原的 bundle 名。装入游戏成功后据它清掉对应记账。 */
     private var pendingUninstallTargetHash: String? = null
+    private var pendingUninstallTargetHashes: Set<String> = emptySet()
 
     /**
      * 刷新干净检测。
@@ -4883,10 +5136,14 @@ class MainViewModel @Inject constructor(
             // MODIFIED_BY_OTHER（界面上显示「被其他工具改过」）。
             val recorded = records.containsKey(mod.uri.toString())
             val clean = targetHash?.let { states[it] } ?: BundleCleanState.UNKNOWN
+            val modifiedByPcExclusiveOnly = targetHash != null &&
+                records.containsKey(pcExclusiveUriFor(targetHash)) &&
+                records.values.none { it.snapshotTargetHash == targetHash && !isPcExclusiveModUri(it.modUri) }
 
             val state = when {
                 recorded && clean == BundleCleanState.MODIFIED -> ModInstallState.INSTALLED
                 recorded -> ModInstallState.STALE
+                clean == BundleCleanState.MODIFIED && modifiedByPcExclusiveOnly -> ModInstallState.NOT_INSTALLED
                 clean == BundleCleanState.MODIFIED -> ModInstallState.MODIFIED_BY_OTHER
                 clean == BundleCleanState.UNKNOWN -> ModInstallState.UNVERIFIED
                 else -> ModInstallState.NOT_INSTALLED

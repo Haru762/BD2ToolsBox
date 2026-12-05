@@ -16,6 +16,23 @@ import catalog_parser
 
 CHARACTER_TABLE_URL = "https://browndust2modding.pages.dev/characters"
 
+# 上游网页尚未及时收录的新版本服装/心契之约补充字典（上游收录后优先以上游为准）
+_FALLBACK_METADATA = {
+    "char001297": {"character": "Liatris", "costume": "Sweet Temptation"},
+    "char003502": {"character": "Sacred Justia", "costume": "Pure Santa"},
+    "char003694": {"character": "Olivier", "costume": "Magical Winter"},
+    "char004292": {"character": "Palette", "costume": "Miracle Present"},
+    "char067203": {"character": "Venaka", "costume": "Cheers to Victory"},
+    "char067592": {"character": "Luvencia", "costume": "Override Santa"},
+    "char067804": {"character": "Mamonir", "costume": "Miracle Santa"},
+    "char068001": {"character": "Valze", "costume": "Night of Betrayal"},
+    "char068002": {"character": "Valze", "costume": "Dominant Santa"},
+    "illust_dating20": {"character": "Dalvi", "costume": "Bright Moon / DATING SIM"},
+    "illust_dating21": {"character": "Yuri", "costume": "Forever Mascot / DATING SIM"},
+    "illust_dating22": {"character": "Aquila", "costume": "Sealed Desires / DATING SIM"},
+    "illust_dating23": {"character": "Palette", "costume": "Miracle Present / DATING SIM"},
+}
+
 # 表格里每行的两种形态：5 格完整行（首格角色名）、4 格续行（省略角色名，
 # 沿用上一行）。file_id 一律转小写再当键用。
 _FULL_ROW, CONTINUATION_ROW = 5, 4
@@ -89,7 +106,7 @@ def scrape_and_save_from_catalog(output_dir, version, catalog_content):
 
     characters = []
     for file_id, bundles in asset_map.items():
-        meta = metadata.get(file_id) or {
+        meta = metadata.get(file_id) or _FALLBACK_METADATA.get(file_id) or {
             "character": "Unknown Character",
             "costume": f"Unknown ({file_id})",
         }

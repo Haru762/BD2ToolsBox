@@ -4,6 +4,7 @@ import android.util.Log
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationId
+import com.bd2toolsbox.core.model.isPcExclusiveModUri
 import com.bd2toolsbox.core.storage.JournalTarget
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.MoveInstallStaging
@@ -106,7 +107,7 @@ class InstallExecutor @Inject constructor(
             InstalledModRecord(it.modUri, it.modName, it.familyKey, it.snapshotTargetHash,
                 it.quality, it.usedAstc, it.installedAt)
         }
-        return when (val result = repository.putAll(records)) {
+        val writeError = when (val result = repository.putAll(records)) {
             is LedgerWrite.Written -> null
             is LedgerWrite.Repaired -> {
                 notices.add(LedgerNotice("装入记账", result))
@@ -117,5 +118,31 @@ class InstallExecutor @Inject constructor(
                 result.error
             }
         }
+        if (writeError != null) return writeError
+
+        // 同一 bundle 在「官方 PC 独占」与「用户自定义 Mod」之间切换覆盖时，清理已被覆盖的对向旧账本记录
+        for (target in targets) {
+            val upserts = target.recoveryFacts?.ledgerUpserts.orEmpty()
+            if (upserts.isEmpty()) continue
+            val newUris = upserts.map { it.modUri }.toSet()
+            val installingPcExclusive = newUris.any { isPcExclusiveModUri(it) }
+            val staleUris = repository.listByTargetHash(target.bundleName)
+                .map { it.modUri }
+                .filter { existingUri ->
+                    existingUri !in newUris &&
+                        (installingPcExclusive || isPcExclusiveModUri(existingUri))
+                }
+            for (staleUri in staleUris) {
+                when (val removal = repository.remove(staleUri)) {
+                    is LedgerWrite.Written -> Unit
+                    is LedgerWrite.Repaired -> notices.add(LedgerNotice("清理已覆盖记录", removal))
+                    is LedgerWrite.Failed -> {
+                        notices.add(LedgerNotice("清理已覆盖记录", removal))
+                        return removal.error
+                    }
+                }
+            }
+        }
+        return null
     }
 }

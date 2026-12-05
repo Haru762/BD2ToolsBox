@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Check
@@ -229,6 +230,7 @@ fun AppRoot(
 
                 val modSourceUri by viewModel.modSourceDirectoryUri.collectAsStateWithLifecycle()
                 val modSourceDirs by viewModel.modSourceDirs.collectAsStateWithLifecycle()
+                val pcExclusiveActiveCount by viewModel.pcExclusiveActiveCount.collectAsStateWithLifecycle()
 
                 // T43：进行中任务的「收起」开关与进度源。声明在 Scaffold **之前** ——
                 // 内容区顶部的重开横幅（Scaffold 的 content lambda 里）要看得见它们。
@@ -338,6 +340,29 @@ fun AppRoot(
                                         onClick = {
                                             folderMenu = false
                                             viewModel.rescanAllModSources()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (pcExclusiveActiveCount > 0) {
+                                                    "官方 PC 独占（已生效 $pcExclusiveActiveCount）"
+                                                } else {
+                                                    "官方 PC 独占与反和谐"
+                                                }
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.AutoAwesome,
+                                                null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        },
+                                        onClick = {
+                                            folderMenu = false
+                                            ensureNotificationPermission()
+                                            viewModel.openPcExclusiveDialog()
                                         }
                                     )
                                     DropdownMenuItem(
@@ -749,6 +774,11 @@ fun AppRoot(
                     WorkbenchSheet(
                         viewModel = viewModel,
                         updateViewModel = updateViewModel,
+                        onOpenPcExclusive = {
+                            nav.closeSettings()
+                            ensureNotificationPermission()
+                            viewModel.openPcExclusiveDialog()
+                        },
                         onUninstallAll = { nav.closeSettings(); viewModel.prepareUninstallAll() },
                         onUnpackTool = { nav.closeSettings(); showUnpackDialog = true },
                         onRecheckShizuku = { handoffs.recheckShizuku() },
@@ -850,6 +880,23 @@ fun AppRoot(
                     progress = if (prepackHidden) null else prepackProgress,
                     onCancel = { viewModel.cancelPrepack() },
                     onHide = { prepackHidden = true }
+                )
+
+                val pcExclusiveState by viewModel.pcExclusiveState.collectAsStateWithLifecycle()
+                PcExclusiveDialog(
+                    state = pcExclusiveState,
+                    onToggleCensorCloud = { viewModel.setPcExclusiveIncludeCensorCloud(it) },
+                    onToggleSkipModded = { viewModel.setPcExclusiveSkipModdedBundles(it) },
+                    onInstall = {
+                        ensureNotificationPermission()
+                        viewModel.startInstallPcExclusive(context)
+                    },
+                    onRestore = {
+                        ensureNotificationPermission()
+                        viewModel.startRestorePcExclusive(context)
+                    },
+                    onRetry = { viewModel.openPcExclusiveDialog() },
+                    onDismiss = { viewModel.dismissPcExclusiveDialog() },
                 )
 
                 val uninstallPlan by viewModel.uninstallPlan.collectAsStateWithLifecycle()

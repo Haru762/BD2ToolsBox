@@ -291,5 +291,48 @@ class EngineProtocolTest {
         assertThrows(CancellationException::class.java) {
             engine.unpackBundle("p", "/o") { false }
         }
+        assertThrows(CancellationException::class.java) {
+            engine.listPcExclusiveTargets("/o", "HD", true) {}
+        }
+    }
+
+    @Test
+    fun pcExclusiveEntrypointsDecodeValidPayloadAndRejectMalformedJson() {
+        val validJson = """
+            {
+              "version": "20261202213730",
+              "degraded": false,
+              "targets": [
+                {
+                  "bundleName": "244808e93432cba71ad763dd4623cac4",
+                  "bundleHash": "abcdef1234567890",
+                  "sizeBytes": 1499540,
+                  "category": "standing",
+                  "fileId": "char003502",
+                  "assetHint": "char003502.skel.bytes"
+                }
+              ]
+            }
+        """.trimIndent()
+        val (ok, decoded) = engineReturning(FakeCell(b = true), FakeCell(s = validJson))
+            .listPcExclusiveTargets("/files", "HD", true) {}
+        assertTrue(ok)
+        assertEquals("20261202213730", decoded!!.version)
+        assertFalse(decoded.degraded)
+        assertEquals(1, decoded.targets.size)
+        assertEquals("char003502", decoded.targets[0].fileId)
+        assertEquals(com.bd2toolsbox.core.model.PcExclusiveCategory.STANDING, decoded.targets[0].category)
+
+        for (badJson in listOf("not-json", "[]", """{"version":123}""", """{"version":"1","targets":[{}]}""")) {
+            val (badOk, badRes) = engineReturning(FakeCell(b = true), FakeCell(s = badJson))
+                .listPcExclusiveTargets("/files", "HD", true) {}
+            assertFalse("Malformed payload must fail: $badJson", badOk)
+            assertNull(badRes)
+        }
+
+        val (applyOk, applyMsg) = engineReturning(FakeCell(b = true), FakeCell(s = "OK: skel_anims=2"))
+            .applyPcExclusiveBundle("/orig/__data", "/out/__data") {}
+        assertTrue(applyOk)
+        assertEquals("OK: skel_anims=2", applyMsg)
     }
 }
