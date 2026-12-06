@@ -1,13 +1,16 @@
 """官方 PC 独占资源（_v3 / 反和谐迷雾）自动发现与无损重打包引擎。
 
-核心事实（2.40 双端实测）：
+核心事实：
   1. 安卓 CDN 的 AssetBundle 已经内置完整的官方 PC 端 _v3 骨骼动画、部件贴图（原生 ASTC）
      与演出容器资产，只是手机端运行时默认请求无后缀（或 _v1）名称并叠加 CensorCloud 迷雾。
   2. 因此无需跨平台转码 PC DX11 纹素，直接在原版安卓 bundle 内做结构级提升即可零画质损失生效：
-     - Spine 二进制骨骼（.skel TextAsset，兼容 4.1 / 4.2）：定位 slots 之后的动画区，
-       将成对的 <base> 与 <base>_v3 互换（<base> → <base>_v0，<base>_v3 → <base>，
-       总字节数保持严格不变），同时将同包内 m_Name == "<base>_v3" 的
-       AnimationReferenceAsset（MonoBehaviour）目标动画名对齐为 "<base>"，杜绝二次翻转。
+     - ReferenceAsset 过场 SkeletonData 包保留 .skel 中的原始动画名（包括 <base> 与
+       <base>_v3），保证 3.5 版 _v3 prefab / 控制器硬编码的动画名仍可查找。
+       <base>_v3 AnimationReferenceAsset 保持不变，<base> / <base>_v1 引用的
+       animationName 升级为 <base>_v3，使未重定向的直接引用也能播放 PC 动画。
+     - 无 _v3 AnimationReferenceAsset 的 standing / dating 骨骼包（Spine 4.1 / 4.2），
+       定位 .skel 动画区，将成对的 <base> 与 <base>_v3 提升为 <base>_v0 与 <base>，
+       总字节数保持严格不变。
      - 多档位容器包（CutScenes / Battle / GachaPickupGUI）：将 AssetBundle.m_Container 中
        无后缀或 _v1 入口重定向至同包内的 _v3 资产；若同包内存在成对的 Texture2D / Sprite
        （如 pickup_char302_v1 ← pickup_char302_v3），直接复用同包 .resS 流指针，零重编码。
@@ -349,28 +352,45 @@ def _encode_aligned_unity_str(text):
     return struct.pack("<i", len(raw)) + raw + (b"\x00" * pad)
 
 
-def patch_animation_reference_raw(raw, promoted_map):
-    """若 raw 是指向 promoted_map 中某个 '<base>_v3' 的 AnimationReferenceAsset，将其 animationName 改为 '<base>'。
+def parse_animation_reference_raw(raw):
+    """严格解析 AnimationReferenceAsset MonoBehaviour 的 ScriptableObject 原始布局。"""
+    if len(raw) < 48 or raw[:12] != b"\x00" * 12:
+        return None
+
+    m_name, after_name = _read_aligned_unity_str(raw, 28)
+    if not m_name or after_name + 12 > len(raw):
+        return None
+    _skel_file_id, skel_path_id = struct.unpack_from("<iq", raw, after_name)
+    if skel_path_id == 0:
+        return None
+
+    anim_offset = after_name + 12
+    anim_name, end_offset = _read_aligned_unity_str(raw, anim_offset)
+    if anim_name != m_name or end_offset != len(raw):
+        return None
+    return m_name, anim_name, anim_offset
+
+
+def patch_animation_reference_raw(raw, rewrite_map):
+    """按 m_Name -> animationName 映射更新合法 AnimationReferenceAsset 的动画引用。
 
     ScriptableObject MonoBehaviour 二进制布局：
       [0:12]   m_GameObject PPtr (全 0)
       [12:16]  m_Enabled (uint8/int32)
       [16:28]  m_Script PPtr (fileID int32 + pathID int64)
-      [28:p1]  m_Name (4B 对齐字符串，保持 '<base>_v3' 不变)
+      [28:p1]  m_Name (4B 对齐字符串，保持不变)
       [p1:p1+12] skeletonDataAsset PPtr (fileID int32 + pathID int64)
-      [p1+12:end] animationName (4B 对齐字符串，原为 '<base>_v3'，改为 '<base>')
+      [p1+12:end] animationName (4B 对齐字符串)
     """
-    if not promoted_map or len(raw) < 48 or raw[:12] != b"\x00" * 12:
+    if not rewrite_map:
         return None
-    m_name, after_name = _read_aligned_unity_str(raw, 28)
-    if not m_name or m_name not in promoted_map:
+    parsed = parse_animation_reference_raw(raw)
+    if parsed is None:
         return None
-    anim_offset = after_name + 12
-    anim_name, end_offset = _read_aligned_unity_str(raw, anim_offset)
-    if anim_name != m_name or end_offset != len(raw):
+    m_name, anim_name, anim_offset = parsed
+    if m_name not in rewrite_map or rewrite_map[m_name] == anim_name:
         return None
-    target_base = promoted_map[m_name]
-    return raw[:anim_offset] + _encode_aligned_unity_str(target_base)
+    return raw[:anim_offset] + _encode_aligned_unity_str(rewrite_map[m_name])
 
 
 # ---------------------------------------------------------------------------
@@ -465,10 +485,27 @@ def _promote_same_bundle_textures_and_sprites(env):
 
 
 def _clear_censor_clouds_and_patch_skels(env):
-    """处理包内所有 TextAsset（Spine .skel 动画提升 + CensorCloud JSON 迷雾清空）及关联 MonoBehaviour。"""
+    """先识别 _v3 动画引用，再选择保留或提升 .skel 动画名，并清空 CensorCloud。"""
     skel_patched = 0
     cloud_cleared = 0
     all_promoted = {}
+    animation_refs = []
+    v3_ref_upgrades = {}
+
+    for obj in env.objects:
+        if obj.type.name != "MonoBehaviour":
+            continue
+        raw_mb = obj.get_raw_data()
+        parsed = parse_animation_reference_raw(raw_mb)
+        if parsed is None:
+            continue
+        animation_refs.append((obj, raw_mb))
+        m_name, _anim_name, _anim_offset = parsed
+        if m_name.endswith("_v3"):
+            base = m_name[:-3]
+            if base:
+                v3_ref_upgrades[base] = m_name
+                v3_ref_upgrades[f"{base}_v1"] = m_name
 
     for obj in env.objects:
         if obj.type.name != "TextAsset":
@@ -481,9 +518,11 @@ def _clear_censor_clouds_and_patch_skels(env):
 
         raw = script.encode("utf-8", "surrogateescape")
 
-        # 1. Spine .skel 二进制骨骼
-        if name.lower().endswith((".skel", ".skel.bytes")) or (
-            len(raw) >= 32 and (b"4.2" in raw[8:20] or b"4.1" in raw[8:20])
+        # _v3 过场 prefab / 控制器依赖原始动画名，只有直接加载的骨骼包才重命名。
+        if not v3_ref_upgrades and (
+            name.lower().endswith((".skel", ".skel.bytes")) or (
+                len(raw) >= 32 and (b"4.2" in raw[8:20] or b"4.1" in raw[8:20])
+            )
         ):
             try:
                 new_raw, promoted = patch_skel_v3_animations(raw)
@@ -516,15 +555,12 @@ def _clear_censor_clouds_and_patch_skels(env):
                 cloud_cleared += 1
 
     anim_ref_patched = 0
-    if all_promoted:
-        for obj in env.objects:
-            if obj.type.name != "MonoBehaviour":
-                continue
-            raw_mb = obj.get_raw_data()
-            patched_mb = patch_animation_reference_raw(raw_mb, all_promoted)
-            if patched_mb is not None:
-                obj.set_raw_data(patched_mb)
-                anim_ref_patched += 1
+    rewrite_map = v3_ref_upgrades if v3_ref_upgrades else all_promoted
+    for obj, raw_mb in animation_refs:
+        patched_mb = patch_animation_reference_raw(raw_mb, rewrite_map)
+        if patched_mb is not None:
+            obj.set_raw_data(patched_mb)
+            anim_ref_patched += 1
 
     return skel_patched, anim_ref_patched, cloud_cleared
 
@@ -550,7 +586,7 @@ def apply_pc_exclusive_bundle(original_bundle_path, output_path, progress_callba
         redirected = _redirect_asset_bundle_container(env)
         tex_promoted = _promote_same_bundle_textures_and_sprites(env)
 
-        total_changes = skel_anims + redirected + tex_promoted + clouds
+        total_changes = skel_anims + anim_refs + redirected + tex_promoted + clouds
         if total_changes == 0:
             report("该资源包无需转换，已跳过")
             return True, "NOOP"

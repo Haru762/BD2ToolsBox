@@ -1,11 +1,14 @@
 package com.bd2toolsbox
 
 import android.annotation.SuppressLint
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.text.TextUtils
 import android.webkit.WebView
+import android.webkit.WebResourceRequest
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.bd2toolsbox.data.repository.PreviewCacheRepository
@@ -52,6 +55,16 @@ class SpinePreviewActivity : ComponentActivity() {
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor(previewBackground(isDarkTheme())))
             setContentView(this)
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean = handlePreviewNavigation(request?.url)
+
+                @Suppress("DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean =
+                    handlePreviewNavigation(url?.let { android.net.Uri.parse(it) })
+            }
             settings.apply {
                 javaScriptEnabled = true
                 allowFileAccess = true
@@ -96,6 +109,22 @@ class SpinePreviewActivity : ComponentActivity() {
             }
             loadPreview(pair.first, pair.second)
         }
+    }
+
+    private fun handlePreviewNavigation(url: android.net.Uri?): Boolean {
+        if (url?.scheme == "bd2preview") {
+            when (url.host ?: url.pathSegments.firstOrNull()) {
+                "close" -> finish()
+                "rotate" -> requestedOrientation =
+                    if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    }
+            }
+            return true
+        }
+        return url?.scheme != "file"
     }
 
     private fun readVersion(file: File): String? {

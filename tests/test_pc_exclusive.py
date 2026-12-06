@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -233,6 +234,53 @@ def _build_minimal_skel(version: str, slot_attachment_names: list[str], anim_nam
     return bytes(buf)
 
 
+def _unity_str(text: str) -> bytes:
+    encoded = text.encode("utf-8")
+    return struct.pack("<i", len(encoded)) + encoded + bytes(-len(encoded) % 4)
+
+
+def _build_animation_reference(m_name: str, anim_name: str | None = None, *,
+                               skel_file_id: int = 0, skel_path_id: int = 987654321) -> bytes:
+    header = (b"\x00" * 12) + struct.pack("<i", 1) + struct.pack("<iq", 0, 123456789)
+    skeleton = struct.pack("<iq", skel_file_id, skel_path_id)
+    return header + _unity_str(m_name) + skeleton + _unity_str(
+        m_name if anim_name is None else anim_name)
+
+
+def _read_animation_reference_names(raw: bytes) -> tuple[str | None, str | None]:
+    m_name, after_name = pc_exclusive._read_aligned_unity_str(raw, 28)
+    anim_name, _end = pc_exclusive._read_aligned_unity_str(raw, after_name + 12)
+    return m_name, anim_name
+
+
+class _FakeTextAsset:
+    def __init__(self, name: str, raw: bytes):
+        self.type = SimpleNamespace(name="TextAsset")
+        self.m_Name = name
+        self.m_Script = raw.decode("utf-8", "surrogateescape")
+        self.save_count = 0
+
+    def read(self):
+        return self
+
+    def save(self):
+        self.save_count += 1
+
+
+class _FakeMonoBehaviour:
+    def __init__(self, raw: bytes):
+        self.type = SimpleNamespace(name="MonoBehaviour")
+        self.raw = raw
+        self.save_count = 0
+
+    def get_raw_data(self):
+        return self.raw
+
+    def set_raw_data(self, raw: bytes):
+        self.raw = raw
+        self.save_count += 1
+
+
 class PcExclusiveEngineTest(unittest.TestCase):
 
     def test_skel_42_promotes_v3_without_double_swap_or_header_corruption(self):
@@ -336,11 +384,7 @@ class PcExclusiveEngineTest(unittest.TestCase):
                          [name for name, _, _ in pc_exclusive.animation_name_spans(patched)])
 
     def test_animation_reference_asset_rewrites_target_animation_keeping_asset_name(self):
-        header = (b"\x00" * 12) + struct.pack("<i", 1) + struct.pack("<iq", 0, 123456789)
-        m_name = pc_exclusive._encode_aligned_unity_str("A_cut_v3")
-        skel_pptr = struct.pack("<iq", 0, 987654321)
-        anim_name = pc_exclusive._encode_aligned_unity_str("A_cut_v3")
-        raw_mb = header + m_name + skel_pptr + anim_name
+        raw_mb = _build_animation_reference("A_cut_v3")
 
         patched = pc_exclusive.patch_animation_reference_raw(raw_mb, {"A_cut_v3": "A_cut"})
         self.assertIsNotNone(patched)
@@ -352,6 +396,156 @@ class PcExclusiveEngineTest(unittest.TestCase):
 
         # Unrelated MonoBehaviour must return None
         self.assertIsNone(pc_exclusive.patch_animation_reference_raw(raw_mb, {"other_v3": "other"}))
+
+    def test_animation_reference_parser_validates_layout_and_upgrades_base_and_v1_names(self):
+        cases = (
+            ("loop", "loop_v3"),
+            ("loop_B", "loop_B_v3"),
+            ("A_cut", "A_cut_v3"),
+            ("x", "x_v3"),
+            ("loop_v1", "loop_v3"),
+        )
+        rewrite_map = dict(cases)
+        for m_name, target in cases:
+            with self.subTest(m_name=m_name):
+                raw = _build_animation_reference(m_name)
+                parsed = pc_exclusive.parse_animation_reference_raw(raw)
+                self.assertIsNotNone(parsed)
+                self.assertEqual((m_name, m_name), parsed[:2])
+                _parsed_name, after_name = pc_exclusive._read_aligned_unity_str(raw, 28)
+                expected_padding = (-len(m_name.encode("utf-8"))) % 4
+                self.assertEqual(
+                    expected_padding,
+                    after_name - 28 - 4 - len(m_name.encode("utf-8")),
+                )
+                self.assertEqual(after_name + 12, parsed[2])
+
+                patched = pc_exclusive.patch_animation_reference_raw(raw, rewrite_map)
+                self.assertIsNotNone(patched)
+                self.assertEqual((m_name, target), _read_animation_reference_names(patched))
+
+    def test_animation_reference_parser_rejects_non_animation_and_malformed_behaviours(self):
+        control_playable = _build_animation_reference("ControlPlayableAsset", skel_path_id=0)
+        white_balance = _build_animation_reference(
+            "WhiteBalance", anim_name="white_balance", skel_path_id=123
+        )
+        invalid_header = bytearray(_build_animation_reference("loop"))
+        invalid_header[:12] = b"\x01" + bytes(11)
+        cases = {
+            "ControlPlayableAsset": control_playable,
+            "WhiteBalance": white_balance,
+            "empty m_Name": bytes(48),
+            "truncated skeleton PPtr": b"\x00" * 28 + _unity_str("abcdefghijklmnop"),
+            "zero skel path ID": _build_animation_reference("loop", skel_path_id=0),
+            "mismatched animation name": _build_animation_reference("loop", anim_name="other"),
+            "non-null GameObject PPtr": bytes(invalid_header),
+            "too short": _build_animation_reference("loop")[:47],
+        }
+        for label, raw in cases.items():
+            with self.subTest(behaviour=label):
+                self.assertIsNone(pc_exclusive.parse_animation_reference_raw(raw))
+                self.assertIsNone(
+                    pc_exclusive.patch_animation_reference_raw(raw, {"loop": "loop_v3"})
+                )
+
+    def test_animation_reference_patch_is_noop_when_target_matches_current_animation(self):
+        raw = _build_animation_reference("loop")
+        self.assertEqual(("loop", "loop"), _read_animation_reference_names(raw))
+        self.assertIsNone(pc_exclusive.patch_animation_reference_raw(raw, {"loop": "loop"}))
+
+    def test_cutscene_skeleton_bundle_preserves_skel_and_upgrades_base_references(self):
+        animations = [
+            "A_cut", "A_cut_v3", "B_cut", "B_cut_v3",
+            "loop", "loop_v3", "loop_1", "loop_1_v3",
+            "loop_2", "loop_2_v3", "loop_B", "loop_B_v3",
+            "cut_B_body", "cut_B_body_v3", "rail",
+        ]
+        raw_skel = _build_minimal_skel("4.2.43", [], animations)
+        skel = _FakeTextAsset("cutscene_char003502.skel", raw_skel)
+        cloud_json = _FakeTextAsset(
+            "cutscene_char003502_clouds",
+            b'{"skeletonName":"cutscene_char003502","clouds":[{"name":"cloud"}]}',
+        )
+        ref_names = (
+            "A_cut", "A_cut_v3", "B_cut", "B_cut_v3",
+            "loop", "loop_v1", "loop_v3", "loop_1", "loop_1_v3",
+            "loop_2", "loop_2_v3", "loop_B", "loop_B_v3",
+            "cut_B_body", "cut_B_body_v3", "rail",
+        )
+        refs = {name: _FakeMonoBehaviour(_build_animation_reference(name)) for name in ref_names}
+        text_objects = [SimpleNamespace(type=SimpleNamespace(name="TextAsset"), read=asset.read)
+                        for asset in (skel, cloud_json)]
+        mono_objects = [
+            SimpleNamespace(type=SimpleNamespace(name="MonoBehaviour"),
+                            get_raw_data=ref.get_raw_data, set_raw_data=ref.set_raw_data)
+            for ref in refs.values()
+        ]
+        env = SimpleNamespace(objects=text_objects + mono_objects)
+
+        with mock.patch.object(pc_exclusive, "patch_skel_v3_animations") as patch_skel:
+            skel_count, ref_count, cloud_count = pc_exclusive._clear_censor_clouds_and_patch_skels(env)
+
+        patch_skel.assert_not_called()
+        self.assertEqual(raw_skel, skel.m_Script.encode("utf-8", "surrogateescape"))
+        self.assertEqual(0, skel.save_count)
+        skel_tail = raw_skel[pc_exclusive.find_skel_animations_offset(raw_skel):]
+        for name in (
+            "loop_v3", "loop_1_v3", "loop_2_v3", "loop_B_v3",
+            "cut_B_body_v3", "A_cut_v3", "B_cut_v3",
+        ):
+            self.assertIn(_skel_str(name), skel_tail)
+
+        upgraded = {
+            "A_cut": "A_cut_v3",
+            "B_cut": "B_cut_v3",
+            "loop": "loop_v3",
+            "loop_v1": "loop_v3",
+            "loop_1": "loop_1_v3",
+            "loop_2": "loop_2_v3",
+            "loop_B": "loop_B_v3",
+            "cut_B_body": "cut_B_body_v3",
+        }
+        for name, target in upgraded.items():
+            with self.subTest(reference=name):
+                self.assertEqual((name, target), _read_animation_reference_names(refs[name].raw))
+
+        untouched = (
+            "A_cut_v3", "B_cut_v3", "loop_v3", "loop_1_v3",
+            "loop_2_v3", "loop_B_v3", "cut_B_body_v3", "rail",
+        )
+        for name in untouched:
+            with self.subTest(reference=name):
+                parsed = pc_exclusive.parse_animation_reference_raw(refs[name].raw)
+                self.assertEqual((name, name), parsed[:2])
+                self.assertEqual(0, refs[name].save_count)
+
+        self.assertEqual((0, len(upgraded), 1), (skel_count, ref_count, cloud_count))
+        for name in upgraded:
+            self.assertEqual(1, refs[name].save_count)
+        self.assertEqual(1, cloud_json.save_count)
+        self.assertEqual('{"skeletonName":"cutscene_char003502","clouds":[]}',
+                         cloud_json.m_Script)
+
+    def test_standing_and_dating_skel_bundles_still_promote_v3_animations(self):
+        for asset_name in ("char003502.skel", "illust_dating12.skel"):
+            with self.subTest(asset_name=asset_name):
+                raw_skel = _build_minimal_skel(
+                    "4.2.43", [], ["idle", "idle_v3", "motion", "motion_v3"]
+                )
+                skel = _FakeTextAsset(asset_name, raw_skel)
+                env = SimpleNamespace(objects=[
+                    SimpleNamespace(type=SimpleNamespace(name="TextAsset"), read=skel.read),
+                ])
+
+                counts = pc_exclusive._clear_censor_clouds_and_patch_skels(env)
+
+                self.assertEqual((2, 0, 0), counts)
+                animations = [
+                    name for name, _, _ in pc_exclusive.animation_name_spans(
+                        skel.m_Script.encode("utf-8", "surrogateescape")
+                    )
+                ]
+                self.assertEqual(["idle_v0", "idle", "motion_v0", "motion"], animations)
 
     def test_catalog_parser_preserves_cutscene_and_skel_precedence_for_240_layout(self):
         # Verify segment-first matching on 2.40 CutScenes/Character/CharXXXXXX/... paths
@@ -380,6 +574,35 @@ class PcExclusiveEngineTest(unittest.TestCase):
             )
             self.assertFalse(ok)
             self.assertIn("不存在", msg)
+
+    def test_apply_pc_exclusive_bundle_saves_when_only_animation_references_change(self):
+        base = _FakeMonoBehaviour(_build_animation_reference("loop"))
+        v3 = _FakeMonoBehaviour(_build_animation_reference("loop_v3"))
+        objects = [
+            SimpleNamespace(type=SimpleNamespace(name="MonoBehaviour"),
+                            get_raw_data=ref.get_raw_data, set_raw_data=ref.set_raw_data)
+            for ref in (base, v3)
+        ]
+        env = SimpleNamespace(
+            objects=objects,
+            file=SimpleNamespace(save=mock.Mock(side_effect=lambda file_obj, packer: file_obj.write(b"bundle"))),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            original = os.path.join(tmp, "original.bundle")
+            output = os.path.join(tmp, "out", "__data")
+            with open(original, "wb") as f:
+                f.write(b"original")
+            with (mock.patch.object(pc_exclusive.UnityPy, "load", return_value=env),
+                  mock.patch.object(pc_exclusive, "_validate_unityfs_header",
+                                    return_value=(True, ""))):
+                ok, summary = pc_exclusive.apply_pc_exclusive_bundle(original, output)
+
+            self.assertTrue(ok, summary)
+            self.assertIn("anim_refs=1", summary)
+            with open(output, "rb") as f:
+                self.assertEqual(b"bundle", f.read())
+            env.file.save.assert_called_once()
 
 
 if __name__ == "__main__":

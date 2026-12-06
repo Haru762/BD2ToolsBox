@@ -116,6 +116,85 @@
         });
     }
 
+    function computeFraming(skeleton, fallbackW, fallbackH) {
+        const matteRe = /^(?:b_)?bg_black\d*$|^black\d*$|(?:^|[_ -])(?:letterbox|black_mask|curtain)\d*(?:$|[_ -])/i;
+        const sceneryRe = /^(?:[bs]_)?bg(?:\d+|_|$)|^(?:sky|city|doro|tree|building|cloud|water|lamp|lamap|silhouette_bg|silhouette_light)(?:$|[_ \d(-])/i;
+        const stripTag = s => String(s || '').replace(/_noneblack\d*$/i, '').trim();
+
+        const all = [];
+        const drawOrder = (skeleton && skeleton.drawOrder) || [];
+        for (const slot of drawOrder) {
+            if (!slot || (slot.bone && slot.bone.active === false)) continue;
+            if (slot.color && slot.color.a <= 0.01) continue;
+            const att = typeof slot.getAttachment === 'function' ? slot.getAttachment() : slot.attachment;
+            if (!att || typeof att.computeWorldVertices !== 'function') continue;
+            if ('endSlot' in att) continue;
+            let v;
+            try {
+                if (typeof att.worldVerticesLength === 'number') {
+                    v = new Float32Array(att.worldVerticesLength);
+                    att.computeWorldVertices(slot, 0, v.length, v, 0, 2);
+                } else {
+                    v = new Float32Array(8);
+                    att.computeWorldVertices(slot, v, 0, 2);
+                }
+            } catch (_) {
+                continue;
+            }
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            for (let i = 0; i < v.length; i += 2) {
+                const x = v[i], y = v[i + 1];
+                if (Number.isFinite(x) && Number.isFinite(y)) {
+                    if (x < x0) x0 = x;
+                    if (x > x1) x1 = x;
+                    if (y < y0) y0 = y;
+                    if (y > y1) y1 = y;
+                }
+            }
+            if (!(x1 > x0 && y1 > y0)) continue;
+            const slotClean = stripTag(slot.data && slot.data.name);
+            const attClean = stripTag(att.name);
+            all.push({
+                slotClean, attClean, x0, y0, x1, y1,
+                w: x1 - x0, h: y1 - y0,
+                cx: (x0 + x1) / 2, cy: (y0 + y1) / 2,
+            });
+        }
+
+        const union = list => {
+            if (!list.length) {
+                const w = Math.max(1, fallbackW || 1000);
+                const h = Math.max(1, fallbackH || 1000);
+                return { cx: 0, cy: 0, w, h };
+            }
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            for (const b of list) {
+                if (b.x0 < x0) x0 = b.x0;
+                if (b.x1 > x1) x1 = b.x1;
+                if (b.y0 < y0) y0 = b.y0;
+                if (b.y1 > y1) y1 = b.y1;
+            }
+            const rawW = Math.max(1, x1 - x0);
+            const rawH = Math.max(1, y1 - y0);
+            return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, w: rawW * 1.06, h: rawH * 1.06 };
+        };
+
+        const nonMatte = all.filter(b => !matteRe.test(b.slotClean) && !matteRe.test(b.attClean));
+        const onStage = nonMatte.filter(b =>
+            Math.max(b.w, b.h) <= 5500 &&
+            b.x1 >= -2600 && b.x0 <= 2600 && b.y1 >= -3400 && b.y0 <= 3400
+        );
+        const sceneList = onStage.length ? onStage : (nonMatte.length ? nonMatte : all);
+        const scene = union(sceneList);
+
+        const subjectCandidates = sceneList.filter(b =>
+            !sceneryRe.test(b.slotClean) && !sceneryRe.test(b.attClean) &&
+            !(b.w > 2800 && b.h > 2400)
+        );
+        const subject = subjectCandidates.length >= 5 ? union(subjectCandidates) : scene;
+        return { subject, scene };
+    }
+
     const zoom = element('zoom');
     const speed = element('speed');
     const mix = element('default-mix');
@@ -126,7 +205,7 @@
 
     function controls(viewer) {
         const updateZoom = value => {
-            camera.zoom = Math.max(0.1, Math.min(5, value));
+            camera.zoom = Math.max(0.1, Math.min(15, value));
             zoom.value = Math.round(camera.zoom * 100);
             element('zoom-show').textContent = zoom.value + '%';
         };
@@ -153,7 +232,29 @@
             updateSpeed();
         });
 
+        let framingMode = 'subject';
+        const framingButton = element('framing-mode');
+        const updateFramingLabel = () => {
+            framingButton.textContent = framingMode === 'subject' ? '视角：角色' : '视角：全景';
+        };
+        framingButton.addEventListener('click', () => {
+            framingMode = framingMode === 'subject' ? 'scene' : 'subject';
+            camera.x = camera.y = 0;
+            updateZoom(1);
+            updateFramingLabel();
+            viewer.reframe(framingMode);
+        });
+        element('close-preview').addEventListener('click', () => {
+            window.location.href = 'bd2preview://close';
+        });
+        element('rotate-screen').addEventListener('click', () => {
+            window.location.href = 'bd2preview://rotate';
+        });
+        updateFramingLabel();
+
         const pointers = new Map();
+        const tapStarts = new Map();
+        let lastTap = null;
         const canvas = viewer.canvas;
         const clampZoomAt = (factor, x, y, dx = 0, dy = 0) => {
             const oldZoom = camera.zoom;
@@ -165,14 +266,54 @@
             camera.x = ax + (camera.x - ax) * ratio + dx;
             camera.y = ay + (camera.y - ay) * ratio + dy;
         };
+        const quickZoomAt = (x, y) => {
+            const target = Math.abs(camera.zoom - 1) <= Math.abs(camera.zoom - 2.5) ? 2.5 : 1;
+            clampZoomAt(target / camera.zoom, x, y);
+        };
         canvas.addEventListener('pointerdown', event => {
             if (pointers.size === 2) return;
+            if (pointers.size === 0) {
+                tapStarts.set(event.pointerId, {
+                    x: event.clientX, y: event.clientY, time: Date.now(),
+                });
+            } else {
+                tapStarts.clear();
+                lastTap = null;
+            }
             pointers.set(event.pointerId, event);
             canvas.setPointerCapture(event.pointerId);
         });
-        for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-            canvas.addEventListener(name, event => pointers.delete(event.pointerId));
-        }
+        canvas.addEventListener('pointerup', event => {
+            const start = tapStarts.get(event.pointerId);
+            const now = Date.now();
+            const isTap = start && pointers.size === 1 && now - start.time <= 280 &&
+                Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 28;
+            if (isTap) {
+                if (lastTap && now - lastTap.time <= 280 &&
+                    Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) <= 28) {
+                    quickZoomAt(event.clientX, event.clientY);
+                    lastTap = null;
+                } else {
+                    lastTap = { x: event.clientX, y: event.clientY, time: now };
+                }
+            } else {
+                lastTap = null;
+            }
+            tapStarts.delete(event.pointerId);
+            pointers.delete(event.pointerId);
+        });
+        canvas.addEventListener('pointercancel', event => {
+            tapStarts.delete(event.pointerId);
+            pointers.delete(event.pointerId);
+            lastTap = null;
+        });
+        canvas.addEventListener('lostpointercapture', event => {
+            if (pointers.has(event.pointerId)) {
+                tapStarts.delete(event.pointerId);
+                pointers.delete(event.pointerId);
+                lastTap = null;
+            }
+        });
         canvas.addEventListener('pointermove', event => {
             const before = pointers.get(event.pointerId);
             if (!before) return;
@@ -196,16 +337,24 @@
         }, { passive: false });
 
         const data = viewer.data;
-        const setSkin = name => {
-            viewer.skeleton.setSkinByName(name);
-            viewer.skeleton.setSlotsToSetupPose();
+        let activeSkin = (data.defaultSkin || data.skins[0])?.name || null;
+        let activeAnim = data.animations[0]?.name || null;
+        const applyActivePose = () => {
+            viewer.applyPose(activeSkin, activeAnim);
+            viewer.reframe(framingMode);
         };
-        const play = name => viewer.state.setAnimation(0, name, true);
-        const defaultSkin = data.defaultSkin || data.skins[0];
-        if (defaultSkin) setSkin(defaultSkin.name);
-        addOptions(element('skins'), 'skin', data.skins, setSkin, defaultSkin);
-        if (data.animations.length) play(data.animations[0].name);
-        addOptions(element('animations'), 'animation', data.animations, play, data.animations[0]);
+        const setSkin = name => {
+            activeSkin = name;
+            applyActivePose();
+        };
+        const play = name => {
+            activeAnim = name;
+            applyActivePose();
+        };
+        applyActivePose();
+        addOptions(element('skins'), 'skin', data.skins, setSkin, data.skins.find(skin => skin.name === activeSkin));
+        addOptions(element('animations'), 'animation', data.animations, play,
+            data.animations.find(animation => animation.name === activeAnim));
     }
 
     function addOptions(list, group, items, onSelect, selected) {
@@ -232,7 +381,7 @@
     }
 
     function fit(width, height, boundsWidth, boundsHeight) {
-        return Math.min(1, (width * 0.9) / Math.max(1, boundsWidth), (height * 0.9) / Math.max(1, boundsHeight));
+        return Math.min(4, (width * 0.92) / Math.max(1, boundsWidth), (height * 0.92) / Math.max(1, boundsHeight));
     }
 
     async function pixiViewer(model, json, atlasText, atlasDir, pages) {
@@ -255,24 +404,57 @@
         const data = parser.readSkeletonData(atlas, model);
         const actor = new spine.Spine(data);
         actor.update(0);
-        const bounds = actor.getLocalBounds();
         const app = new pixi.Application({
             antialias: true, autoDensity: true, backgroundAlpha: 0,
             resolution: Math.min(2, window.devicePixelRatio || 1),
         });
         scene.appendChild(app.view);
         app.stage.addChild(actor);
-        actor.pivot.set(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+        let frame = {
+            cx: 0, cy: 0,
+            w: Math.max(1, data.width || 1000),
+            h: Math.max(1, data.height || 1000),
+        };
         app.ticker.add(() => {
             const width = Math.max(1, scene.clientWidth);
             const height = Math.max(1, scene.clientHeight);
             if (app.screen.width !== width || app.screen.height !== height) app.renderer.resize(width, height);
             actor.position.set(width / 2 + camera.x, height / 2 + camera.y);
-            actor.scale.set(fit(width, height, bounds.width, bounds.height) * camera.zoom);
+            actor.scale.set(fit(width, height, frame.w, frame.h) * camera.zoom);
         });
+        const skeleton = actor.skeleton;
+        const state = actor.state;
         return {
-            canvas: app.view, data, skeleton: actor.skeleton, state: actor.state,
-            setSpeed(value) { actor.state.timeScale = value; },
+            canvas: app.view, data, skeleton, state,
+            applyPose(skinName, animName) {
+                resetSkeletonPose(skeleton);
+                state.clearTracks();
+                if (skinName) {
+                    skeleton.setSkinByName(skinName);
+                    skeleton.setSlotsToSetupPose();
+                }
+                if (animName) state.setAnimation(0, animName, true);
+                actor.update(0);
+            },
+            reframe(mode) {
+                const frames = computeFraming(skeleton, data.width, data.height);
+                const selected = frames[mode] || frames.subject;
+                if (selected && Number.isFinite(selected.cx) && Number.isFinite(selected.cy) &&
+                    Number.isFinite(selected.w) && selected.w > 0 &&
+                    Number.isFinite(selected.h) && selected.h > 0) {
+                    frame = selected;
+                } else {
+                    const bounds = actor.getLocalBounds();
+                    frame = {
+                        cx: bounds.x + bounds.width / 2,
+                        cy: bounds.y + bounds.height / 2,
+                        w: Math.max(1, bounds.width),
+                        h: Math.max(1, bounds.height),
+                    };
+                }
+                actor.pivot.set(frame.cx, frame.cy);
+            },
+            setSpeed(value) { state.timeScale = value; },
             setAlpha(mode) {
                 textures.forEach((texture, name) => {
                     const usePma = mode === 'auto' ? pages.get(name).pma : mode === 'on';
@@ -312,13 +494,10 @@
         const data = parser.readSkeletonData(model);
         const skeleton = new spine.Skeleton(data);
         const state = new spine.AnimationState(new spine.AnimationStateData(data));
-        skeleton.updateWorldTransform(spine.Physics.reset);
-        const offset = new spine.Vector2();
-        const size = new spine.Vector2();
-        skeleton.getBounds(offset, size, []);
-        const hasBounds = Number.isFinite(offset.x) && Number.isFinite(offset.y) && size.x > 0 && size.y > 0;
-        const centerX = hasBounds ? offset.x + size.x / 2 : 0;
-        const centerY = hasBounds ? offset.y + size.y / 2 : 0;
+        let centerX = 0;
+        let centerY = 0;
+        let boundsW = Math.max(1, data.width || 1000);
+        let boundsH = Math.max(1, data.height || 1000);
         let usePma = hasPma;
         let rate = 1;
         let last = 0;
@@ -335,8 +514,7 @@
                 skeleton.updateWorldTransform(delta ? spine.Physics.update : spine.Physics.pose);
                 renderer.resize(spine.ResizeMode.Expand);
                 const cam = renderer.camera;
-                const useScale = fit(width, height, hasBounds ? size.x : data.width || 1,
-                    hasBounds ? size.y : data.height || 1) * camera.zoom;
+                const useScale = fit(width, height, boundsW, boundsH) * camera.zoom;
                 const unitsPerPixel = cam.viewportWidth / width;
                 cam.zoom = unitsPerPixel / useScale;
                 cam.position.set(centerX - camera.x / useScale, centerY + camera.y / useScale, 0);
@@ -356,9 +534,42 @@
         requestAnimationFrame(renderFrame);
         return {
             canvas, data, skeleton, state,
+            applyPose(skinName, animName) {
+                resetSkeletonPose(skeleton);
+                state.clearTracks();
+                if (skinName) {
+                    skeleton.setSkinByName(skinName);
+                    skeleton.setSlotsToSetupPose();
+                }
+                if (animName) state.setAnimation(0, animName, true);
+                state.update(0);
+                state.apply(skeleton);
+                skeleton.updateWorldTransform(spine.Physics.reset);
+            },
+            reframe(mode) {
+                const frames = computeFraming(skeleton, data.width, data.height);
+                const frame = frames[mode] || frames.subject;
+                if (frame && Number.isFinite(frame.cx) && Number.isFinite(frame.cy) &&
+                    Number.isFinite(frame.w) && frame.w > 0 &&
+                    Number.isFinite(frame.h) && frame.h > 0) {
+                    centerX = frame.cx;
+                    centerY = frame.cy;
+                    boundsW = frame.w;
+                    boundsH = frame.h;
+                }
+            },
             setSpeed(value) { rate = value; },
             setAlpha(mode) { usePma = mode === 'auto' ? hasPma : mode === 'on'; },
         };
+    }
+
+    function resetSkeletonPose(skeleton) {
+        if (typeof skeleton.setToSetupPose === 'function') {
+            skeleton.setToSetupPose();
+        } else {
+            skeleton.setBonesToSetupPose();
+            skeleton.setSlotsToSetupPose();
+        }
     }
 
     function fail(error) {

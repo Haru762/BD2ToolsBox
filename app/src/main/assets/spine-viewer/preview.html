@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <title>Spine Preview</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Spine 动画预览</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file:; style-src file:; connect-src file:; img-src file: data: blob:; base-uri 'none'">
     <!-- Proprietary Spine runtimes are downloaded separately by SpineRuntimeRepository. -->
     <script defer src="./preview_renderer.js"></script>
@@ -11,62 +11,67 @@
 </head>
 <body>
 <main id="main" class="side-collapsed">
+    <div id="quick-bar" role="toolbar" aria-label="快速操作">
+        <button id="close-preview" type="button">返回</button>
+        <button id="framing-mode" type="button">聚焦角色</button>
+        <button id="rotate-screen" type="button">横竖屏</button>
+    </div>
     <div id="scene">
-        <p id="status" role="status">Loading Spine preview...</p>
+        <p id="status" role="status">正在加载 Spine 预览…</p>
         <div id="resolution">
             <div>Width: <span id="resolution-width"></span>px</div>
             <div>Height: <span id="resolution-height"></span>px</div>
         </div>
     </div>
-    <button id="toggle-button" aria-label="Playback controls" aria-controls="side"></button>
+    <button id="toggle-button" aria-label="显示或隐藏控制面板" aria-controls="side"></button>
     <div id="side">
         <div class="control-group">
-            <div class="control-group-title">Playback</div>
+            <div class="control-group-title">缩放</div>
             <div class="row">
-                <label for="zoom">Zoom</label>
-                <input type="range" id="zoom" value="100" min="10" max="500" step="1">
+                <label for="zoom">缩放</label>
+                <input type="range" id="zoom" value="100" min="10" max="1500" step="1">
                 <span id="zoom-show" class="option-value">100%</span>
             </div>
             <div class="row">
-                <label for="speed">Speed</label>
+                <label for="speed">倍速</label>
                 <input type="range" id="speed" value="1" min="0" max="5" step="0.01">
                 <span id="speed-show" class="option-value">1.00x</span>
             </div>
             <div class="row">
-                <label for="default-mix">Mix</label>
+                <label for="default-mix">混合过渡</label>
                 <input type="range" id="default-mix" value="0" min="0" max="2" step="0.1">
                 <span id="default-mix-show" class="option-value">0.0s</span>
             </div>
         </div>
 
         <div class="control-group">
-            <div class="control-group-title">Scene</div>
+            <div class="control-group-title">画面与操作</div>
             <div class="row">
-                <label for="colorInput">Background</label>
+                <label for="colorInput">背景颜色</label>
                 <input type="color" id="colorInput" value="#1a1a1a">
             </div>
             <div class="row">
-                <label for="pma">Premultiplied alpha</label>
+                <label for="pma">预乘透明</label>
                 <select id="pma">
-                    <option value="auto">Atlas default</option>
-                    <option value="on">On</option>
-                    <option value="off">Off</option>
+                    <option value="auto">自动（图集默认）</option>
+                    <option value="on">开启</option>
+                    <option value="off">关闭</option>
                 </select>
             </div>
             <div class="row scene-actions">
-                <button id="reset-position">Reset Position</button>
-                <button id="pause-animation">Pause/Play</button>
-                <button id="reset-zoom">Reset Zoom</button>
+                <button id="reset-position">重置位置</button>
+                <button id="pause-animation">暂停 / 播放</button>
+                <button id="reset-zoom">重置缩放</button>
             </div>
         </div>
 
         <div class="control-group">
-            <div class="control-group-title">Skins</div>
+            <div class="control-group-title">皮肤</div>
             <ol class="list" id="skins"></ol>
         </div>
 
         <div class="control-group animation-controls">
-            <div class="control-group-title">Animations</div>
+            <div class="control-group-title">动画列表</div>
             <ol class="list" id="animations"></ol>
         </div>
     </div>
