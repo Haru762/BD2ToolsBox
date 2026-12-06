@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.data.model.InstallJob
 import com.bd2toolsbox.data.model.JobStatus
+import com.bd2toolsbox.data.model.readableTitle
 
 private val CompactRowShape = RoundedCornerShape(16.dp)
 
@@ -65,9 +66,11 @@ fun SelectionRow(label: String, value: String, onClick: () -> Unit) {
     }
 }
 
-/** 转换/装入弹层里的一条任务：状态图标 + 进度消息 + 进行中的进度条。 */
+fun formatInstallJobTitle(installJob: InstallJob): String = installJob.readableTitle()
+
+/** 转换/装入弹层里的一条任务：可读名称、进度与可选的队列操作。 */
 @Composable
-fun InstallJobRow(installJob: InstallJob) {
+fun InstallJobRow(installJob: InstallJob, trailing: (@Composable () -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val status = installJob.status
     val (statusIcon, progressMessage) = when (status) {
@@ -106,11 +109,13 @@ fun InstallJobRow(installJob: InstallJob) {
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    "目标：${installJob.job.hashedName.take(12)}...",
-                    style = MaterialTheme.typography.labelLarge
+                    formatInstallJobTitle(installJob),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    progressMessage,
+                    "包 ${installJob.job.hashedName.take(10)}… · $progressMessage",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
                 )
@@ -122,6 +127,7 @@ fun InstallJobRow(installJob: InstallJob) {
                     )
                 }
             }
+            trailing?.invoke()
         }
     }
 }

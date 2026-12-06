@@ -107,11 +107,19 @@ private fun Modifier.guideCanvas(): Modifier {
 /**
  * GameKee 站内阅读器。窄屏将分类树作为单独页面，宽屏保留分类与文章双栏。
  */
+@Composable
+fun GuideScreen(viewModel: GuideViewModel, onOpenSettings: (() -> Unit)? = null) = GuideScreen(
+    viewModel = viewModel,
+    onOpenSettings = onOpenSettings,
+    taskCenterAction = null
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GuideScreen(
     viewModel: GuideViewModel,
-    onOpenSettings: (() -> Unit)? = null
+    onOpenSettings: (() -> Unit)?,
+    taskCenterAction: (@Composable () -> Unit)? = null
 ) {
     LaunchedEffect(Unit) { viewModel.initialize() }
 
@@ -337,6 +345,7 @@ fun GuideScreen(
                             .onSizeChanged { treeHeaderHeightPx = it.height },
                         onBack = { treePane = false },
                         onOpenSettings = onOpenSettings,
+                        taskCenterAction = taskCenterAction,
                     )
                 } else {
                     GuideFilterBar(
@@ -364,6 +373,7 @@ fun GuideScreen(
                             viewModel.setSearchActive(!searchActive)
                         },
                         onOpenSettings = onOpenSettings,
+                        taskCenterAction = taskCenterAction,
                         onParent = {
                             if (parentCategory == null) selectRecent()
                             else selectCategory(parentCategory)
@@ -402,6 +412,7 @@ private fun GuideTreeHeader(
     modifier: Modifier,
     onBack: () -> Unit,
     onOpenSettings: (() -> Unit)?,
+    taskCenterAction: (@Composable () -> Unit)? = null,
 ) {
     LiquidGlassCard(
         modifier = modifier,
@@ -418,6 +429,7 @@ private fun GuideTreeHeader(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
             )
+            taskCenterAction?.invoke()
             if (onOpenSettings != null) GuideSettingsButton(onOpenSettings)
         }
     }
@@ -440,7 +452,8 @@ private fun GuideFilterBar(
     onToggleSearch: () -> Unit,
     onOpenSettings: (() -> Unit)?,
     onParent: () -> Unit,
-    onSelect: (GuideCategory) -> Unit
+    onSelect: (GuideCategory) -> Unit,
+    taskCenterAction: (@Composable () -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
     LiquidGlassCard(
@@ -479,7 +492,7 @@ private fun GuideFilterBar(
                     }
                 }
             }
-            IconButton(onClick = onToggleSearch, modifier = Modifier.size(48.dp)) {
+            IconButton(onClick = onToggleSearch, modifier = Modifier.size(42.dp)) {
                 Icon(
                     if (searchActive) Icons.Default.Close else Icons.Default.Search,
                     contentDescription = if (searchActive) "退出搜索" else "搜索攻略",
@@ -487,6 +500,7 @@ private fun GuideFilterBar(
                     modifier = Modifier.size(20.dp)
                 )
             }
+            taskCenterAction?.invoke()
             if (onOpenSettings != null) GuideSettingsButton(onOpenSettings)
         }
     }
@@ -494,7 +508,7 @@ private fun GuideFilterBar(
 
 @Composable
 private fun GuideSettingsButton(onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+    IconButton(onClick = onClick, modifier = Modifier.size(42.dp)) {
         Icon(
             Icons.Default.Settings,
             contentDescription = "设置",

@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -79,8 +80,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bd2toolsbox.data.model.BundleScanState
+import com.bd2toolsbox.data.model.JobStatus
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.PreviewState
+import com.bd2toolsbox.data.model.UninstallState
 import com.bd2toolsbox.feature.cdk.CdkViewModel
 import com.bd2toolsbox.feature.update.UpdateViewModel
 import com.bd2toolsbox.ui.components.GlassBackdropHost
@@ -250,10 +253,41 @@ fun AppRoot(
                 val modSourceDirs by viewModel.modSourceDirs.collectAsStateWithLifecycle()
                 val pcExclusiveActiveCount by viewModel.pcExclusiveActiveCount.collectAsStateWithLifecycle()
 
-                // T43：进行中任务的「收起」开关与进度源，供弹窗和重开横幅共用。
+                // 顶栏、角色页和任务中心共用同一份实时进度。
+                val showTaskCenter by viewModel.showTaskCenter.collectAsStateWithLifecycle()
+                val installJobs by viewModel.installJobs.collectAsStateWithLifecycle()
+                val finalResult by viewModel.finalInstallResult.collectAsStateWithLifecycle()
+                val moveState by viewModel.moveState.collectAsStateWithLifecycle()
+                val isConversionQueueOpen by viewModel.isConversionQueueOpen.collectAsStateWithLifecycle()
+                val uninstallState by viewModel.uninstallState.collectAsStateWithLifecycle()
+                val modScanProgress by viewModel.modScanProgress.collectAsStateWithLifecycle()
                 val prepackProgress by viewModel.prepackProgress.collectAsStateWithLifecycle()
                 val previewState by viewModel.previewState.collectAsStateWithLifecycle()
                 val bundleScanState by viewModel.bundleScanState.collectAsStateWithLifecycle()
+                val taskSummary = rememberTaskCenterSummary(
+                    installJobs = installJobs,
+                    finalResult = finalResult,
+                    moveState = moveState,
+                    uninstallState = uninstallState,
+                    bundleScanState = bundleScanState,
+                    prepackProgress = prepackProgress,
+                    modScanProgress = modScanProgress,
+                    previewState = previewState
+                )
+                val queuedModUris = remember(installJobs) {
+                    installJobs.asSequence()
+                        .filter { it.status is JobStatus.Pending || it.status is JobStatus.Downloading || it.status is JobStatus.Installing }
+                        .flatMap { it.job.modsToInstall.asSequence() }
+                        .map { it.uri.toString() }
+                        .toSet()
+                }
+                val queuedTargetHashes = remember(installJobs) {
+                    installJobs.asSequence()
+                        .filter { it.status is JobStatus.Pending || it.status is JobStatus.Downloading || it.status is JobStatus.Installing }
+                        .filter { it.job.modsToInstall.isEmpty() }
+                        .map { it.job.hashedName }
+                        .toSet()
+                }
                 var prepackHidden by rememberSaveable { mutableStateOf(false) }
                 var previewHidden by rememberSaveable { mutableStateOf(false) }
                 var bundleScanHidden by rememberSaveable { mutableStateOf(false) }
@@ -315,7 +349,17 @@ fun AppRoot(
                                 .imePadding()
                             Box(Modifier.fillMaxSize().then(sceneInsets).consumeWindowInsets(chromePadding)) {
                                 when (nav.tab) {
-                                    TopLevelTab.GUIDES -> GuideScreen(guideViewModel, onOpenSettings = openSettings)
+                                    TopLevelTab.GUIDES -> GuideScreen(
+                                        guideViewModel,
+                                        onOpenSettings = openSettings,
+                                        taskCenterAction = {
+                                            TaskCenterTopButton(
+                                                summary = taskSummary,
+                                                showLabel = false,
+                                                onClick = viewModel::openTaskCenter
+                                            )
+                                        }
+                                    )
                                     TopLevelTab.CDK -> CdkScreen(cdkViewModel)
                                     TopLevelTab.MODS -> Column(modifier = Modifier.fillMaxSize()) {
                                         val allMods by viewModel.modsList.collectAsStateWithLifecycle()
@@ -415,7 +459,13 @@ fun AppRoot(
                                 ) {
                                     when (nav.tab) {
                                         TopLevelTab.GUIDES -> Unit // GuideScreen owns its browse header.
-                                        TopLevelTab.CDK -> AppTopBar { PageTopBar(onSettings = openSettings) }
+                                        TopLevelTab.CDK -> AppTopBar {
+                                            PageTopBar(
+                                                onSettings = openSettings,
+                                                taskSummary = taskSummary,
+                                                onOpenTaskCenter = viewModel::openTaskCenter
+                                            )
+                                        }
                                         TopLevelTab.MODS -> AppTopBar {
                                             ModsTopBar(
                                                 viewModel = viewModel,
@@ -427,6 +477,7 @@ fun AppRoot(
                                                 onAddFolder = { modSourceDirLauncher.launch(Unit) },
                                                 onManageFolders = { showDirsManage = true },
                                                 onRescan = { viewModel.rescanAllModSources() },
+                                                taskSummary = taskSummary,
                                                 pcExclusiveActiveCount = pcExclusiveActiveCount,
                                                 onOpenPcExclusive = {
                                                     ensureNotificationPermission()
@@ -462,13 +513,11 @@ fun AppRoot(
                                     if (hiddenTaskTitle != null) {
                                         TaskProgressPanel(
                                             title = hiddenTaskTitle,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                                .clickable(onClickLabel = "后台任务中心", onClick = viewModel::openTaskCenter),
                                             collapsed = true,
-                                            onToggleCollapse = {
-                                                bundleScanHidden = false
-                                                prepackHidden = false
-                                                previewHidden = false
-                                            }
+                                            onToggleCollapse = viewModel::openTaskCenter
                                         )
                                     }
                                 }
@@ -499,12 +548,10 @@ fun AppRoot(
                         entries = skins,
                         onPreview = { mod -> viewModel.prepareAndShowPreview(context, mod) },
                         onInstall = { e ->
-                            openedCharacter = null
                             ensureNotificationPermission()
                             viewModel.installSingle(context, e.converted, e.source)
                         },
                         onInstallBatch = { picked ->
-                            openedCharacter = null
                             ensureNotificationPermission()
                             // 和列表页的 FAB 同一套判断：全是已转换产物就直拷进游戏目录，
                             // 只要掺了 PC 源就整批走转换 —— 那条路本来就会复用已有产物。
@@ -525,7 +572,11 @@ fun AppRoot(
                             openedCharacter = null
                             removeSkinTarget = entry
                             removeModTarget = entry.primary
-                        }
+                        },
+                        queuedModUris = queuedModUris,
+                        queuedTargetHashes = queuedTargetHashes,
+                        activeTaskLabel = taskSummary.shortStatus.takeIf { taskSummary.isRunning || taskSummary.needsAttention },
+                        onOpenTaskCenter = { viewModel.openTaskCenter() }
                     )
                 }
 
@@ -637,7 +688,7 @@ fun AppRoot(
                     if (prepackProgress == null) prepackHidden = false
                 }
                 PrepackProgressDialog(
-                    progress = if (prepackHidden) null else prepackProgress,
+                    progress = if (prepackHidden || showTaskCenter) null else prepackProgress,
                     onCancel = { viewModel.cancelPrepack() },
                     onHide = { prepackHidden = true }
                 )
@@ -717,30 +768,27 @@ fun AppRoot(
                     if (previewState !is PreviewState.Preparing) previewHidden = false
                 }
                 PreviewProgressDialog(
-                    state = if (previewHidden) PreviewState.Idle else previewState,
+                    state = if (previewHidden || showTaskCenter) PreviewState.Idle else previewState,
                     onDismiss = { viewModel.dismissPreviewState() },
                     onHide = { previewHidden = true }
                 )
 
                 val showInstallDialog by viewModel.showInstallDialog.collectAsStateWithLifecycle()
-                val moveState by viewModel.moveState.collectAsStateWithLifecycle()
 
-                if (showInstallDialog) {
-                    val installJobs by viewModel.installJobs.collectAsStateWithLifecycle()
-                    val finalResult by viewModel.finalInstallResult.collectAsStateWithLifecycle()
+                if (showInstallDialog && !showTaskCenter) {
                     ParallelInstallDialog(
                         installJobs = installJobs,
                         finalResult = finalResult,
                         moveState = moveState,
                         onMoveToGame = { viewModel.moveFilesToGame() },
                         onRecheckShizuku = { handoffs.recheckShizuku() },
-                        onDismiss = { viewModel.closeInstallDialog() }
+                        onDismiss = { viewModel.closeInstallDialog() },
+                        onHideToBackground = { viewModel.hideInstallDialog() }
                     )
                 }
 
-                val uninstallState by viewModel.uninstallState.collectAsStateWithLifecycle()
                 UninstallDialog(
-                    state = uninstallState,
+                    state = if (showTaskCenter) UninstallState.Idle else uninstallState,
                     moveState = moveState,
                     onMoveToGame = { viewModel.moveFilesToGame() },
                     onRecheckShizuku = { handoffs.recheckShizuku() },
@@ -827,13 +875,52 @@ fun AppRoot(
                 }
 
                 BundleScanDialog(
-                    state = if (bundleScanHidden && bundleScanState is BundleScanState.Scanning) {
+                    state = if (showTaskCenter || (bundleScanHidden && bundleScanState is BundleScanState.Scanning)) {
                         BundleScanState.Idle
                     } else bundleScanState,
                     onConfirm = { viewModel.confirmBundleScan() },
                     onDismiss = { viewModel.dismissBundleScan() },
                     onHide = { bundleScanHidden = true }
                 )
+
+                if (showTaskCenter) {
+                    TaskCenterSheet(
+                        summary = taskSummary,
+                        installJobs = installJobs,
+                        finalResult = finalResult,
+                        moveState = moveState,
+                        isConversionQueueOpen = isConversionQueueOpen,
+                        uninstallState = uninstallState,
+                        bundleScanState = bundleScanState,
+                        prepackProgress = prepackProgress,
+                        modScanProgress = modScanProgress,
+                        previewState = previewState,
+                        onDismiss = {
+                            viewModel.hideInstallDialog()
+                            if (prepackProgress != null) prepackHidden = true
+                            if (previewState is PreviewState.Preparing) previewHidden = true
+                            if (bundleScanState is BundleScanState.Scanning) bundleScanHidden = true
+                            viewModel.closeTaskCenter()
+                        },
+                        onClearCompleted = {
+                            viewModel.clearCompletedInstallHistory()
+                            if (uninstallState is UninstallState.Finished || uninstallState is UninstallState.Failed) {
+                                viewModel.resetUninstallState()
+                            }
+                            if (bundleScanState is BundleScanState.Finished || bundleScanState is BundleScanState.Failed) {
+                                viewModel.dismissBundleScan()
+                            }
+                        },
+                        onRemovePendingJob = { viewModel.removePendingInstallJob(it) },
+                        onMoveToGame = { viewModel.moveFilesToGame() },
+                        onRecheckShizuku = handoffs.recheckShizuku,
+                        onResetUninstall = viewModel::resetUninstallState,
+                        onConfirmBundleScan = viewModel::confirmBundleScan,
+                        onDismissBundleScan = viewModel::dismissBundleScan,
+                        onCancelPrepack = viewModel::cancelPrepack,
+                        onDismissPreview = viewModel::dismissPreviewState
+                    )
+                }
             }
         )
     }
@@ -862,20 +949,33 @@ private fun TopBarRow(content: @Composable RowScope.() -> Unit) {
 }
 
 @Composable
-private fun PageTopBar(onSettings: () -> Unit) {
-    TopBarRow {
-        Text(
-            "兑换码",
-            modifier = Modifier.padding(start = 8.dp, end = 8.dp),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1
-        )
-        LiquidGlassPill(contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
-            Text("自动兑换", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+private fun PageTopBar(
+    onSettings: () -> Unit,
+    taskSummary: TaskCenterSummary,
+    onOpenTaskCenter: () -> Unit
+) {
+    BoxWithConstraints {
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val showAutoLabel = !(taskSummary.isRunning || taskSummary.needsAttention) ||
+            maxWidth >= 340.dp * fontScale
+        TopBarRow {
+            Text(
+                "兑换码",
+                modifier = Modifier.padding(start = 8.dp, end = 8.dp),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            if (showAutoLabel) {
+                LiquidGlassPill(contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
+                    Text("自动兑换", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                TaskCenterTopButton(summary = taskSummary, showLabel = true, onClick = onOpenTaskCenter)
+            }
+            SettingsGear(onSettings)
         }
-        Spacer(Modifier.weight(1f))
-        SettingsGear(onSettings)
     }
 }
 
@@ -944,6 +1044,7 @@ private fun ModsTopBar(
     onAddFolder: () -> Unit,
     onManageFolders: () -> Unit,
     onRescan: () -> Unit,
+    taskSummary: TaskCenterSummary,
     pcExclusiveActiveCount: Int,
     onOpenPcExclusive: () -> Unit
 ) {
@@ -952,7 +1053,8 @@ private fun ModsTopBar(
 
     BoxWithConstraints {
         val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val showPcLabel = maxWidth >= 196.dp + 120.dp * fontScale
+        val showPcLabel = maxWidth >= 244.dp + 120.dp * fontScale
+        val separateViewSwitch = maxWidth < 210.dp + 104.dp * fontScale
 
         Column(Modifier.fillMaxWidth()) {
             TopBarRow {
@@ -970,11 +1072,24 @@ private fun ModsTopBar(
                     active = searchActive,
                     onClick = { viewModel.setSearchActive(!searchActive) }
                 )
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    ModsViewSwitch(byCharacter, onViewChange)
+                if (separateViewSwitch) {
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                        ModsViewSwitch(byCharacter, onViewChange)
+                    }
                 }
                 PcExclusiveAction(pcExclusiveActiveCount, showPcLabel, onOpenPcExclusive)
+                TaskCenterTopButton(summary = taskSummary, showLabel = false, onClick = viewModel::openTaskCenter)
                 SettingsGear(onSettings)
+            }
+            if (separateViewSwitch) {
+                Box(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ModsViewSwitch(byCharacter, onViewChange)
+                }
             }
             if (searchActive) {
                 ModSearchField(
@@ -1000,7 +1115,7 @@ private fun PcExclusiveAction(activeCount: Int, showLabel: Boolean, onClick: () 
         Box {
             LiquidGlassIconButton(
                 onClick = onClick,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(42.dp),
                 shape = CircleShape,
                 active = true,
                 contentColor = colors.primary
@@ -1074,9 +1189,9 @@ private fun ModsViewSwitch(byCharacter: Boolean, onViewChange: (Boolean) -> Unit
         items = listOf(true, false),
         selected = byCharacter,
         onSelect = onViewChange,
-        modifier = Modifier.width(112.dp * fontScale),
+        modifier = Modifier.width(104.dp * fontScale),
         elevation = GlassElevation.Subtle,
-        height = 44.dp,
+        height = 42.dp,
     ) { characterView, _ ->
         Text(
             if (characterView) "按角色" else "全部",
@@ -1097,7 +1212,7 @@ private fun ToolbarButton(
 ) {
     LiquidGlassIconButton(
         onClick = onClick,
-        modifier = Modifier.size(44.dp),
+        modifier = Modifier.size(42.dp),
         shape = CircleShape,
         active = active
     ) {

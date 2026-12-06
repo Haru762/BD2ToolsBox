@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bd2toolsbox.data.model.JobStatus
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.ModKind
 import com.bd2toolsbox.ui.viewmodel.MainViewModel
@@ -60,6 +61,15 @@ fun ModRoute(
     val isUpdatingOutdated by viewModel.isUpdatingOutdated.collectAsStateWithLifecycle()
     val modScanProgress by viewModel.modScanProgress.collectAsStateWithLifecycle()
     val selectedQuality by viewModel.selectedQuality.collectAsStateWithLifecycle()
+    val installJobs by viewModel.installJobs.collectAsStateWithLifecycle()
+    val isConversionQueueOpen by viewModel.isConversionQueueOpen.collectAsStateWithLifecycle()
+    val queuedModUris = remember(installJobs) {
+        installJobs.asSequence()
+            .filter { it.status is JobStatus.Pending || it.status is JobStatus.Downloading || it.status is JobStatus.Installing }
+            .flatMap { it.job.modsToInstall.asSequence() }
+            .map { it.uri.toString() }
+            .toSet()
+    }
 
     val state = ModScreenState(
         modSourceDirectoryUri = modSourceDirectoryUri,
@@ -108,5 +118,10 @@ fun ModRoute(
         onInitiateBatchRepack = { viewModel.initiateBatchRepack(context) }
     )
 
-    ModScreen(state = state, events = events)
+    ModScreen(
+        state = state,
+        events = events,
+        queuedModUris = queuedModUris,
+        isConversionQueueOpen = isConversionQueueOpen
+    )
 }

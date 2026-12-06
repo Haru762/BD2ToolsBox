@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.core.model.ConvertedOverwritePlan
 import com.bd2toolsbox.core.model.PrepackPlan
@@ -50,7 +51,7 @@ import java.util.Locale
 private val InstallPanelShape = RoundedCornerShape(18.dp)
 
 @Composable
-private fun InstallPanel(
+internal fun InstallPanel(
     tint: Color = Color.Unspecified,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
@@ -378,7 +379,7 @@ private fun ResultBlock(
     }
 }
 @Composable
-private fun InGameResultSection(
+internal fun InGameResultSection(
     moveState: MoveState,
     successFallback: String,
     anyInstalled: Boolean
@@ -420,10 +421,11 @@ fun ParallelInstallDialog(
     moveState: MoveState,
     onMoveToGame: () -> Unit,
     onRecheckShizuku: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onHideToBackground: () -> Unit = onDismiss
 ) {
     GlassAlertDialog(
-        onDismissRequest = { if (finalResult != null) onDismiss() },
+        onDismissRequest = { if (finalResult != null) onDismiss() else onHideToBackground() },
         modifier = Modifier
             // 处理中固定 80% 屏高：任务行是一条条冒出来的，高度不固定的话
             // 对话框会随之上下跳。出结果后只剩几行字，再撑到 80% 就是一大片空白，
@@ -535,6 +537,8 @@ fun ParallelInstallDialog(
         confirmButton = {
             if (finalResult != null) {
                 GlassPrimaryButton(onClick = onDismiss) { Text("确定") }
+            } else {
+                GlassSecondaryButton(onClick = onHideToBackground) { Text("后台运行") }
             }
         }
     )
@@ -542,7 +546,7 @@ fun ParallelInstallDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InstallOutcomeChips(
+internal fun InstallOutcomeChips(
     successfulJobs: Int,
     failedJobs: Int,
     extraLabel: String?,
@@ -586,7 +590,7 @@ private fun InstallStatChip(label: String, tint: Color = Color.Unspecified, cont
 }
 
 @Composable
-private fun FailedJobList(details: List<FailedJobInfo>) {
+internal fun FailedJobList(details: List<FailedJobInfo>) {
     val colors = MaterialTheme.colorScheme
     InstallDetailGroup(
         title = "失败的分组：",
@@ -599,7 +603,7 @@ private fun FailedJobList(details: List<FailedJobInfo>) {
 }
 
 @Composable
-private fun UnfinishedBackupList(details: List<FailedJobInfo>) {
+internal fun UnfinishedBackupList(details: List<FailedJobInfo>) {
     val colors = MaterialTheme.colorScheme
     InstallDetailGroup(
         title = "未完成的备份：",
@@ -654,9 +658,15 @@ private fun InstallDetailGroup(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "分组：${detail.hashedName.take(16)}...",
+                            text = if (!detail.displayLabel.isNullOrBlank()) {
+                                "${detail.displayLabel}（${detail.hashedName.take(10)}…）"
+                            } else {
+                                "资源包：${detail.hashedName.take(16)}…"
+                            },
                             modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelLarge
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.width(8.dp))
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))

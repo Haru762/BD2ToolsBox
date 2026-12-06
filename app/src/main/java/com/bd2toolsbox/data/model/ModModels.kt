@@ -298,9 +298,23 @@ data class InstallJob(
     val jobId: String = java.util.UUID.randomUUID().toString(),
 )
 
+fun InstallJob.readableTitle(): String {
+    if (!pcExclusiveLabel.isNullOrBlank()) return pcExclusiveLabel
+    val mods = job.modsToInstall
+    val mod = mods.firstOrNull()
+        ?: return "原版还原 · ${job.hashedName.take(12)}…"
+    val firstLabel = when {
+        mod.character.isNotBlank() && mod.costume.isNotBlank() -> "${mod.character} · ${mod.costume}"
+        mod.character.isNotBlank() -> "${mod.character} · ${mod.name}"
+        else -> mod.name
+    }
+    return if (mods.size > 1) "$firstLabel 等 ${mods.size} 项" else firstLabel
+}
+
 data class FailedJobInfo(
     val hashedName: String,
-    val error: String
+    val error: String,
+    val displayLabel: String? = null
 )
 
 data class FinalInstallResult(

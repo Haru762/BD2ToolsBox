@@ -52,6 +52,7 @@ import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
 import com.bd2toolsbox.ui.components.GlassElevation
 import com.bd2toolsbox.ui.components.GlassSubSceneHost
 import com.bd2toolsbox.ui.components.LiquidGlassCard
+import com.bd2toolsbox.ui.components.LiquidGlassPill
 import com.bd2toolsbox.ui.components.SkinThumbnail
 import com.bd2toolsbox.ui.components.glassCardContainerColor
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
@@ -111,7 +112,11 @@ fun CharacterSheet(
     onInstallBatch: (List<SkinEntry>) -> Unit,
     onRemove: (ModInfo) -> Unit,
     onDismiss: () -> Unit,
-    onRemoveEntry: ((SkinEntry) -> Unit)? = null
+    onRemoveEntry: ((SkinEntry) -> Unit)? = null,
+    queuedModUris: Set<String> = emptySet(),
+    queuedTargetHashes: Set<String> = emptySet(),
+    activeTaskLabel: String? = null,
+    onOpenTaskCenter: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
     ModalBottomSheet(
@@ -137,7 +142,9 @@ fun CharacterSheet(
 
         // 扫描会重建条目；用 URI 而不是下标跟踪选择。
         var selected by remember(characterName) { mutableStateOf(emptySet<String>()) }
-        val selectable = remember(entries) { entries.filterNot { it.installed } }
+        val selectable = remember(entries, queuedModUris, queuedTargetHashes) {
+            entries.filterNot { it.installed || it.isQueued(queuedModUris, queuedTargetHashes) }
+        }
         val chosen = remember(selectable, selected) {
             selectable.filter { it.primary.uri.toString() in selected }
         }
@@ -176,8 +183,10 @@ fun CharacterSheet(
                             characterName = characterName,
                             nameCn = nameCn,
                             total = entries.size,
-                            installed = entries.size - selectable.size,
-                            inlineSummary = inlineSummary
+                            installed = entries.count { it.installed },
+                            inlineSummary = inlineSummary,
+                            activeTaskLabel = activeTaskLabel,
+                            onOpenTaskCenter = onOpenTaskCenter
                         )
 
                         if (chosen.isEmpty() && selectable.size > 1) {
@@ -222,6 +231,8 @@ fun CharacterSheet(
                                         entry = e,
                                         checked = key in selected,
                                         inlineActions = inlineActions,
+                                        queuedModUris = queuedModUris,
+                                        queuedTargetHashes = queuedTargetHashes,
                                         onCheckedChange = { selected = if (it) selected + key else selected - key },
                                         onPreview = { onPreview(e.primary) },
                                         onInstall = { onInstall(e) },
@@ -237,7 +248,10 @@ fun CharacterSheet(
                         CharacterSelectionBar(
                             count = chosen.size,
                             onClear = { selected = emptySet() },
-                            onInstall = { onInstallBatch(chosen) },
+                            onInstall = {
+                                selected = emptySet()
+                                onInstallBatch(chosen)
+                            },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .onSizeChanged { selectionBarHeightPx = it.height }
@@ -276,7 +290,9 @@ private fun CharacterSheetHeader(
     nameCn: String,
     total: Int,
     installed: Int,
-    inlineSummary: Boolean
+    inlineSummary: Boolean,
+    activeTaskLabel: String?,
+    onOpenTaskCenter: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
     Box(
@@ -334,6 +350,17 @@ private fun CharacterSheetHeader(
             }
             if (!inlineSummary) {
                 CharacterCountPillRow(total, installed)
+            }
+            if (activeTaskLabel != null && onOpenTaskCenter != null) {
+                LiquidGlassPill(active = true, onClick = onOpenTaskCenter, contentColor = colors.primary) {
+                    Text(
+                        "⏳ $activeTaskLabel · 任务中心",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -436,6 +463,8 @@ private fun SkinEntryCard(
     entry: SkinEntry,
     checked: Boolean,
     inlineActions: Boolean,
+    queuedModUris: Set<String>,
+    queuedTargetHashes: Set<String>,
     onCheckedChange: (Boolean) -> Unit,
     onPreview: () -> Unit,
     onInstall: () -> Unit,
@@ -443,8 +472,9 @@ private fun SkinEntryCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(18.dp)
-    val active = entry.installed || checked
-    val selection = if (!entry.installed) {
+    val isQueued = entry.isQueued(queuedModUris, queuedTargetHashes)
+    val active = entry.installed || checked || isQueued
+    val selection = if (!entry.installed && !isQueued) {
         Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
     } else {
         Modifier
@@ -469,14 +499,15 @@ private fun SkinEntryCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SkinEntryDetails(entry, checked, Modifier.weight(1f))
+                SkinEntryDetails(entry, checked, isQueued, Modifier.weight(1f))
                 if (inlineActions) {
-                    SkinEntryActions(entry.installed, onPreview, onInstall, onRemove)
+                    SkinEntryActions(entry.installed, isQueued, onPreview, onInstall, onRemove)
                 }
             }
             if (!inlineActions) {
                 SkinEntryActions(
                     entry.installed,
+                    isQueued,
                     onPreview,
                     onInstall,
                     onRemove,
@@ -488,7 +519,7 @@ private fun SkinEntryCard(
 }
 
 @Composable
-private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, modifier: Modifier = Modifier) {
+private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, isQueued: Boolean, modifier: Modifier = Modifier) {
     val meta = rememberUiRepositories().characterMetaRepository()
     val fileId = entry.primary.resolvedFamilyKey
     val costumeCn = remember(meta, fileId) {
@@ -500,7 +531,7 @@ private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, modifier: Modif
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (entry.installed) {
+        if (entry.installed || isQueued) {
             Spacer(Modifier.width(24.dp))
         } else {
             Checkbox(checked = checked, onCheckedChange = null)
@@ -521,7 +552,11 @@ private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, modifier: Modif
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            StatusTag(entry)
+            if (isQueued) {
+                SheetPill("队列中", MaterialTheme.colorScheme.primary, luminous = true)
+            } else {
+                StatusTag(entry)
+            }
         }
     }
 }
@@ -529,6 +564,7 @@ private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, modifier: Modif
 @Composable
 private fun SkinEntryActions(
     installed: Boolean,
+    isQueued: Boolean,
     onPreview: () -> Unit,
     onInstall: () -> Unit,
     onRemove: () -> Unit,
@@ -549,7 +585,11 @@ private fun SkinEntryActions(
             Text("预览", style = MaterialTheme.typography.labelMedium)
         }
         val actionPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-        if (installed) {
+        if (isQueued) {
+            GlassPrimaryButton(onClick = onInstall, enabled = false, contentPadding = actionPadding) {
+                Text("处理中…", style = MaterialTheme.typography.labelMedium)
+            }
+        } else if (installed) {
             GlassSecondaryButton(onClick = onRemove, contentPadding = actionPadding) {
                 Text(
                     "卸载",
@@ -564,6 +604,10 @@ private fun SkinEntryActions(
         }
     }
 }
+
+private fun SkinEntry.isQueued(queuedModUris: Set<String>, queuedTargetHashes: Set<String>): Boolean =
+    source?.uri?.toString() in queuedModUris || converted?.uri?.toString() in queuedModUris ||
+        (targetHash != null && targetHash in queuedTargetHashes && !installed)
 
 @Composable
 private fun StatusTag(entry: SkinEntry) {

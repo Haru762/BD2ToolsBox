@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -89,11 +90,21 @@ private val ModSelectionFabMargin = 16.dp
 private const val ModCharacterHeaderContentType = "character-header"
 private val PrimaryModFilters = listOf(null, ModInstallState.INSTALLED, ModInstallState.NOT_INSTALLED)
 
+@Composable
+fun ModScreen(state: ModScreenState, events: ModScreenEvents) = ModScreen(
+    state = state,
+    events = events,
+    queuedModUris = emptySet(),
+    isConversionQueueOpen = false
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ModScreen(
     state: ModScreenState,
-    events: ModScreenEvents
+    events: ModScreenEvents,
+    queuedModUris: Set<String> = emptySet(),
+    isConversionQueueOpen: Boolean = false
 ) {
     // T28：页面不再接收 MainViewModel —— 只读 state、只发 events。
     // 采集与装配在 ModRoute（它才知道 kindFilter 与各导航回调）。
@@ -389,7 +400,8 @@ fun ModScreen(
                                     onHide = { events.onHideMod(modInfo) },
                                     onDeleteFolder = { events.onDeleteFolderRequest(modInfo) },
                                     sharedBundle = sharedBundle,
-                                    onUninstallBundle = onUninstallBundle
+                                    onUninstallBundle = onUninstallBundle,
+                                    isQueued = modInfo.uri.toString() in queuedModUris
                                 )
                             }
                         }
@@ -478,7 +490,7 @@ fun ModScreen(
                         bottom = ModSelectionFabMargin
                     )
                 ) {
-                    ModSelectionFab(modsList, selectedMods, events)
+                    ModSelectionFab(modsList, selectedMods, events, isConversionQueueOpen)
                 }
             }
         }
@@ -615,7 +627,8 @@ fun ModScreen(
 private fun ModSelectionFab(
     modsList: List<ModInfo>,
     selectedMods: Set<Uri>,
-    events: ModScreenEvents
+    events: ModScreenEvents,
+    isConversionQueueOpen: Boolean
 ) {
     // 已转换产物可直接装入；只要混入 PC 源文件，就必须走转换流程。
     val chosen = remember(modsList, selectedMods) { modsList.filter { it.uri in selectedMods } }
@@ -638,11 +651,19 @@ private fun ModSelectionFab(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                if (allConverted) Icons.AutoMirrored.Filled.DriveFileMove else Icons.Default.Done,
+                when {
+                    isConversionQueueOpen -> Icons.AutoMirrored.Filled.PlaylistAdd
+                    allConverted -> Icons.AutoMirrored.Filled.DriveFileMove
+                    else -> Icons.Default.Done
+                },
                 contentDescription = null
             )
             Text(
-                if (allConverted) "直接装入" else "转换所选",
+                when {
+                    isConversionQueueOpen -> "加入队列 (${chosen.size})"
+                    allConverted -> "直接装入"
+                    else -> "转换所选"
+                },
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1072,6 +1093,7 @@ private fun UnknownModRow(mod: ModInfo) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ModCard(
     modInfo: ModInfo,
@@ -1083,6 +1105,7 @@ fun ModCard(
     onHide: (() -> Unit)? = null,
     onDeleteFolder: (() -> Unit)? = null,
     sharedBundle: Boolean = false,
+    isQueued: Boolean = false,
     onUninstallBundle: (() -> Unit)? = null
 ) {
     val isSelectable = modInfo.isSelectable()
@@ -1157,7 +1180,22 @@ fun ModCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    InstallStateBadge(modInfo.installState)
+                    if (!isQueued) InstallStateBadge(modInfo.installState)
+                }
+                if (isQueued) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        InstallStateBadge(modInfo.installState)
+                        LiquidGlassPill(
+                            active = true,
+                            tint = colors.primary.copy(alpha = 0.14f),
+                            contentColor = colors.primary
+                        ) {
+                            Text("队列中", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
                 }
                 Text(
                     text = modSubtitle(modInfo, sharedBundle),

@@ -147,6 +147,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
+import java.util.ArrayDeque
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -456,6 +457,29 @@ class MainViewModel @Inject constructor(
 
     private val _showInstallDialog = MutableStateFlow(false)
     val showInstallDialog: StateFlow<Boolean> = _showInstallDialog.asStateFlow()
+
+    private val _showTaskCenter = MutableStateFlow(false)
+    val showTaskCenter: StateFlow<Boolean> = _showTaskCenter.asStateFlow()
+
+    private val _isConversionQueueOpen = MutableStateFlow(false)
+    val isConversionQueueOpen: StateFlow<Boolean> = _isConversionQueueOpen.asStateFlow()
+
+    private val repackQueueLock = Any()
+    private var activeRepackSession: LiveRepackSession? = null
+
+    private enum class RepackQueuePhase { OPEN, CLOSING }
+
+    private class LiveRepackSession(jobs: List<InstallJob>) {
+        var phase = RepackQueuePhase.OPEN
+        val pendingQueue = ArrayDeque(jobs)
+        val inFlightBundles = HashSet<String>()
+        val supersededJobIds = HashSet<String>()
+        var workerScope: CoroutineScope? = null
+        var activeWorkers = 0
+        val cacheKey = jobs.first().jobId
+        val baseFetch = Semaphore(6)
+        val pythonRepack = Semaphore(2)
+    }
 
     private val _finalInstallResult = MutableStateFlow<FinalInstallResult?>(null)
     val finalInstallResult: StateFlow<FinalInstallResult?> = _finalInstallResult.asStateFlow()
@@ -2038,7 +2062,7 @@ class MainViewModel @Inject constructor(
     private fun buildRepackJobs(selected: List<ModInfo>): List<RepackJob> {
         if (selected.isEmpty()) return emptyList()
 
-        val byUri = _modsList.value.associateBy { it.uri.toString() }
+        val byUri = (_modsList.value + selected).associateBy { it.uri.toString() }
         val installed = if (true) {
             // 按**本次涉及的** bundle 取记账：计划不会去动本次没装的包。
             selected.mapNotNull { it.targetHash }.distinct().flatMap { hash ->
@@ -2106,6 +2130,33 @@ class MainViewModel @Inject constructor(
         )
     }
 
+    private fun isInstallableSelection(mod: ModInfo): Boolean =
+        !mod.targetHash.isNullOrBlank() && mod.resolutionState == ResolutionState.KNOWN &&
+            mod.defect == null && mod.outdatedCurrentHash == null
+
+    private fun buildInstallJobsForSelection(
+        mods: List<ModInfo>,
+        existingSessionJobs: List<InstallJob> = emptyList(),
+    ): List<InstallJob> {
+        val valid = mods.filter(::isInstallableSelection)
+        val converted = valid.filter { it.kind == ModKind.CONVERTED_BUNDLE }
+        if (converted.distinctBy { it.targetHash }.size != converted.size) return emptyList()
+        return valid.groupBy { requireNotNull(it.targetHash) }.flatMap { (hash, selected) ->
+            val newPcMods = selected.filter { it.kind == ModKind.PC_SOURCE }
+            val existingPcMods = existingSessionJobs.filter { it.job.hashedName == hash }
+                .flatMap { it.job.modsToInstall }.filter { it.kind == ModKind.PC_SOURCE }
+            if (newPcMods.isNotEmpty() || existingPcMods.isNotEmpty()) {
+                // Re-selecting a source moves it last, so the most recent choice wins conflicts.
+                val newUris = newPcMods.map { it.uri.toString() }.toSet()
+                buildRepackJobs(existingPcMods.filterNot { it.uri.toString() in newUris } + newPcMods)
+                    .map { InstallJob(it) }
+            } else {
+                selected.lastOrNull { it.kind == ModKind.CONVERTED_BUNDLE }
+                    ?.let { listOf(InstallJob(RepackJob(hash, listOf(it)))) }.orEmpty()
+            }
+        }
+    }
+
     /**
      * 按给定的一批 mod 启动「转换 + 装入」。
      *
@@ -2114,49 +2165,102 @@ class MainViewModel @Inject constructor(
      * 只写一遍 —— 这段逻辑错一次就会出「装第二个把第一个顶掉」那类问题。
      */
     fun startRepackFor(context: Context, mods: List<ModInfo>) {
-        if (rejectActiveInstall(context)) return
-        val jobs = buildRepackJobs(
-            mods.filter {
-                !it.targetHash.isNullOrBlank() &&
-                    it.resolutionState == ResolutionState.KNOWN &&
-                    // 异常条目（下架/损坏/画质错配等）拦在装入入口：界面上本就选不到，
-                    // 这里再兜一层，防选中集里混入校验前的旧 uri
-                    it.defect == null &&
-                    // 「待更新」同样拦：hash 目录名落后于当前 catalog，重打包出来
-                    // 路径对不上，等于白跑一趟。它得先在待更新区改名治愈。
-                    it.outdatedCurrentHash == null
-            }
-        )
-
-        processInstallJobs(context, jobs.map { InstallJob(it) })
+        startRepackFor(context, mods, replaceConvertedTargets = false)
     }
 
-    private fun showInstallBatch(jobs: List<InstallJob>) {
+    private fun startRepackFor(context: Context, mods: List<ModInfo>, replaceConvertedTargets: Boolean) {
+        val valid = mods.filter(::isInstallableSelection)
+        if (valid.isEmpty() || rejectDuplicateConvertedTargets(
+                context, valid.filter { it.kind == ModKind.CONVERTED_BUNDLE }
+            )) return
+        val pickedUris = valid.map { it.uri }.toSet()
+        _selectedMods.update { it - pickedUris }
+
+        val updatedTotal = synchronized(repackQueueLock) {
+            val session = activeRepackSession?.takeIf { it.phase == RepackQueuePhase.OPEN }
+                ?: return@synchronized null
+            // Only an explicitly confirmed whole-bundle overwrite may discard queued PC sources.
+            val convertedOnlyHashes = valid.groupBy { it.targetHash }.filterValues { selected ->
+                selected.all { it.kind == ModKind.CONVERTED_BUNDLE }
+            }.keys
+            val existing = if (replaceConvertedTargets) {
+                _installJobs.value.filterNot { it.job.hashedName in convertedOnlyHashes }
+            } else _installJobs.value
+            val nextJobs = buildInstallJobsForSelection(
+                valid, existing
+            )
+            for (newJob in nextJobs) {
+                val oldJob = _installJobs.value.firstOrNull { it.job.hashedName == newJob.job.hashedName }
+                if (oldJob == null) {
+                    _installJobs.update { it + newJob }
+                    session.pendingQueue.addLast(newJob)
+                } else {
+                    if (session.pendingQueue.any { it.jobId == oldJob.jobId }) {
+                        val pending = session.pendingQueue.map { if (it.jobId == oldJob.jobId) newJob else it }
+                        session.pendingQueue.clear()
+                        session.pendingQueue.addAll(pending)
+                    } else {
+                        session.supersededJobIds.add(oldJob.jobId)
+                        session.pendingQueue.addLast(newJob)
+                    }
+                    _installJobs.update { jobs -> jobs.map { if (it.jobId == oldJob.jobId) newJob else it } }
+                }
+            }
+            ensureRepackWorkersLocked(session)
+            pushRepackQueueNotificationLocked()
+        }
+        if (updatedTotal != null) {
+            toast(context, "已实时加入后台转换队列（共 ${updatedTotal} 项）")
+            return
+        }
+        if (rejectActiveInstall(context)) return
+        val initialJobs = buildInstallJobsForSelection(valid)
+        if (initialJobs.isEmpty()) return
+        processInstallJobs(context, initialJobs, showModal = false, allowLiveAppend = true)
+        toast(context, "已加入后台转换队列（共 ${initialJobs.size} 项），可继续添加")
+    }
+
+    private fun showInstallBatch(jobs: List<InstallJob>, showModal: Boolean = false) {
         resetUnfinishedBackups()
         _moveState.value = MoveState.Idle
         batchStartTimeMs = System.currentTimeMillis()
         _installJobs.value = jobs
         _finalInstallResult.value = null
-        _showInstallDialog.value = true
+        _showInstallDialog.value = showModal
     }
 
     // Kept for the platform test of denied foreground starts.
     private fun processInstallJobs(context: Context) = processInstallJobs(context, _installJobs.value)
 
-    private fun processInstallJobs(context: Context, jobs: List<InstallJob>) {
+    private fun processInstallJobs(context: Context, jobs: List<InstallJob>) =
+        processInstallJobs(context, jobs, showModal = false, allowLiveAppend = false)
+
+    private fun processInstallJobs(
+        context: Context,
+        jobs: List<InstallJob>,
+        showModal: Boolean = false,
+        allowLiveAppend: Boolean = false,
+    ) {
         if (jobs.isEmpty()) return
         if (jobs.distinctBy { it.job.hashedName }.size != jobs.size) {
             toast(context, "同一个资源包只可选择一个变体，请取消重复选择后再装入")
             return
         }
         if (!tryAcquireBundleWrite(context)) return
-        showInstallBatch(jobs)
+        val session = synchronized(repackQueueLock) {
+            val live = if (allowLiveAppend) LiveRepackSession(jobs) else null
+            showInstallBatch(jobs, showModal)
+            activeRepackSession = live
+            _isConversionQueueOpen.value = live != null
+            live
+        }
         installScope.launch(Dispatchers.Main.immediate) {
             val svcCtx = appContext
             var foreground = false
             var installConnectionToken: Any? = null
             try {
-                if (!InstallService.start(svcCtx, jobs.size)) {
+                if (!InstallService.start(svcCtx, _installJobs.value.size)) {
+                    closeRepackSession(session)
                     failAllJobsForRefusedForegroundService()
                     summarizeResults()
                     return@launch
@@ -2173,12 +2277,20 @@ class MainViewModel @Inject constructor(
                 val pythonRepack = Semaphore(2)
                 val nextJob = AtomicInteger()
                 coroutineScope {
-                    // Bound the number of downloaded bundles waiting to be repacked.
-                    repeat(minOf(jobs.size, 8)) {
-                        launch(Dispatchers.IO) {
-                            while (isActive) {
-                                val installJob = jobs.getOrNull(nextJob.getAndIncrement()) ?: break
-                                processSingleJob(svcCtx, installJob, batchCacheKey, baseFetch, pythonRepack)
+                    if (session != null) {
+                        synchronized(repackQueueLock) {
+                            session.workerScope = this
+                            closeDrainedRepackQueueLocked(session)
+                            ensureRepackWorkersLocked(session)
+                        }
+                    } else {
+                        // Bound the number of downloaded bundles waiting to be repacked.
+                        repeat(minOf(jobs.size, 8)) {
+                            launch(Dispatchers.IO) {
+                                while (isActive) {
+                                    val installJob = jobs.getOrNull(nextJob.getAndIncrement()) ?: break
+                                    processSingleJob(svcCtx, installJob, batchCacheKey, baseFetch, pythonRepack)
+                                }
                             }
                         }
                     }
@@ -2190,18 +2302,121 @@ class MainViewModel @Inject constructor(
                     submitMoveToGame()
                 }
             } catch (cancelled: CancellationException) {
+                closeRepackSession(session)
                 failUnfinishedJobs("转换已取消")
                 throw cancelled
             } catch (failure: Exception) {
+                closeRepackSession(session)
                 Log.e("MainViewModel", "转换失败", failure)
                 failUnfinishedJobs(failure.message ?: "转换失败")
                 summarizeResults()
             } finally {
+                closeRepackSession(session)
                 if (foreground) InstallService.stop(svcCtx)
                 installConnectionToken?.let(ShizukuManager::releaseConnection)
+                notifyBackgroundRepackResult(svcCtx)
             }
         }.invokeOnCompletion {
+            // A scope cancelled before launch starts never enters the coroutine's finally.
+            closeRepackSession(session)
             bundleWriteActive.set(false)
+        }
+    }
+
+    private fun ensureRepackWorkersLocked(session: LiveRepackSession) {
+        val scope = session.workerScope ?: return
+        if (session.phase != RepackQueuePhase.OPEN || !scope.isActive) return
+        val runnableCount = session.pendingQueue.count { it.job.hashedName !in session.inFlightBundles }
+        repeat(minOf(8 - session.activeWorkers, runnableCount)) {
+            session.activeWorkers++
+            scope.launch(Dispatchers.IO) {
+                var countedWorker = true
+                try {
+                    while (isActive) {
+                        val current = synchronized(repackQueueLock) {
+                            val next = session.pendingQueue.firstOrNull {
+                                it.job.hashedName !in session.inFlightBundles
+                            }
+                            if (next != null) {
+                                session.pendingQueue.remove(next)
+                                session.inFlightBundles.add(next.job.hashedName)
+                            } else {
+                                session.activeWorkers--
+                                countedWorker = false
+                                closeDrainedRepackQueueLocked(session)
+                            }
+                            next
+                        } ?: break
+                        try {
+                            processSingleJob(appContext, current, session.cacheKey, session.baseFetch, session.pythonRepack)
+                        } finally {
+                            synchronized(repackQueueLock) {
+                                session.inFlightBundles.remove(current.job.hashedName)
+                                ensureRepackWorkersLocked(session)
+                            }
+                        }
+                    }
+                } finally {
+                    synchronized(repackQueueLock) {
+                        if (countedWorker) session.activeWorkers--
+                        closeDrainedRepackQueueLocked(session)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun closeDrainedRepackQueueLocked(session: LiveRepackSession) {
+        if (session.pendingQueue.isEmpty() && session.activeWorkers == 0) {
+            // Closing and the last worker retiring must be atomic with every append.
+            session.phase = RepackQueuePhase.CLOSING
+            _isConversionQueueOpen.value = false
+        }
+    }
+
+    private fun closeRepackSession(session: LiveRepackSession?) {
+        if (session == null) return
+        synchronized(repackQueueLock) {
+            session.phase = RepackQueuePhase.CLOSING
+            session.workerScope = null
+            if (activeRepackSession === session) {
+                activeRepackSession = null
+                _isConversionQueueOpen.value = false
+            }
+        }
+    }
+
+    private fun pushRepackQueueNotificationLocked(): Int {
+        val jobs = _installJobs.value
+        val done = jobs.count { it.status is JobStatus.Finished || it.status is JobStatus.Failed }
+        InstallService.update(appContext, done, jobs.size, "队列已更新 ($done/${jobs.size})")
+        return jobs.size
+    }
+
+    fun removePendingInstallJob(jobId: String): Boolean = synchronized(repackQueueLock) {
+        val session = activeRepackSession ?: return@synchronized false
+        val pending = session.pendingQueue.firstOrNull { it.jobId == jobId && it.status is JobStatus.Pending }
+            ?: return@synchronized false
+        session.pendingQueue.remove(pending)
+        _installJobs.update { jobs -> jobs.filterNot { it.jobId == jobId } }
+        if (session.workerScope != null) closeDrainedRepackQueueLocked(session)
+        pushRepackQueueNotificationLocked()
+        true
+    }
+
+    private fun notifyBackgroundRepackResult(context: Context) {
+        if (_showInstallDialog.value || _showTaskCenter.value) return
+        when (val move = _moveState.value) {
+            is MoveState.Success -> toast(context, move.message)
+            is MoveState.Failed -> toast(context, move.error)
+            else -> {
+                val result = _finalInstallResult.value ?: return
+                if (result.successfulJobs > 0 && !ShizukuManager.isAvailable()) {
+                    toast(context, "转换已完成，请点顶栏后台任务完成装入")
+                } else if (result.failedJobs > 0) {
+                    toast(context, "后台转换结束：有 ${result.failedJobs} 项失败，可在顶栏任务中心查看")
+                }
+            }
         }
     }
 
@@ -2232,6 +2447,35 @@ class MainViewModel @Inject constructor(
 
         try {
             require(JournalMoveFacts.isSafeSegment(hashedName)) { "无效的资源包名称：$hashedName" }
+            val singleConverted = installJob.job.modsToInstall.singleOrNull()
+                ?.takeIf { !installJob.pcExclusive && it.kind == ModKind.CONVERTED_BUNDLE }
+            if (singleConverted != null) {
+                val hash = singleConverted.convertedHashDir?.takeIf(JournalMoveFacts::isSafeSegment)
+                    ?: throw IOException("缺少有效的 convertedHashDir：$hashedName")
+                if (backupOriginals.value) {
+                    baseFetch.withPermit {
+                        val attempt = backupPristineOriginal(hashedName)
+                        if (attempt is BackupAttempt.Failed) reportBackupFailure(hashedName, attempt.reason)
+                    }
+                }
+                val relativePath = "$hashedName/$hash/__data"
+                val repacked = File(context.cacheDir, "repacked/$relativePath")
+                repackedDataCache = repacked
+                repacked.parentFile?.mkdirs()
+                jobContext.ensureActive()
+                updateJobStatus(installJob.jobId, JobStatus.Installing("正在准备已转换产物..."))
+                (openConvertedSource(context, singleConverted)
+                    ?: throw IOException("无法读取已转换产物：${singleConverted.name}")).use { input ->
+                    repacked.outputStream().use { output -> input.copyTo(output, FILE_COPY_BUFFER_BYTES) }
+                }
+                if (repacked.length() <= 0L) throw IOException("已转换产物为空：${singleConverted.name}")
+                jobContext.ensureActive()
+                if (saveFileToDownloads(context, repacked, relativePath, "Shared") == null) {
+                    throw IOException("无法写入系统 Download/Shared 目录，请检查存储空间或权限")
+                }
+                updateJobStatus(installJob.jobId, JobStatus.Finished(relativePath))
+                return
+            }
             val forRestore = installJob.job.modsToInstall.isEmpty() && !installJob.pcExclusive
             val (basePath, reusedLocal, reusedBackup) = baseFetch.withPermit {
                 val fromBackup = if (forRestore) tryUseBackup(context, hashedName, forRestore = true)
@@ -2245,7 +2489,7 @@ class MainViewModel @Inject constructor(
                     val (ok, result) = modEngine.downloadBundle(
                         hashedName, selectedQuality.value, context.cacheDir.absolutePath, cacheKey
                     ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Downloading(progress)) }
-                    if (!ok) throw IOException("Download failed: $result")
+                    if (!ok) throw IOException("官方原版基底下载失败：$result")
                     result
                 }
                 Triple(path, fromLocal != null, fromBackup != null)
@@ -2325,7 +2569,7 @@ class MainViewModel @Inject constructor(
             } else if (!forRestore) {
                 val (ok, message) = pythonRepack.withPermit {
                     jobContext.ensureActive()
-                    updateJobStatus(installJob.jobId, JobStatus.Installing("Extracting mod files..."))
+                    updateJobStatus(installJob.jobId, JobStatus.Installing("正在解压 Mod 素材..."))
                     val assets = Files.createTempDirectory(context.cacheDir.toPath(), "mod_assets_").toFile()
                     try {
                         val modsToExtract = installJob.job.modsToInstall
@@ -2335,7 +2579,7 @@ class MainViewModel @Inject constructor(
                             extractModInto(mod, context, targetDir)
                         }
                         jobContext.ensureActive()
-                        updateJobStatus(installJob.jobId, JobStatus.Installing("Repacking bundle..."))
+                        updateJobStatus(installJob.jobId, JobStatus.Installing("正在重打包资源..."))
                         modEngine.repackBundle(
                             base.absolutePath, assets.absolutePath,
                             repacked.absolutePath, useAstc.value
@@ -2344,7 +2588,7 @@ class MainViewModel @Inject constructor(
                         runCatching { assets.deleteRecursively() }
                     }
                 }
-                if (!ok) throw IOException("Repack failed: $message")
+                if (!ok) throw IOException("重打包失败：$message")
             }
 
             // ---- 落到公共目录 ----
@@ -2353,24 +2597,28 @@ class MainViewModel @Inject constructor(
             if (publicUri != null) {
                 updateJobStatus(installJob.jobId, JobStatus.Finished(relativePath))
             } else {
-                throw Exception("Failed to save file to Downloads folder.")
+                throw Exception("无法写入系统 Download/Shared 目录，请检查存储空间或权限")
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             Log.w("MainViewModel", "转换任务失败：$hashedName", e)
-            val fullError = e.message ?: "An unknown error occurred."
-            val displayError = if (fullError.startsWith("Repack failed:")) {
-                "Repack failed: Repack process failed without an exception."
-            } else {
-                fullError
-            }
+            val fullError = e.message?.takeIf { it.isNotBlank() } ?: "发生未知错误"
+            val displayError = summarizeJobErrorHeadline(fullError)
             updateJobStatus(installJob.jobId, JobStatus.Failed(displayMessage = displayError, detailedLog = fullError))
         } finally {
             // 逐一清理临时包，单项失败不掩盖其余清理
             originalDataCache?.takeIf { it.exists() }?.let { runCatching { it.delete() } }
             repackedDataCache?.takeIf { it.exists() }?.let { runCatching { it.delete() } }
         }
+    }
+
+    private fun summarizeJobErrorHeadline(fullError: String): String {
+        val prefix = listOf("重打包失败：", "官方原版基底下载失败：", "PC 独占资源转换失败: ", "官方原版还原失败：")
+            .firstOrNull { fullError.startsWith(it) }.orEmpty()
+        val reason = fullError.lineSequence().lastOrNull { it.isNotBlank() }?.trim() ?: "发生未知错误"
+        val headline = prefix + reason.removePrefix(prefix)
+        return if (headline.length > 120) headline.take(119).trimEnd() + "…" else headline
     }
 
     // ---------------------------------------------------------------- T09：备份来源元数据
@@ -2439,7 +2687,7 @@ class MainViewModel @Inject constructor(
         val (ok, message) = modEngine.restoreBundle(base.absolutePath, output.absolutePath) { progress ->
             updateJobStatus(job.jobId, JobStatus.Installing(progress))
         }
-        if (!ok || !output.isFile || output.length() <= 0L) throw IOException("Restore failed: $message")
+        if (!ok || !output.isFile || output.length() <= 0L) throw IOException("官方原版还原失败：$message")
     }
 
     private fun backupRestoredBundle(
@@ -2663,20 +2911,15 @@ class MainViewModel @Inject constructor(
      * 与真实原因无关的报错。
      *
      * 这与裁定 1（「非提交路径备份失败只警告、不中止」）**方向相反** —— 也就是说
-     * 不修这一处，那条裁定在真机上根本不成立。所以这里显式切主线程：
-     * `toast(...)` 自己只换 application context、不切线程（见它的 KDoc）。
+     * 不修这一处，那条裁定在真机上根本不成立。统一由 [toast] 切回主线程，
+     * 并兼容 JVM 测试中不存在 Looper 或 Toast 的情况。
      */
     private fun reportBackupFailure(hashedName: String, message: String) {
         _installJobs.value.filter { it.job.hashedName == hashedName }
             .forEach { updateJobStatus(it.jobId, JobStatus.Installing(message)) }
         // 累加是纯内存操作，留在当前线程 —— 汇总不能因为切线程而被漏掉。
         recordUnfinishedBackup(hashedName, message)
-        val ctx = appContext ?: return
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            toast(ctx, message)
-        } else {
-            Handler(Looper.getMainLooper()).post { toast(ctx, message) }
-        }
+        toast(appContext, message)
     }
 
     /**
@@ -2701,7 +2944,8 @@ class MainViewModel @Inject constructor(
     private fun recordUnfinishedBackup(hashedName: String, message: String) {
         synchronized(unfinishedBackups) {
             if (unfinishedBackups.none { it.hashedName == hashedName }) {
-                unfinishedBackups.add(FailedJobInfo(hashedName, message))
+                val displayLabel = _installJobs.value.firstOrNull { it.job.hashedName == hashedName }?.readableTitle()
+                unfinishedBackups.add(FailedJobInfo(hashedName, message, displayLabel = displayLabel))
             }
         }
     }
@@ -2747,7 +2991,7 @@ class MainViewModel @Inject constructor(
 
     /** 用户在预警框里点了「仍要装入」。 */
     fun confirmConvertedOverwrite(context: Context) {
-        if (rejectActiveInstall(context)) return
+        if (!isConversionQueueOpen.value && rejectActiveInstall(context)) return
         val plan = _convertedOverwritePlan.value ?: return
         _convertedOverwritePlan.value = null
         val targets = resolveModInfos(plan.modUris)
@@ -2772,11 +3016,12 @@ class MainViewModel @Inject constructor(
             )
             toast(context, "有 $lost 个 mod 已不在当前列表，本次装入不含它们")
         }
-        doInstallConvertedBundles(context, targets)
+        if (isConversionQueueOpen.value) startRepackFor(context, targets, replaceConvertedTargets = true)
+        else doInstallConvertedBundles(context, targets)
     }
 
     fun installConvertedBundles(context: Context, mods: List<ModInfo>) {
-        if (rejectActiveInstall(context)) return
+        if (!isConversionQueueOpen.value && rejectActiveInstall(context)) return
         // defect 拦截与 startRepackFor 同款语义：UI 分区后本就选不到异常条目，
         // 这里兜一层，防选中集里混入校验前的旧 uri 直拷进游戏
         // 「待更新」同样拦：它的 hash 目录名落后于当前 catalog，直拷进游戏也是白拷，
@@ -2793,10 +3038,17 @@ class MainViewModel @Inject constructor(
             for (hash in targets.mapNotNull { it.targetHash }.distinct()) {
                 val victims = installedModRepository.listByTargetHash(hash)
                     .filterNot { it.modUri in selectedUris || isPcExclusiveModUri(it.modUri) }
+                    .associate { it.modUri to it.modName }.toMutableMap()
+                if (isConversionQueueOpen.value) {
+                    _installJobs.value.filter { it.job.hashedName == hash }
+                        .flatMap { it.job.modsToInstall }
+                        .filter { it.kind == ModKind.PC_SOURCE && it.uri.toString() !in selectedUris }
+                        .forEach { victims[it.uri.toString()] = it.name }
+                }
                 if (victims.isEmpty()) continue
-                casualties[hash] = victims.map { it.modName }
+                casualties[hash] = victims.values.toList()
                 // 源文件都还在的话，改走「转换所选」就能靠重打包保住它们
-                if (victims.all { byUri.containsKey(it.modUri) }) recoverable.add(hash)
+                if (victims.keys.all { byUri.containsKey(it) }) recoverable.add(hash)
             }
             if (casualties.isNotEmpty()) {
                 _convertedOverwritePlan.value =
@@ -2804,7 +3056,8 @@ class MainViewModel @Inject constructor(
                 return
             }
         }
-        doInstallConvertedBundles(context, targets)
+        if (isConversionQueueOpen.value) startRepackFor(context, targets)
+        else doInstallConvertedBundles(context, targets)
     }
 
     private fun rejectDuplicateConvertedTargets(context: Context, targets: List<ModInfo>): Boolean {
@@ -2825,7 +3078,9 @@ class MainViewModel @Inject constructor(
         }
         val jobs = targets.map { InstallJob(RepackJob(requireNotNull(it.targetHash), listOf(it)), producesDownload = false) }
         if (!tryAcquireBundleWrite(context)) return
-        showInstallBatch(jobs)
+        showInstallBatch(jobs, showModal = false)
+        val targetUris = targets.map { it.uri }.toSet()
+        _selectedMods.update { it - targetUris }
         _moveState.value = MoveState.Moving
 
         installScope.launch(Dispatchers.Main.immediate) {
@@ -2898,7 +3153,9 @@ class MainViewModel @Inject constructor(
                 failUnfinishedJobs(message, targetUnchanged = false)
             } finally {
                 val failed = _installJobs.value.mapNotNull { job ->
-                    (job.status as? JobStatus.Failed)?.let { FailedJobInfo(job.job.hashedName, it.detailedLog) }
+                    (job.status as? JobStatus.Failed)?.let {
+                        FailedJobInfo(job.job.hashedName, it.detailedLog, displayLabel = job.readableTitle())
+                    }
                 }
                 // Publish the move outcome before the dialog can offer a second submission.
                 _moveState.value = directInstallOutcome(ok, failed.size, reconcile.coerceAtMost(failed.size))
@@ -2914,6 +3171,14 @@ class MainViewModel @Inject constructor(
                 )
                 if (foreground) InstallService.stop(appContext)
                 connection?.let(ShizukuManager::releaseConnection)
+                if (!_showInstallDialog.value && !_showTaskCenter.value) {
+                    val message = when (val outcome = _moveState.value) {
+                        is MoveState.Success -> outcome.message
+                        is MoveState.Failed -> outcome.error
+                        else -> "后台装入结束：成功 $ok 项，失败 ${failed.size} 项"
+                    }
+                    toast(appContext, message)
+                }
             }
         }.invokeOnCompletion {
             bundleWriteActive.set(false)
@@ -3561,7 +3826,8 @@ class MainViewModel @Inject constructor(
             failedJobDetails = failed.map {
                 FailedJobInfo(
                     hashedName = it.job.hashedName,
-                    error = (it.status as JobStatus.Failed).detailedLog
+                    error = (it.status as JobStatus.Failed).detailedLog,
+                    displayLabel = it.readableTitle()
                 )
             },
             // 备份失败的单独一节（T07 整改裁定 3 附加）：不改变 success/failed 计数，
@@ -3584,17 +3850,18 @@ class MainViewModel @Inject constructor(
     }
 
     private fun updateJobStatus(jobId: String, newStatus: JobStatus, notifyService: Boolean = true) {
-        _installJobs.update { jobs ->
-            jobs.map { job ->
-                if (job.jobId == jobId && job.status !is JobStatus.Finished && job.status !is JobStatus.Failed) {
-                    job.copy(status = newStatus)
-                } else job
+        synchronized(repackQueueLock) {
+            if (activeRepackSession?.supersededJobIds?.contains(jobId) == true) return
+            _installJobs.update { jobs ->
+                jobs.map { job ->
+                    if (job.jobId == jobId && job.status !is JobStatus.Finished && job.status !is JobStatus.Failed) {
+                        job.copy(status = newStatus)
+                    } else job
+                }
             }
-        }
-        if (!notifyService) return
-        installScope.launch(Dispatchers.Main.immediate) {
             val jobs = _installJobs.value
-            if (jobs.any { it.jobId == jobId && it.status === newStatus }) {
+            if (notifyService && jobs.any { it.jobId == jobId && it.status === newStatus }) {
+                // The service marshals its own Intent; no detached notification coroutine is needed.
                 pushInstallNotification(jobs, newStatus)
             }
         }
@@ -3636,6 +3903,23 @@ class MainViewModel @Inject constructor(
         _finalInstallResult.value = null
         _selectedMods.value = emptySet()
         resetMoveState()
+    }
+
+    fun openTaskCenter() { _showTaskCenter.value = true }
+
+    fun closeTaskCenter() { _showTaskCenter.value = false }
+
+    fun hideInstallDialog() { _showInstallDialog.value = false }
+
+    fun clearCompletedInstallHistory() {
+        synchronized(repackQueueLock) {
+            if (hasActiveInstallTask()) return
+            _showInstallDialog.value = false
+            _installJobs.value = emptyList()
+            _finalInstallResult.value = null
+            _selectedMods.value = emptySet()
+            resetMoveState()
+        }
     }
 
     fun moveFilesToGame(silent: Boolean = false) {
@@ -4112,7 +4396,7 @@ class MainViewModel @Inject constructor(
     /** 从文件管理器返回时重扫；正在装入、更新或预解包时不插入额外任务。 */
     fun refreshModSourcesOnReturn() {
         if (!initialized || _modSourceDirs.value.isEmpty() || _isUpdatingCharacters.value ||
-            _showInstallDialog.value || _isUpdatingOutdated.value ||
+            _showInstallDialog.value || hasActiveInstallTask() || _isUpdatingOutdated.value ||
             _isDeletingAbnormal.value || prepackProgress.value != null
         ) return
         rescanAllModSources(preserveSelection = true)
@@ -5353,7 +5637,15 @@ class MainViewModel @Inject constructor(
 
     /** Toast 统一走 application context：更新可能跑过界面销毁那一刻。 */
     private fun toast(context: Context, text: String) {
-        Toast.makeText(context.applicationContext, text, Toast.LENGTH_LONG).show()
+        val appCtx = context.applicationContext ?: context
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (mainLooper != null && Looper.myLooper() != mainLooper) {
+            Handler(mainLooper).post {
+                runCatching { Toast.makeText(appCtx, text, Toast.LENGTH_LONG)?.show() }
+            }
+        } else {
+            runCatching { Toast.makeText(appCtx, text, Toast.LENGTH_LONG)?.show() }
+        }
     }
 
     /**
@@ -5609,6 +5901,24 @@ class MainViewModel @Inject constructor(
      * 产物那条没法合并，所以 [installConvertedBundles] 会先弹预警。
      */
     fun installSingle(context: Context, converted: ModInfo?, source: ModInfo?) {
+        if (isConversionQueueOpen.value) {
+            val hash = (converted ?: source)?.targetHash
+            if (converted != null && isInstallableConverted(converted)) {
+                val hasOtherMods = hash != null && (
+                    installedModRepository.listByTargetHash(hash).any {
+                        it.modUri != converted.uri.toString() && !isPcExclusiveModUri(it.modUri)
+                    } || _installJobs.value.any {
+                        it.job.hashedName == hash && it.job.modsToInstall.any { mod -> mod.kind == ModKind.PC_SOURCE }
+                    }
+                )
+                if (hasOtherMods && source != null) startRepackFor(context, listOf(source))
+                else if (hasOtherMods) installConvertedBundles(context, listOf(converted))
+                else startRepackFor(context, listOf(converted))
+            } else if (source != null) {
+                startRepackFor(context, listOf(source))
+            }
+            return
+        }
         if (rejectActiveInstall(context)) return
         if (converted != null) installConvertedBundles(context, listOf(converted))
         else if (source != null) startRepackFor(context, listOf(source))
