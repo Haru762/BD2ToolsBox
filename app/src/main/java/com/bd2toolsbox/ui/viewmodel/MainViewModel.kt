@@ -3123,6 +3123,7 @@ class MainViewModel @Inject constructor(
                     } else {
                         if (result.requiresReconciliation) {
                             reconcile++
+                            withContext(Dispatchers.IO) { refreshRecoveryStateAfterResolution() }
                             notifyLedgerNotice(result.message)
                         }
                         updateJobStatus(job.jobId, JobStatus.Failed(result.message, result.message))
@@ -3144,7 +3145,10 @@ class MainViewModel @Inject constructor(
                 throw cancelled
             } catch (failure: Exception) {
                 Log.e("MainViewModel", "直接装入失败", failure)
-                val pending = withContext(Dispatchers.IO) { installedModRepository.checkRecovery() }
+                val pending = withContext(Dispatchers.IO) {
+                    refreshRecoveryStateAfterResolution()
+                    _recoveryVerdict.value
+                }
                 val message = failure.message ?: "直接装入失败"
                 if (pending !is OperationJournalStore.RecoveryVerdict.Consistent) {
                     reconcile++
@@ -4007,7 +4011,10 @@ class MainViewModel @Inject constructor(
                 return
             }
             val result = runResult.submission
-            if (result.requiresReconciliation) notifyLedgerNotice(result.message)
+            if (result.requiresReconciliation) {
+                withContext(Dispatchers.IO) { refreshRecoveryStateAfterResolution() }
+                notifyLedgerNotice(result.message)
+            }
             if (result.filesReplaced) {
                 _finalInstallResult.value = _finalInstallResult.value?.copy(command = null)
                 (_uninstallState.value as? UninstallState.Finished)?.let {
@@ -4050,8 +4057,8 @@ class MainViewModel @Inject constructor(
     private suspend fun reportMoveExecutionFailure(detail: String) {
         val needsRecovery = withContext(Dispatchers.IO) {
             // The host also reports staging failures here. Only durable evidence warrants recovery.
-            runCatching { installedModRepository.checkRecovery() }.getOrNull() !is
-                OperationJournalStore.RecoveryVerdict.Consistent
+            refreshRecoveryStateAfterResolution()
+            _recoveryVerdict.value !is OperationJournalStore.RecoveryVerdict.Consistent
         }
         val message = if (needsRecovery) "装入未完成，请先核对游戏文件和安装记录：$detail"
             else "装入未完成：$detail"

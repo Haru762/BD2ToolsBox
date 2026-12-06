@@ -23,4 +23,6 @@ interface IFileService {
     ParcelFileDescriptor openReadOnly(String path);
 
     String statBundles(String sharedDirPath, in String[] bundleNames);
+
+    String lastError();
 }

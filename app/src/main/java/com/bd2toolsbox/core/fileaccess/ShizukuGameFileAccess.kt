@@ -110,8 +110,8 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         .processNameSuffix("file_service")
         .debuggable(android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.R)
         .tag("file_service")
-        // v10 adds the targeted bundle stat transaction.
-        .version(10)
+        // v11 adds lastError and restarts the daemon with the ownership fixes.
+        .version(11)
 
     private inner class Binding : ServiceConnection, IBinder.DeathRecipient {
         val ready = CompletableDeferred<Boolean>()
@@ -230,14 +230,7 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
                 if (!isAvailable()) return@withConnection false
                 val service = ensureServiceBound() ?: return@withConnection false
                 val gamePath = GameBundleLayout.remoteDataPath(GAME_SHARED_PATH, bundleName, hashDir)
-                val context = currentCoroutineContext()
-                context.ensureActive()
-                val copied = openBundleReadOnly(service, gamePath).use { descriptor ->
-                    descriptor != null && copyBundleDescriptorToCache(descriptor, File(destPath).absoluteFile, context)
-                }
-                if (copied) return@withConnection true
-                context.ensureActive()
-                val ok = service.copyFile(gamePath, destPath)
+                val ok = copyRemoteGameFileToLocal(service, gamePath, File(destPath))
                 if (!ok) Log.w(TAG, "Local bundle copy failed: $gamePath")
                 ok
             } catch (cancelled: CancellationException) {
@@ -254,7 +247,7 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
                 if (!isAvailable()) return@withConnection false
                 val service = ensureServiceBound() ?: return@withConnection false
                 val gamePath = GameBundleLayout.remoteDataPath(GAME_SHARED_PATH, bundleName, hashDir)
-                val ok = service.copyFile(gamePath, destPath)
+                val ok = copyRemoteGameFileToLocal(service, gamePath, File(destPath))
                 if (!ok) Log.w(TAG, "Recovery copy failed: $gamePath")
                 ok
             } catch (cancelled: CancellationException) {
@@ -338,8 +331,9 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
                 if (ok) {
                     Pair(true, "已装入游戏目录")
                 } else {
-                    Log.e(TAG, "installConvertedBundle returned false for bundle=$bundleName sourceDir=$sourceDir")
-                    Pair(false, "拷贝到游戏目录失败：$bundleName")
+                    val detail = queryLastServiceError(service)
+                    Log.e(TAG, "installConvertedBundle returned false for bundle=$bundleName sourceDir=$sourceDir detail=$detail")
+                    Pair(false, if (detail != null) "拷贝到游戏目录失败：$bundleName（$detail）" else "拷贝到游戏目录失败：$bundleName")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -430,6 +424,35 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
             Triple(false, 0, 0)
         }
     }
+}
+
+internal fun queryLastServiceError(service: IFileService): String? = try {
+    service.lastError()?.trim()?.takeIf { it.isNotBlank() }
+} catch (_: RemoteException) {
+    null
+} catch (_: NoSuchMethodError) {
+    null
+} catch (_: Exception) {
+    null
+}
+
+internal suspend fun copyRemoteGameFileToLocal(
+    service: IFileService,
+    gamePath: String,
+    destFile: File,
+    copyViaDescriptor: suspend (ParcelFileDescriptor, File) -> Boolean = { fd, dst ->
+        copyBundleDescriptorToCache(fd, dst, currentCoroutineContext())
+    },
+): Boolean {
+    val context = currentCoroutineContext()
+    context.ensureActive()
+    val target = destFile.absoluteFile
+    val copied = openBundleReadOnly(service, gamePath).use { descriptor ->
+        descriptor != null && copyViaDescriptor(descriptor, target)
+    }
+    if (copied) return true
+    context.ensureActive()
+    return service.copyFile(gamePath, target.absolutePath)
 }
 
 private const val STAT_BATCH_SIZE = 500

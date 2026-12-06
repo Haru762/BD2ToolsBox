@@ -392,6 +392,39 @@ class MoveInstallWiringTest {
         assertFalse(repo.journalFile().exists())
     }
 
+    @Test fun failedMoveCopyPublishesPendingReconciliationWithoutRestartAndAllowsImmediateRecovery() = runTest(dispatcher) {
+        coEvery { access.installConvertedBundle(any(), "selected") } answers {
+            copyCalls++
+            File(firstArg<String>()).copyRecursively(File(game, "selected"), overwrite = true)
+            false to "拷贝到游戏目录失败：selected"
+        }
+        coEvery { ShizukuManager.copyGameDataForRecovery("selected", "hash", any()) } answers {
+            File(game, "selected/hash/__data").copyTo(File(thirdArg<String>()), overwrite = true)
+            true
+        }
+
+        vm.moveFilesToGame()
+        joinMove()
+
+        assertEquals("approved", File(game, "selected/hash/__data").readText())
+        assertTrue(vm.moveState.value is MoveState.Failed)
+        assertTrue(repo.load().isEmpty())
+        assertTrue(vm.recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
+        assertTrue(vm.recoveryDispositions.value.isNotEmpty())
+        assertNotNull(vm.ledgerResetNotice.value)
+
+        vm.reconcilePendingInstalls()
+        joinMove()
+
+        assertEquals(setOf("content://mods/selected"), repo.load().keys)
+        assertEquals("Original name", repo.load()["content://mods/selected"]?.modName)
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, vm.recoveryVerdict.value)
+        assertTrue(vm.recoveryDispositions.value.isEmpty())
+        assertFalse(repo.journalFile().exists())
+        assertNull(repo.checkSubmitAllowed())
+        assertEquals(1, copyCalls)
+    }
+
     @Test fun failedSingleModRemovalLeavesItsLedgerIntactEvenAfterAnOfflineRestoreWasStaged() = runTest(dispatcher) {
         stubConversionBoundaries()
         val installed = record("selected")
@@ -414,6 +447,7 @@ class MoveInstallWiringTest {
         assertEquals(mapOf(installed.modUri to installed), repo.load())
         assertTrue(vm.moveState.value is MoveState.Failed)
         assertTrue(repo.checkRecovery() is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
+        assertTrue(vm.recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
         verify(exactly = 0) { engine.downloadBundle(any(), any(), any(), any(), any()) }
         verify(exactly = 0) { engine.restoreBundle(any(), any(), any()) }
     }

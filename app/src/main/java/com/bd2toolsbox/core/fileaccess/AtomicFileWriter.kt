@@ -116,7 +116,12 @@ class AtomicFileWriter {
         verifyBeforeCommit: (File) -> Unit,
         write: (OutputStream) -> Unit
     ) {
-        val tempStaged = File.createTempFile(STAGING_PREFIX, STAGING_SUFFIX)
+        val tempStaged = try {
+            File.createTempFile(STAGING_PREFIX, STAGING_SUFFIX)
+        } catch (err: IOException) {
+            File("/data/local/tmp").takeIf { it.isDirectory && it.canWrite() }
+                ?.let { File.createTempFile(STAGING_PREFIX, STAGING_SUFFIX, it) } ?: throw err
+        }
         try {
             FileOutputStream(tempStaged).use { out ->
                 write(out)

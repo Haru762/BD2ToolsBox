@@ -418,9 +418,9 @@ class SafeArchivePathsTest {
     private fun newRoot(): File = temporaryFolder.newFolder("output")
 
     /**
-     * 在 [link] 处建一个指向 [target] 的 NTFS junction。
+     * 在 [link] 处建一个指向 [target] 的目录链接：Windows 用 junction，其余平台用符号链接。
      *
-     * **不能用 `Files.createSymbolicLink`**：实测宿主上它抛
+     * **Windows 上不能用 `Files.createSymbolicLink`**：实测宿主上它抛
      * `FileSystemException: 客户端没有所需的特权`（需要开发者模式/管理员），
      * 而 junction（`mklink /J`）实测无需管理员。
      *
@@ -428,6 +428,10 @@ class SafeArchivePathsTest {
      * 而且这里建不出来意味着这条验收根本没被执行。
      */
     private fun createJunctionOrFail(link: File, target: File) {
+        if (!System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)) {
+            java.nio.file.Files.createSymbolicLink(link.toPath(), target.toPath())
+            return
+        }
         val process = ProcessBuilder(
             "cmd", "/c", "mklink", "/J", link.absolutePath, target.absolutePath
         ).redirectErrorStream(true).start()

@@ -27,16 +27,24 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
     /** T23：按路径缓存的列举快照，避免分页时每页重扫整个目录。 */
     private val listing = BundleListingSnapshot()
 
-    override fun copyFile(sourcePath: String, destPath: String): Boolean = try {
-        val dest = File(destPath)
-        val owner = ensureDirectory(requireNotNull(dest.absoluteFile.parentFile))
-        copyStream(File(sourcePath), dest)
-        restoreOwner(dest, owner)
-        Log.d(TAG, "Successfully copied $sourcePath to $destPath")
-        true
-    } catch (e: Exception) {
-        Log.e(TAG, "Error copying $sourcePath to $destPath", e)
-        false
+    @Volatile private var lastErrorMessage: String? = null
+
+    override fun lastError(): String? = lastErrorMessage
+
+    override fun copyFile(sourcePath: String, destPath: String): Boolean {
+        lastErrorMessage = null
+        return try {
+            val dest = File(destPath)
+            val owner = ensureDirectory(requireNotNull(dest.absoluteFile.parentFile))
+            copyStream(File(sourcePath), dest)
+            restoreOwner(dest, owner)
+            Log.d(TAG, "Successfully copied $sourcePath to $destPath")
+            true
+        } catch (e: Exception) {
+            lastErrorMessage = "${e.javaClass.simpleName}: ${e.message ?: "unknown"}"
+            Log.e(TAG, "Error copying $sourcePath to $destPath", e)
+            false
+        }
     }
 
     /**
@@ -48,11 +56,13 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
      * 不许把它说成「整批成功/整批失败」。
      */
     override fun copyDirectory(sourceDirPath: String, destDirPath: String): Boolean {
+        lastErrorMessage = null
         return try {
             val sourceDir = File(sourceDirPath)
             // 必须先确认源存在：否则递归里 listFiles() 返回 null 会被 ?. 跳过，
             // 结果是「创建了一个空的目标目录 + 报告成功」—— 对游戏目录等于塞进一个空 bundle
             if (!sourceDir.isDirectory) {
+                lastErrorMessage = "Source directory does not exist: $sourceDirPath"
                 Log.e(TAG, "Source directory does not exist: $sourceDirPath")
                 return false
             }
@@ -60,6 +70,7 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
             Log.d(TAG, "Successfully copied directory $sourceDirPath to $destDirPath")
             true
         } catch (e: Exception) {
+            lastErrorMessage = "${e.javaClass.simpleName}: ${e.message ?: "unknown"}"
             Log.e(TAG, "Error copying directory $sourceDirPath to $destDirPath", e)
             false
         }
@@ -198,10 +209,20 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
         try {
             Os.chown(dest.absolutePath, owner.uid, owner.gid)
         } catch (e: ErrnoException) {
-            // On emulated storage FUSE can already report the host owner while denying chown.
             val actual = Os.stat(dest.absolutePath)
-            if (actual.st_uid != owner.uid || actual.st_gid != owner.gid) {
-                throw IOException("Cannot preserve ownership: ${dest.absolutePath}", e)
+            when (val action = decidePostChownAction(Os.getuid(), owner.uid, actual.st_uid, actual.st_mode)) {
+                PostChownAction.KeepAsIs -> return
+                is PostChownAction.EnsureReadableByGame -> {
+                    val (chmodMode, isDirectory) = action
+                    Log.w(TAG, "Non-root uid=${Os.getuid()} cannot chown ${dest.absolutePath} to ${owner.uid}:${owner.gid} (actual ${actual.st_uid}:${actual.st_gid}); ensuring readable mode=${chmodMode.toString(8)}")
+                    runCatching { Os.chmod(dest.absolutePath, chmodMode) }
+                    dest.setReadable(true, false)
+                    if (isDirectory) dest.setExecutable(true, false)
+                }
+                PostChownAction.Fail -> throw IOException(
+                    "Cannot preserve ownership: ${dest.absolutePath} (expected ${owner.uid}:${owner.gid}, actual ${actual.st_uid}:${actual.st_gid})",
+                    e
+                )
             }
         }
     }
@@ -255,4 +276,24 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
     private companion object {
         const val TAG = "ShizukuFileService"
     }
+}
+
+internal sealed interface PostChownAction {
+    data object KeepAsIs : PostChownAction
+    data class EnsureReadableByGame(val chmodMode: Int, val isDirectory: Boolean) : PostChownAction
+    data object Fail : PostChownAction
+}
+
+internal fun decidePostChownAction(
+    processUid: Int,
+    expectedUid: Int,
+    actualUid: Int,
+    actualMode: Int,
+): PostChownAction {
+    // FUSE may report a different GID even when the game already owns the entry.
+    if (actualUid == expectedUid) return PostChownAction.KeepAsIs
+    if (processUid == 0) return PostChownAction.Fail
+    val isDirectory = (actualMode and 0xf000) == 0x4000
+    val chmodMode = (actualMode and 0x1ff) or (if (isDirectory) 0b000_101_101 else 0b000_100_100)
+    return PostChownAction.EnsureReadableByGame(chmodMode, isDirectory)
 }
