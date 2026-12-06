@@ -201,6 +201,7 @@ class ChaquopyModEngine(
         outputDir: String,
         quality: String,
         includeCensorCloud: Boolean,
+        forceRefresh: Boolean,
         onProgress: (String) -> Unit,
     ): Pair<Boolean, PcExclusiveCatalogResult?> =
         callMain(
@@ -210,6 +211,7 @@ class ChaquopyModEngine(
             quality,
             includeCensorCloud,
             Progress(onProgress),
+            *(if (forceRefresh) arrayOf(true) else emptyArray()),
             onFailure = { false to null },
         ) { cells ->
             if (!cells[0].asBool()) return@callMain false to null

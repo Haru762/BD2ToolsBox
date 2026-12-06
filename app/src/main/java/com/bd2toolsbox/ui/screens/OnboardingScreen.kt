@@ -30,8 +30,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +52,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.bd2toolsbox.ui.components.ShizukuQuickGuideCard
+import com.bd2toolsbox.ui.components.ShizukuWizardSheet
+import com.bd2toolsbox.ui.components.rememberShizukuStepState
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 import kotlinx.coroutines.launch
@@ -66,6 +72,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun OnboardingScreen(
     onPickFolder: () -> Unit,
+    onRecheckShizuku: () -> Unit,
     onFinish: () -> Unit
 ) {
     val pages = remember { onboardingPages() }
@@ -116,7 +123,12 @@ fun OnboardingScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) { index ->
-                OnboardingStepPage(page = pages[index], index = index, onPickFolder = onPickFolder)
+                OnboardingStepPage(
+                    page = pages[index],
+                    index = index,
+                    onPickFolder = onPickFolder,
+                    onRecheckShizuku = onRecheckShizuku
+                )
             }
 
             Column(
@@ -229,7 +241,8 @@ private data class OnboardingPage(
     val bullets: List<String> = emptyList(),
     val note: String? = null,
     /** 这一页要不要给「现在就选文件夹」的按钮 */
-    val withFolderAction: Boolean = false
+    val withFolderAction: Boolean = false,
+    val withShizukuGuide: Boolean = false
 )
 
 private fun onboardingPages() = listOf(
@@ -245,11 +258,8 @@ private fun onboardingPages() = listOf(
     OnboardingPage(
         icon = Icons.Default.Key,
         title = "先启动 Shizuku",
-        body = "Android 不让普通应用直接修改游戏的缓存目录。装入 mod 前，需要先启动 Shizuku 并给本工具授权。",
-        bullets = listOf(
-            "按 Shizuku 里的说明启动：未 root 可用无线调试，已 root 可以直接启动",
-            "回到本工具，看到授权提示时点「允许」"
-        ),
+        body = "跟着下方亮起的步骤操作。返回这里后，进度会自动更新。",
+        withShizukuGuide = true,
         note = "没有 Shizuku 也能转换，但不能把 mod 装进游戏。"
     ),
     OnboardingPage(
@@ -286,7 +296,12 @@ private fun onboardingPages() = listOf(
 )
 
 @Composable
-private fun OnboardingStepPage(page: OnboardingPage, index: Int, onPickFolder: () -> Unit) {
+private fun OnboardingStepPage(
+    page: OnboardingPage,
+    index: Int,
+    onPickFolder: () -> Unit,
+    onRecheckShizuku: () -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.surface.luminance() < 0.5f
     val accent = when (index % 3) {
@@ -330,6 +345,17 @@ private fun OnboardingStepPage(page: OnboardingPage, index: Int, onPickFolder: (
 
                     if (page.bullets.isNotEmpty()) {
                         OnboardingBulletList(page.bullets, accent)
+                    }
+
+                    if (page.withShizukuGuide) {
+                        val stepState by rememberShizukuStepState()
+                        var showWizard by rememberSaveable { mutableStateOf(false) }
+                        ShizukuQuickGuideCard(
+                            state = stepState,
+                            onRecheck = onRecheckShizuku,
+                            onOpenFullWizard = { showWizard = true }
+                        )
+                        if (showWizard) ShizukuWizardSheet(onDismiss = { showWizard = false })
                     }
 
                     if (page.withFolderAction) {

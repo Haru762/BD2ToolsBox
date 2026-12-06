@@ -78,6 +78,15 @@ interface ModEngine {
         quality: String,
         includeCensorCloud: Boolean = true,
         onProgress: (String) -> Unit,
+    ): Pair<Boolean, PcExclusiveCatalogResult?> =
+        listPcExclusiveTargets(outputDir, quality, includeCensorCloud, forceRefresh = false, onProgress = onProgress)
+
+    fun listPcExclusiveTargets(
+        outputDir: String,
+        quality: String,
+        includeCensorCloud: Boolean = true,
+        forceRefresh: Boolean = false,
+        onProgress: (String) -> Unit,
     ): Pair<Boolean, PcExclusiveCatalogResult?>
 
     fun applyPcExclusiveBundle(

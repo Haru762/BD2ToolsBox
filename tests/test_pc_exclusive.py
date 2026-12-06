@@ -19,6 +19,7 @@ for p in (PY_DIR, VENDOR_DIR):
 
 import catalog_parser
 import cdn_downloader
+import main_script
 import maintenance_info_pb2
 import pc_exclusive
 
@@ -53,6 +54,51 @@ class CdnVersionCacheTest(unittest.TestCase):
             self.assertEqual(cdn_downloader.get_cdn_version("SD", force_refresh=True), "sd-2")
             self.assertEqual(cdn_downloader.get_cdn_version("HD"), "hd-2")
             self.assertEqual(fetch.call_count, 2)
+
+    def test_pc_exclusive_entrypoint_can_force_maintenance_refresh(self):
+        with (tempfile.TemporaryDirectory() as output_dir,
+              mock.patch.object(cdn_downloader, "_fetch_maintenance_binary", side_effect=[
+                  self._maintenance("hd-1", "sd-1"),
+                  self._maintenance("hd-2", "sd-2"),
+              ]) as fetch,
+              mock.patch.object(pc_exclusive, "load_cached_pc_exclusive_targets", return_value=[])):
+            self.assertEqual(cdn_downloader.get_cdn_version("HD"), "hd-1")
+            ok, cached = main_script.list_pc_exclusive_targets(output_dir, "FHD", True, None)
+            self.assertTrue(ok, cached)
+            self.assertEqual(json.loads(cached)["version"], "hd-1")
+            fetch.assert_called_once_with()
+
+            ok, refreshed = main_script.list_pc_exclusive_targets(output_dir, "FHD", True, None, True)
+            self.assertTrue(ok, refreshed)
+            self.assertEqual(json.loads(refreshed)["version"], "hd-2")
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_maintenance_requests_fallback_uses_short_connect_and_read_timeouts(self):
+        with (mock.patch.object(cdn_downloader, "_maintenance_via_java", side_effect=ImportError),
+              mock.patch.object(cdn_downloader.requests, "put") as put):
+            put.return_value.text = '{"data":"AQI="}'
+
+            self.assertEqual(cdn_downloader._fetch_maintenance_binary(), b"\x01\x02")
+            put.assert_called_once_with(
+                cdn_downloader.MAINTENANCE_URL,
+                headers=cdn_downloader._MAINTENANCE_HEADERS,
+                data="EAQ=",
+                timeout=(4.5, 6.0),
+            )
+
+    def test_maintenance_java_uses_short_connect_and_read_timeouts(self):
+        connection = mock.Mock()
+        connection.getResponseCode.return_value = 503
+        url = mock.Mock()
+        url.return_value.openConnection.return_value = connection
+
+        with mock.patch.dict(sys.modules, {"java.net": mock.Mock(URL=url)}):
+            self.assertIsNone(cdn_downloader._maintenance_via_java())
+
+        url.assert_called_once_with(cdn_downloader.MAINTENANCE_URL)
+        connection.setConnectTimeout.assert_called_once_with(4500)
+        connection.setReadTimeout.assert_called_once_with(6000)
+        connection.disconnect.assert_called_once_with()
 
     def test_cache_expires_at_a_monotonic_deadline(self):
         with (mock.patch.object(cdn_downloader.time, "monotonic", return_value=100.0) as clock,

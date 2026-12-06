@@ -55,6 +55,14 @@ interface GameFileAccess {
      */
     suspend fun listGameBundles(): DirectoryListingResult
 
+    suspend fun statGameBundles(bundleNames: Collection<String>): DirectoryListingResult {
+        val wanted = bundleNames.toSet()
+        return when (val full = listGameBundles()) {
+            is DirectoryListingResult.Success -> DirectoryListingResult.Success(full.entries.filter { it.name in wanted })
+            is DirectoryListingResult.Failure -> full
+        }
+    }
+
     suspend fun installConvertedBundle(sourceDir: String, bundleName: String): Pair<Boolean, String>
 
     // ---------------------------------------------------------------- bundle 扫描编排

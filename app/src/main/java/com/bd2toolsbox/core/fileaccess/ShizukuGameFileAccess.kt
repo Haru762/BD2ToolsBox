@@ -5,6 +5,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import android.util.Log
 import com.bd2toolsbox.IFileService
 import com.bd2toolsbox.core.engine.ModEngine
@@ -25,6 +26,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
@@ -102,8 +110,8 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         .processNameSuffix("file_service")
         .debuggable(android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.R)
         .tag("file_service")
-        // v9 introduces a read-only descriptor for local bundle scans.
-        .version(9)
+        // v10 adds the targeted bundle stat transaction.
+        .version(10)
 
     private inner class Binding : ServiceConnection, IBinder.DeathRecipient {
         val ready = CompletableDeferred<Boolean>()
@@ -309,6 +317,18 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         result
     }
 
+    override suspend fun statGameBundles(bundleNames: Collection<String>): DirectoryListingResult = withConnection {
+        if (!isAvailable()) {
+            return@withConnection DirectoryListingResult.Failure(
+                OperationError(OperationErrorKind.NOT_CONNECTED, "Shizuku 不可用，无法读取游戏目录")
+            )
+        }
+        val service = ensureServiceBound() ?: return@withConnection DirectoryListingResult.Failure(
+            OperationError(OperationErrorKind.NOT_CONNECTED, "无法连接 Shizuku 文件服务")
+        )
+        requestBundleStats(service, GAME_SHARED_PATH, bundleNames) { super.statGameBundles(bundleNames) }
+    }
+
     override suspend fun installConvertedBundle(sourceDir: String, bundleName: String): Pair<Boolean, String> =
         withConnection {
             val (service, error) = requireService()
@@ -411,6 +431,68 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         }
     }
 }
+
+private const val STAT_BATCH_SIZE = 500
+
+internal suspend fun requestBundleStats(
+    service: IFileService,
+    sharedDirPath: String,
+    bundleNames: Collection<String>,
+    fallback: suspend () -> DirectoryListingResult,
+): DirectoryListingResult {
+    val entries = ArrayList<DirectoryEntry>()
+    for (batch in bundleNames.distinct().chunked(STAT_BATCH_SIZE).ifEmpty { listOf(emptyList()) }) {
+        currentCoroutineContext().ensureActive()
+        val response: String? = try {
+            service.statBundles(sharedDirPath, batch.toTypedArray())
+        } catch (_: RemoteException) {
+            null
+        } catch (_: NoSuchMethodError) {
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return DirectoryListingResult.Failure(
+                OperationError(OperationErrorKind.IO, "游戏目录读取失败：${e.message}", detail = e.toString())
+            )
+        }
+        // The generated AIDL proxy can also return null for an unimplemented transaction.
+        if (response == null) return fallback()
+        when (val result = decodeBundleStats(response)) {
+            is DirectoryListingResult.Success -> entries.addAll(result.entries)
+            is DirectoryListingResult.Failure -> return result
+        }
+    }
+    return DirectoryListingResult.Success(entries)
+}
+
+private fun decodeBundleStats(response: String): DirectoryListingResult = try {
+    val root = Json.parseToJsonElement(response).jsonObject
+    val ok = (root["ok"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+    require(ok != null) { "Missing stat result flag" }
+    if (ok) {
+        val entries = requireNotNull(root["entries"]).jsonArray.map { item ->
+            val obj = item.jsonObject
+            val name = requireNotNull(obj["name"].nonBlankString())
+            val hash = requireNotNull(obj["hash"].nonBlankString())
+            val size = (obj["size"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+            require(size != null && size >= 0)
+            DirectoryEntry(name, hash, size)
+        }
+        DirectoryListingResult.Success(entries)
+    } else {
+        DirectoryListingResult.Failure(
+            OperationError(OperationErrorKind.IO, "游戏目录读取失败：${root["error"].nonBlankString() ?: "unknown"}")
+        )
+    }
+} catch (e: IllegalArgumentException) {
+    DirectoryListingResult.Failure(
+        OperationError(OperationErrorKind.MALFORMED_DATA, "游戏目录读取失败：${e.message}", detail = e.toString())
+    )
+}
+
+private fun JsonElement?.nonBlankString(): String? =
+    (this as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 
 private const val SCAN_TAG = "ShizukuGameFileAccess"
 private const val SCAN_WORKERS = 3

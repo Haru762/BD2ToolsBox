@@ -271,6 +271,10 @@ class BundleBackupRepository(
         if (forRestore) trustedBaseline(bundleName, hashDir)
         else byteAnchoredBaseline(bundleName, hashDir)
 
+    /** Fast O(1) sidecar metadata check for UI plan estimation; actual install still runs full SHA-256 via classifyBackup. */
+    fun hasTrustedReusableBackup(bundleName: String, hashDir: String, forRestore: Boolean): Boolean =
+        reuseBaseline(bundleName, hashDir, forRestore) != null
+
     fun hasVerifiedBackup(bundleName: String, hashDir: String, forRestore: Boolean): Boolean {
         val baseline = reuseBaseline(bundleName, hashDir, forRestore) ?: return false
         return PristineVerifier(digester).classifyBackup(backupFile(bundleName, hashDir), baseline) == Verdict.PRISTINE

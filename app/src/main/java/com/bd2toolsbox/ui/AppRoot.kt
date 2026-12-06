@@ -482,6 +482,7 @@ fun AppRoot(
                                 OnboardingScreen(
                                     // 复用主界面的选择器；选完就真的记住了。
                                     onPickFolder = { modSourceDirLauncher.launch(Unit) },
+                                    onRecheckShizuku = handoffs.recheckShizuku,
                                     onFinish = { viewModel.completeOnboarding() }
                                 )
                             }

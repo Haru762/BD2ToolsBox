@@ -17,6 +17,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
+import androidx.lifecycle.Lifecycle
 import androidx.activity.ComponentActivity
 import dagger.hilt.android.AndroidEntryPoint
 import androidx.activity.compose.BackHandler
@@ -86,7 +88,11 @@ import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.PreviewState
 import com.bd2toolsbox.ui.components.RecoveryBanner
+import com.bd2toolsbox.ui.components.SHIZUKU_PERMISSION_REQUEST_CODE
+import com.bd2toolsbox.ui.components.ShizukuStepState
 import com.bd2toolsbox.ui.components.TaskProgressPanel
+import com.bd2toolsbox.ui.components.queryShizukuStepState
+import com.bd2toolsbox.ui.components.requestShizukuPermissionSafely
 import com.bd2toolsbox.ui.AppRoot
 import com.bd2toolsbox.ui.AppSystemHandoffs
 import com.bd2toolsbox.ui.TopLevelTab
@@ -140,7 +146,10 @@ class MainActivity : ComponentActivity() {
     // T20：字段注入，不再经静态 UpdateRepository.get(context)
     @javax.inject.Inject lateinit var updateRepository: UpdateRepository
 
-    private val SHIZUKU_PERMISSION_REQUEST_CODE = 1001
+    private companion object {
+        // Key the prompt to the binder itself so rotating the Activity doesn't prompt again.
+        var autoPromptedShizukuBinder: IBinder? = null
+    }
 
     /**
      * T19：Activity 自己持有的一份占用。旧行为是 `onDestroy` 时无条件 unbind，会切断
@@ -152,9 +161,15 @@ class MainActivity : ComponentActivity() {
     private val shizukuPermissionListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
             if (requestCode == SHIZUKU_PERMISSION_REQUEST_CODE && grantResult == PackageManager.PERMISSION_GRANTED) {
-                runOnUiThread { viewModel.recheckShizuku() }
+                runOnUiThread { connectShizuku(allowAutoPrompt = false) }
             }
         }
+
+    private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
+        runOnUiThread {
+            connectShizuku(allowAutoPrompt = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -178,15 +193,8 @@ class MainActivity : ComponentActivity() {
         // 只要还有其他占用者（后台安装/扫描任务）。
         shizukuConnectionToken = ShizukuManager.acquireConnection()
 
-        try {
-            Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
-            // 自動請求 Shizuku 權限
-            if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
-            }
-        } catch (_: Exception) {
-            // Shizuku not available
-        }
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+        Shizuku.addBinderReceivedListener(shizukuBinderReceivedListener)
 
         setContent {
             AppRoot(
@@ -205,6 +213,27 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         updateViewModel.refreshAfterResume()
+        connectShizuku(allowAutoPrompt = true)
+    }
+
+    private fun connectShizuku(allowAutoPrompt: Boolean) {
+        if (isFinishing || isDestroyed || !runCatching { Shizuku.pingBinder() }.getOrDefault(false)) return
+        val granted = runCatching {
+            if (Shizuku.isPreV11()) return
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrNull() ?: return
+        if (granted) {
+            viewModel.recheckShizuku()
+        } else if (allowAutoPrompt) {
+            runCatching {
+                val binder = Shizuku.getBinder() ?: return@runCatching
+                if (binder === autoPromptedShizukuBinder || Shizuku.shouldShowRequestPermissionRationale()) {
+                    return@runCatching
+                }
+                autoPromptedShizukuBinder = binder
+                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
+            }
+        }
     }
 
     override fun onRestart() {
@@ -213,14 +242,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener)
+        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
         super.onDestroy()
         // 更新下载广播注册于 onCreate，这里配对注销
         runCatching { unregisterReceiver(updateDownloadReceiver) }
-        try {
-            Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
-        } catch (_: Exception) {
-            // Shizuku not available
-        }
         // T19：旧行为是 isFinishing 时无条件 unbind（会切断仍在 installScope/ScanService 里
         // 跑着的任务的连接），现在改成无条件释放 Activity 自己那一份占用——它只减去
         // 本实例的占用，后台任务自己持有的 token 不受影响，真正解绑只在全部 token 都
@@ -235,12 +261,6 @@ class MainActivity : ComponentActivity() {
         shizukuConnectionToken = null
     }
 
-    /**
-     * 重新检测 Shizuku 并给出即时反馈。
-     *
-     * 没有 Toast 的话，Shizuku 仍未启动时界面不会有任何变化，
-     * 用户无法区分「点了没生效」和「检测过但仍不可用」。
-     */
     /**
      * 拉起系统安装器装下载好的更新包。
      *
@@ -282,13 +302,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun recheckShizukuWithFeedback(viewModel: MainViewModel) {
-        val available = viewModel.recheckShizuku()
-        val msg = if (available) {
-            "已检测到 Shizuku，可以装入游戏了"
-        } else {
-            "Shizuku 仍未运行，请先在 Shizuku 中启动服务"
+        val message = when (queryShizukuStepState(this)) {
+            ShizukuStepState.NOT_INSTALLED -> "尚未安装 Shizuku，请先按引导下载安装"
+            ShizukuStepState.NOT_RUNNING -> "Shizuku 服务尚未启动，请先按引导开启无线调试并启动"
+            ShizukuStepState.PERMISSION_NEEDED -> {
+                requestShizukuPermissionSafely(this, SHIZUKU_PERMISSION_REQUEST_CODE)
+                return
+            }
+            ShizukuStepState.READY -> {
+                viewModel.recheckShizuku()
+                "Shizuku 已连接就绪，可以装入游戏了"
+            }
         }
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 }
 

@@ -683,7 +683,8 @@ def merge_spine_assets(mod_dir_path, progress_callback=None):
 # 官方 PC 独占资源（_v3 / 反和谐迷雾）自动发现与无损重打包
 # ---------------------------------------------------------------------------
 
-def list_pc_exclusive_targets(output_dir, quality="HD", include_censor_cloud=True, progress_callback=None):
+def list_pc_exclusive_targets(output_dir, quality="HD", include_censor_cloud=True, progress_callback=None,
+                              force_refresh=False):
     """Kotlin 入口：解析当前版本 catalog，返回可装入的官方 PC 独占目标 JSON。
 
     返回 (True, json_str) 或 (False, 错误原因)。
@@ -692,7 +693,7 @@ def list_pc_exclusive_targets(output_dir, quality="HD", include_censor_cloud=Tru
     report = _reporter(progress_callback)
     try:
         quality = cdn_downloader.normalize_quality(quality)
-        version = cdn_downloader.get_cdn_version(quality)
+        version = cdn_downloader.get_cdn_version(quality, force_refresh=bool(force_refresh))
         degraded = False
         targets = None
 

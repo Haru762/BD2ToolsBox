@@ -19,6 +19,11 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.neowizgames.game.browndust2" />
+    </queries>
+
     <!-- pageSizeCompat（T15）：16 KB 页设备（Android 15+）上显式要求页大小兼容模式。
          自带的 libastcenc.so 来源不明、无法重编，Chaquopy wheel 里的 PIL/lz4/brotli/freetype
          也只有 4 KB 链接对齐，没有兼容模式它们在 16 KB 页上加载不了。低于 API 36 的系统

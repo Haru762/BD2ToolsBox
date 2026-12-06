@@ -12,9 +12,13 @@ import com.bd2toolsbox.core.model.PcExclusivePlanState
 import com.bd2toolsbox.core.model.PcExclusiveTarget
 import com.bd2toolsbox.core.model.pcExclusiveUriFor
 import com.bd2toolsbox.core.python.PythonRuntime
+import com.bd2toolsbox.core.storage.BackupProvenance
+import com.bd2toolsbox.core.storage.BaselineSource
+import com.bd2toolsbox.core.storage.Digester
 import com.bd2toolsbox.core.storage.JvmTestStagingIdentity
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.StagingDirectoryLease
+import com.bd2toolsbox.core.storage.StreamingDigest
 import com.bd2toolsbox.data.model.BundleCleanState
 import com.bd2toolsbox.data.model.InstallJob
 import com.bd2toolsbox.data.model.InstalledModRecord
@@ -45,6 +49,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -54,7 +59,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -67,11 +75,18 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.RandomAccessFile
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PcExclusiveInstallWiringTest {
     @get:Rule val temp = TemporaryFolder()
     private val dispatcher = StandardTestDispatcher()
+    private val backupDigests = AtomicInteger()
     private lateinit var scope: CoroutineScope
     private lateinit var vm: MainViewModel
     private lateinit var repo: InstalledModRepository
@@ -120,13 +135,17 @@ class PcExclusiveInstallWiringTest {
 
         val executor = InstallExecutor(repo, access)
         val uninstallExecutor = UninstallExecutor(repo)
+        val sha256 = StreamingDigest.sha256()
         vm = MainViewModel(
             SavedStateHandle(),
             context,
             character,
             ModRepository(context, character),
             repo,
-            BundleBackupRepository(context),
+            BundleBackupRepository(context, Digester { file ->
+                backupDigests.incrementAndGet()
+                sha256.digest(file)
+            }),
             PreviewCacheRepository(context),
             engine,
             mockk(relaxed = true),
@@ -148,6 +167,9 @@ class PcExclusiveInstallWiringTest {
         every { ShizukuManager.releaseConnection(any()) } just Runs
         every { ShizukuManager.isRunning() } returns true
         coEvery { ShizukuManager.listGameBundles() } returns null
+        mockkObject(GameFileAccess.Companion)
+        every { GameFileAccess.get() } returns access
+        every { access.isAvailable() } returns false
     }
 
     @After fun cleanup() {
@@ -290,21 +312,103 @@ class PcExclusiveInstallWiringTest {
     }
 
     @Test
-    fun externallyModifiedBundleIsSkippedByDefaultEvenWithoutLedgerRecords() = runTest(dispatcher) {
+    fun externallyModifiedBundleIsSkippedByDefaultEvenWithoutLedgerRecords() = runTest(dispatcher, timeout = 20.seconds) {
         mockkStatic(PythonRuntime::class)
         every { PythonRuntime.ensureStarted(context) } just Runs
+        every { access.isAvailable() } returns true
         val raw = PcExclusiveTarget("external", "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
         every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returns
             (true to PcExclusiveCatalogResult("v1", false, listOf(raw)))
-        every { engine.getBundleMeta(any(), "HD", any()) } returns (mapOf("external" to (100L to "hash")) to false)
-        coEvery { ShizukuManager.listGameBundles() } returns mapOf("external" to ("hash" to 42L))
+        coEvery { ShizukuManager.statGameBundles(listOf("external")) } returns mapOf("external" to ("hash" to 42L))
 
-        vm.openPcExclusiveDialog()
-        val ready = vm.pcExclusiveState.first { it !is PcExclusivePlanState.Loading } as PcExclusivePlanState.Ready
+        val fullScan = field<Mutex>("bundleCleanScan")
+        fullScan.lock()
+        val ready = try {
+            vm.openPcExclusiveDialog()
+            awaitPcExclusiveReady()
+        } finally {
+            fullScan.unlock()
+        }
         assertTrue(repo.load().isEmpty())
         assertEquals(listOf("external"), ready.conflictingTargets.map { it.bundleName })
         assertTrue(ready.effectiveTargets.isEmpty())
         assertEquals(0L, ready.estimatedDownloadBytes)
+        coVerify(exactly = 1) { ShizukuManager.statGameBundles(listOf("external")) }
+        coVerify(exactly = 0) { ShizukuManager.listGameBundles() }
+    }
+
+    @Test
+    fun diskCatalogPublishesReadyWithoutLoadingWhileLiveFetchIsBlocked() = runTest(dispatcher, timeout = 20.seconds) {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        every { ShizukuManager.isRunning() } returns false
+        val cachedVersion = "20261202213730"
+        val liveVersion = "20261203213730"
+        val trusted = "0123456789abcdef0123456789abcdef"
+        val legacy = "1123456789abcdef0123456789abcdef"
+        val hash = "fedcba9876543210fedcba9876543210"
+        val size = 4L * 1024 * 1024
+        val writer = BundleBackupRepository(context)
+        val source = temp.newFile("large-original")
+        RandomAccessFile(source, "rw").use { it.setLength(size) }
+        val provenance = BackupProvenance(BaselineSource.CATALOG_DOWNLOAD, catalogSize = size, quality = "HD")
+        assertTrue(writer.saveBackup(trusted, hash, source, provenance))
+        // An unchanged size makes this still eligible for estimation, but not actual byte-verified reuse.
+        RandomAccessFile(writer.backupFile(trusted, hash), "rw").use { it.writeByte(1) }
+        assertFalse(writer.hasVerifiedBackup(trusted, hash, forRestore = false))
+        source.copyTo(writer.backupFile(legacy, hash))
+
+        File(context.filesDir, "pc_exclusive_targets_HD_$cachedVersion.json").writeText(
+            """
+            {"schemaVersion":1,"targetsMap":{"items":[
+                {"bundleName":"$trusted","bundleHash":"$hash","sizeBytes":$size,
+                 "category":"gacha","fileId":"gacha","assetHint":"gacha_v3.png"},
+                {"bundleName":"$legacy","bundleHash":"$hash","sizeBytes":$size,
+                 "category":"gacha","fileId":"gacha","assetHint":"gacha_v3.png"}
+            ]}}
+            """.trimIndent()
+        )
+        val liveFetchStarted = CompletableDeferred<Unit>()
+        val releaseLiveFetch = CountDownLatch(1)
+        val liveTarget = PcExclusiveTarget(legacy, hash, 120L, PcExclusiveCategory.GACHA, "gacha", "gacha_v3.png")
+        every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } answers {
+            liveFetchStarted.complete(Unit)
+            check(releaseLiveFetch.await(15, TimeUnit.SECONDS)) { "Test did not release the live catalog fetch" }
+            true to PcExclusiveCatalogResult(liveVersion, false, listOf(liveTarget))
+        }
+        val sawLoading = AtomicBoolean()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.pcExclusiveState.collect { if (it is PcExclusivePlanState.Loading) sawLoading.set(true) }
+        }
+
+        try {
+            vm.openPcExclusiveDialog()
+            assertFalse(vm.pcExclusiveState.value is PcExclusivePlanState.Loading)
+            val cached = awaitPcExclusiveReady()
+            liveFetchStarted.await()
+            assertEquals(cachedVersion, cached.version)
+            assertEquals(listOf(trusted), cached.targets.filter { it.isLocallyCached }.map { it.bundleName })
+            assertEquals(1, cached.locallyCachedCount)
+            assertEquals(size, cached.estimatedDownloadBytes)
+            assertEquals("Opening the plan must not digest multi-MB backups", 0, backupDigests.get())
+            assertEquals(cached, vm.pcExclusiveState.value)
+            assertFalse("A valid disk catalog must not show Loading", sawLoading.get())
+
+            vm.dismissPcExclusiveDialog()
+            assertEquals(PcExclusivePlanState.Hidden, vm.pcExclusiveState.value)
+            vm.openPcExclusiveDialog()
+            assertEquals(cached, awaitPcExclusiveReady())
+            vm.setPcExclusiveIncludeCensorCloud(false)
+        } finally {
+            releaseLiveFetch.countDown()
+        }
+
+        val refreshed = awaitPcExclusiveReady { it.version == liveVersion }
+        assertEquals(120L, refreshed.estimatedDownloadBytes)
+        assertFalse(refreshed.includeCensorCloud)
+        assertFalse("Live revalidation must not show Loading", sawLoading.get())
+        verify(exactly = 1) { engine.listPcExclusiveTargets(any(), "HD", true, any()) }
+        verify(exactly = 0) { engine.getBundleMeta(any(), any(), any()) }
     }
 
     @Test
@@ -314,12 +418,10 @@ class PcExclusiveInstallWiringTest {
         val target = PcExclusiveTarget("pc_bundle", "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
         every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returns
             (true to PcExclusiveCatalogResult("v1", false, listOf(target)))
-        every { engine.getBundleMeta(any(), "HD", any()) } returns
-            (mapOf(target.bundleName to (100L to "hash")) to false)
         coEvery { ShizukuManager.listGameBundles() } returns mapOf(target.bundleName to ("hash" to 42L))
 
         vm.openPcExclusiveDialog()
-        val initial = awaitPcExclusiveReady()
+        val initial = awaitPcExclusiveReady { it.conflictingTargets.isNotEmpty() }
         assertFalse(initial.targets.single().isInstalled)
         assertTrue(initial.targets.single().conflictingModNames.isNotEmpty())
         vm.setPcExclusiveIncludeCensorCloud(false)
@@ -332,7 +434,7 @@ class PcExclusiveInstallWiringTest {
         ))
         vm.openPcExclusiveDialog()
         assertFalse(vm.pcExclusiveState.value is PcExclusivePlanState.Loading)
-        val installed = awaitPcExclusiveReady()
+        val installed = awaitPcExclusiveReady { target.bundleName in it.activeInstalledBundles }
         assertTrue(installed.targets.single().isInstalled)
         assertTrue(installed.targets.single().conflictingModNames.isEmpty())
         assertEquals(setOf(target.bundleName), installed.activeInstalledBundles)
@@ -350,7 +452,7 @@ class PcExclusiveInstallWiringTest {
         assertTrue(restored.activeInstalledBundles.isEmpty())
         assertEquals(0, vm.pcExclusiveActiveCount.value)
         verify(exactly = 1) { engine.listPcExclusiveTargets(any(), "HD", true, any()) }
-        verify(exactly = 1) { engine.getBundleMeta(any(), any(), any()) }
+        verify(exactly = 0) { engine.getBundleMeta(any(), any(), any()) }
         coVerify(exactly = 1) { ShizukuManager.listGameBundles() }
     }
 
@@ -362,8 +464,6 @@ class PcExclusiveInstallWiringTest {
         val target = PcExclusiveTarget("pc_bundle", "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
         every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returns
             (true to PcExclusiveCatalogResult("v1", false, listOf(target)))
-        every { engine.getBundleMeta(any(), "HD", any()) } returns
-            (mapOf(target.bundleName to (100L to "hash")) to false)
         coEvery { ShizukuManager.listGameBundles() } returns mapOf(target.bundleName to ("hash" to 100L))
 
         vm.openPcExclusiveDialog()
@@ -372,11 +472,11 @@ class PcExclusiveInstallWiringTest {
         coEvery { ShizukuManager.listGameBundles() } returns mapOf(target.bundleName to ("hash" to 42L))
         assertTrue(vm.recheckShizuku())
         vm.openPcExclusiveDialog()
-        val modified = awaitPcExclusiveReady()
+        val modified = awaitPcExclusiveReady { it.conflictingTargets.isNotEmpty() }
         assertEquals(listOf(target.bundleName), modified.conflictingTargets.map { it.bundleName })
         assertTrue(modified.effectiveTargets.isEmpty())
         verify(exactly = 1) { engine.listPcExclusiveTargets(any(), "HD", true, any()) }
-        verify(exactly = 1) { engine.getBundleMeta(any(), any(), any()) }
+        verify(exactly = 0) { engine.getBundleMeta(any(), any(), any()) }
         coVerify(exactly = 2) { ShizukuManager.listGameBundles() }
     }
 
@@ -386,18 +486,16 @@ class PcExclusiveInstallWiringTest {
         every { PythonRuntime.ensureStarted(context) } just Runs
         every { ShizukuManager.isRunning() } returns false
         val target = PcExclusiveTarget("pc_bundle", "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
-        every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returnsMany listOf(
-            true to PcExclusiveCatalogResult("v1", false, listOf(target)),
-            true to PcExclusiveCatalogResult("offline", true, listOf(target)),
-        )
-        every { engine.getBundleMeta(any(), "HD", any()) } returns
-            (mapOf(target.bundleName to (100L to "hash")) to false)
+        every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returns
+            (true to PcExclusiveCatalogResult("v1", false, listOf(target)))
+        every { engine.listPcExclusiveTargets(any(), "HD", true, onProgress = any(), forceRefresh = true) } returns
+            (true to PcExclusiveCatalogResult("offline", true, listOf(target)))
 
         vm.openPcExclusiveDialog()
         assertEquals("v1", awaitPcExclusiveReady().version)
         vm.dismissPcExclusiveDialog()
         vm.refreshPcExclusiveDialog()
-        assertTrue(awaitPcExclusiveReady().degraded)
+        assertTrue(awaitPcExclusiveReady { it.degraded }.degraded)
         vm.dismissPcExclusiveDialog()
 
         vm.openPcExclusiveDialog()
@@ -408,15 +506,23 @@ class PcExclusiveInstallWiringTest {
         every { ShizukuManager.isRunning() } returns true
         coEvery { ShizukuManager.listGameBundles() } returns mapOf(target.bundleName to ("hash" to 42L))
         vm.openPcExclusiveDialog()
-        assertEquals(listOf(target.bundleName), awaitPcExclusiveReady().conflictingTargets.map { it.bundleName })
-        verify(exactly = 2) { engine.listPcExclusiveTargets(any(), "HD", true, any()) }
-        verify(exactly = 1) { engine.getBundleMeta(any(), any(), any()) }
-        coVerify(exactly = 3) { ShizukuManager.listGameBundles() }
+        val recovered = awaitPcExclusiveReady { it.conflictingTargets.isNotEmpty() }
+        assertEquals(listOf(target.bundleName), recovered.conflictingTargets.map { it.bundleName })
+        verify(exactly = 1) { engine.listPcExclusiveTargets(any(), "HD", true, any()) }
+        verify(exactly = 1) { engine.listPcExclusiveTargets(any(), "HD", true, onProgress = any(), forceRefresh = true) }
+        verify(exactly = 0) { engine.getBundleMeta(any(), any(), any()) }
+        coVerify(exactly = 1) { ShizukuManager.listGameBundles() }
     }
 
-    private suspend fun awaitPcExclusiveReady(): PcExclusivePlanState.Ready =
-        vm.pcExclusiveState.first { it is PcExclusivePlanState.Ready || it is PcExclusivePlanState.Failed }
-            as PcExclusivePlanState.Ready
+    private suspend fun awaitPcExclusiveReady(
+        predicate: (PcExclusivePlanState.Ready) -> Boolean = { true },
+    ): PcExclusivePlanState.Ready {
+        val state = vm.pcExclusiveState.first {
+            it is PcExclusivePlanState.Failed || (it is PcExclusivePlanState.Ready && predicate(it))
+        }
+        if (state is PcExclusivePlanState.Failed) throw AssertionError(state.error)
+        return state as PcExclusivePlanState.Ready
+    }
 
     @Test
     fun removingTheLastOrdinaryModKeepsPcExclusiveUnlessItWasAlsoSelectedForRemoval() = runTest(dispatcher) {

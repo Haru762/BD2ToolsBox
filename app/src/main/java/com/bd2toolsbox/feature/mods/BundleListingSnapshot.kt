@@ -2,6 +2,9 @@ package com.bd2toolsbox.feature.mods
 
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 
 /** 一条游戏 bundle 目录记录：bundle 名、hash 目录名、`__data` 实际字节数。 */
 data class BundleEntry(val name: String, val hash: String, val sizeBytes: Long)
@@ -57,26 +60,59 @@ class BundleListingSnapshot {
          * 旧实现用 `?.forEach` 跳过，等于把「这个 bundle 目录读失败」当成「没有内容」。
          */
         fun enumerate(sharedDir: File): List<BundleEntry> {
+            requireSharedDirectory(sharedDir)
+            val topLevel = sharedDir.listFiles()?.asList()
+                ?: throw IOException("Cannot list shared directory (listFiles returned null): ${sharedDir.absolutePath}")
+            if (topLevel.size < 64) return topLevel.mapNotNull(::readBundleEntry)
+
+            val workers = minOf(6, Runtime.getRuntime().availableProcessors().coerceAtLeast(2))
+            val pool = Executors.newFixedThreadPool(workers)
+            return try {
+                val tasks = List(workers) { worker ->
+                    val slice = topLevel.subList(worker * topLevel.size / workers, (worker + 1) * topLevel.size / workers)
+                    Callable { slice.mapNotNull(::readBundleEntry) }
+                }
+                // Merge contiguous slices in input order, regardless of completion order.
+                pool.invokeAll(tasks).flatMap { it.get() }
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IOException("Interrupted while listing ${sharedDir.absolutePath}", e)
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+
+        internal fun stat(sharedDir: File, bundleNames: Iterable<String?>): List<BundleEntry> {
+            requireSharedDirectory(sharedDir)
+            return buildList {
+                val seen = HashSet<String>()
+                for (name in bundleNames) {
+                    if (name.isNullOrBlank() || name == "." || ".." in name ||
+                        '/' in name || '\\' in name || '\u0000' in name || !seen.add(name)
+                    ) continue
+                    readBundleEntry(File(sharedDir, name))?.let(::add)
+                }
+            }
+        }
+
+        private fun requireSharedDirectory(sharedDir: File) {
             if (!sharedDir.isDirectory) {
                 throw IOException("Shared directory does not exist: ${sharedDir.absolutePath}")
             }
-            val topLevel = sharedDir.listFiles()
-                ?: throw IOException("Cannot list shared directory (listFiles returned null): ${sharedDir.absolutePath}")
-            val all = ArrayList<BundleEntry>()
-            for (bundleDir in topLevel) {
-                if (!bundleDir.isDirectory) continue
-                val hashDirs = bundleDir.listFiles()
-                    ?: throw IOException("Cannot list bundle directory (listFiles returned null): ${bundleDir.absolutePath}")
-                for (hashDir in hashDirs) {
-                    if (!hashDir.isDirectory) continue
-                    val dataFile = File(hashDir, "__data")
-                    if (dataFile.isFile) {
-                        all.add(BundleEntry(bundleDir.name, hashDir.name, dataFile.length()))
-                        break
-                    }
-                }
+        }
+
+        private fun readBundleEntry(bundleDir: File): BundleEntry? {
+            if (!bundleDir.isDirectory) return null
+            val hashDirs = bundleDir.listFiles()
+                ?: throw IOException("Cannot list bundle directory (listFiles returned null): ${bundleDir.absolutePath}")
+            for (hashDir in hashDirs) {
+                if (!hashDir.isDirectory) continue
+                val dataFile = File(hashDir, "__data")
+                if (dataFile.isFile) return BundleEntry(bundleDir.name, hashDir.name, dataFile.length())
             }
-            return all
+            return null
         }
     }
 }

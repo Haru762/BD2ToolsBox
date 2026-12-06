@@ -12,10 +12,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,12 +35,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.bd2toolsbox.data.model.MoveState
 import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
+import com.bd2toolsbox.ui.components.ShizukuQuickGuideCard
+import com.bd2toolsbox.ui.components.ShizukuStepState
+import com.bd2toolsbox.ui.components.ShizukuWizardSheet
 import com.bd2toolsbox.ui.components.bouncyPress
 import com.bd2toolsbox.ui.components.glassCardContainerColor
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.components.glassSpecularFinish
 import com.bd2toolsbox.ui.components.glassSpecularRim
-import com.bd2toolsbox.ui.viewmodel.MainViewModel
+import com.bd2toolsbox.ui.components.rememberShizukuStepState
 
 private val glassDialogShape = RoundedCornerShape(28.dp)
 private val moveCardShape = RoundedCornerShape(16.dp)
@@ -260,6 +263,9 @@ internal fun MoveToGameSection(
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
+    val liveStep by rememberShizukuStepState(onBecameReady = onRecheckShizuku)
+    var showWizard by rememberSaveable { mutableStateOf(false) }
+    val canMove = shizukuAvailable && liveStep == ShizukuStepState.READY
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -279,7 +285,11 @@ internal fun MoveToGameSection(
                     }
                     if (gameIntent != null) {
                         GlassPrimaryButton(
-                            onClick = { context.startActivity(gameIntent) },
+                            onClick = {
+                                runCatching { context.startActivity(gameIntent) }.onFailure {
+                                    Toast.makeText(context, "无法启动游戏，请从桌面打开", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) { MoveActionLabel(Icons.Default.PlayArrow, "启动游戏") }
                     }
@@ -300,47 +310,60 @@ internal fun MoveToGameSection(
                 }
             }
 
-            is MoveState.Failed -> {
-                MoveStatusCard(
-                    icon = Icons.Default.Error,
-                    title = "装入失败",
-                    message = moveState.error,
-                    isError = true
-                )
-                ShizukuGuideButtons(onMoveToGame, onRecheckShizuku, canRetryDirectly = true)
-                if (command != null) ManualInstallDetails(command, clipboardManager, context)
-            }
-
-            is MoveState.Idle -> {
+            is MoveState.Failed, is MoveState.Idle -> {
+                val failure = moveState as? MoveState.Failed
                 // command 为 null 表示 Download/Shared 已移空，不再提供装入入口。
-                when {
-                    command == null -> MoveStatusCard(
+                if (failure == null && command == null) {
+                    MoveStatusCard(
                         icon = Icons.Default.CheckCircle,
                         title = "已装入游戏目录，无待装内容。"
                     )
-                    shizukuAvailable -> {
+                } else {
+                    if (failure != null) {
+                        MoveStatusCard(
+                            icon = Icons.Default.Error,
+                            title = "装入失败",
+                            message = failure.error,
+                            isError = true
+                        )
+                    }
+                    if (!canMove || failure?.error?.isShizukuConnectionError() == true) {
+                        val canRetry = failure != null && liveStep == ShizukuStepState.READY
+                        if (failure == null) {
+                            Text(
+                                "转换产物已保存到 Download/Shared，连接后即可继续，无需重新转换。",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        ShizukuQuickGuideCard(
+                            state = liveStep,
+                            onRecheck = onRecheckShizuku,
+                            onOpenFullWizard = { showWizard = true },
+                            primaryRetryLabel = if (canRetry) "重试装入" else null,
+                            onPrimaryRetry = if (canRetry) onMoveToGame else null
+                        )
+                    } else {
                         GlassPrimaryButton(
                             onClick = onMoveToGame,
                             modifier = Modifier.fillMaxWidth()
-                        ) { MoveActionLabel(Icons.AutoMirrored.Filled.DriveFileMove, "一键装入游戏") }
-                        ManualInstallDetails(command, clipboardManager, context)
+                        ) {
+                            if (failure == null) {
+                                MoveActionLabel(Icons.AutoMirrored.Filled.DriveFileMove, "一键装入游戏")
+                            } else {
+                                MoveActionLabel(Icons.Default.Refresh, "重试装入")
+                            }
+                        }
                     }
-                    else -> {
-                        MoveStatusCard(
-                            icon = Icons.Default.Warning,
-                            title = "Shizuku 未运行，无法自动装入游戏目录。",
-                            message = "启动 Shizuku 后回到这里点「重新检测」即可继续，无需重跑转换。",
-                            detail = "转换产物已保存在 Download/Shared",
-                            isError = true
-                        )
-                        ShizukuGuideButtons(onMoveToGame, onRecheckShizuku, canRetryDirectly = false)
-                        ManualInstallDetails(command, clipboardManager, context)
-                    }
+                    if (command != null) ManualInstallDetails(command, clipboardManager, context)
                 }
             }
         }
     }
+    if (showWizard) ShizukuWizardSheet(onDismiss = { showWizard = false })
 }
+
+internal fun String.isShizukuConnectionError(): Boolean =
+    contains("Shizuku", ignoreCase = true) || contains("未连接") || contains("not connected", ignoreCase = true)
 
 @Composable
 private fun MoveStatusCard(
@@ -381,45 +404,6 @@ private fun MoveStatusCard(
                     Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun ShizukuGuideButtons(
-    onMoveToGame: () -> Unit,
-    onRecheckShizuku: () -> Unit,
-    canRetryDirectly: Boolean
-) {
-    val context = LocalContext.current
-    val shizukuIntent = remember(context) {
-        context.packageManager.getLaunchIntentForPackage(MainViewModel.SHIZUKU_PACKAGE)
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (shizukuIntent != null) {
-                GlassSecondaryButton(
-                    onClick = { context.startActivity(shizukuIntent) },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                ) { MoveActionLabel(Icons.AutoMirrored.Filled.OpenInNew, "打开 Shizuku") }
-            }
-            GlassPrimaryButton(
-                onClick = if (canRetryDirectly) onMoveToGame else onRecheckShizuku,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) { MoveActionLabel(Icons.Default.Refresh, if (canRetryDirectly) "重试装入" else "重新检测") }
-        }
-        if (shizukuIntent == null) {
-            Text(
-                "未检测到 Shizuku 应用，请先安装并激活 Shizuku。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-            )
         }
     }
 }

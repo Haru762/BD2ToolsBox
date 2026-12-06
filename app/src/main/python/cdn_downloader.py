@@ -122,7 +122,7 @@ def _fetch_maintenance_binary():
         print(f"Native HttpURLConnection failed in get_cdn_version: {e}")
     try:
         response = requests.put(MAINTENANCE_URL, headers=_MAINTENANCE_HEADERS,
-                                data='EAQ=', timeout=20)
+                                data='EAQ=', timeout=(4.5, 6.0))
         response.raise_for_status()
         return base64.b64decode(json.loads(response.text)['data'])
     except Exception as e:
@@ -135,8 +135,8 @@ def _maintenance_via_java():
     from java.net import URL
     conn = URL(MAINTENANCE_URL).openConnection()
     try:
-        conn.setConnectTimeout(15000)
-        conn.setReadTimeout(20000)
+        conn.setConnectTimeout(4500)
+        conn.setReadTimeout(6000)
         conn.setRequestMethod("PUT")
         for k, v in _MAINTENANCE_HEADERS.items():
             conn.setRequestProperty(k, v)

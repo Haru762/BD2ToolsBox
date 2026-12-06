@@ -27,6 +27,7 @@ import com.bd2toolsbox.SpinePreviewActivity
 import com.bd2toolsbox.core.fileaccess.DirectoryCopyEntry
 import com.bd2toolsbox.core.fileaccess.DirectoryCopySource
 import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
+import com.bd2toolsbox.core.fileaccess.GameFileAccess
 import com.bd2toolsbox.core.fileaccess.SafeArchivePaths
 import com.bd2toolsbox.core.fileaccess.decideBackupGate
 import com.bd2toolsbox.core.model.ConvertedOverwritePlan
@@ -52,6 +53,7 @@ import com.bd2toolsbox.core.model.pcExclusiveUriFor
 import com.bd2toolsbox.core.storage.BackupProvenance
 import com.bd2toolsbox.core.storage.BaselineSource
 import com.bd2toolsbox.core.storage.CatalogAnchor
+import com.bd2toolsbox.core.storage.CatalogSeedInstaller
 import com.bd2toolsbox.core.storage.ConvertedInstallPreparation
 import com.bd2toolsbox.core.storage.ConvertedInstallStaging
 import com.bd2toolsbox.core.storage.JournalMoveFacts
@@ -62,6 +64,7 @@ import com.bd2toolsbox.core.model.ThemeMode
 import com.bd2toolsbox.core.storage.JournalTarget
 import com.bd2toolsbox.core.storage.LedgerRecord
 import com.bd2toolsbox.core.storage.LedgerWrite
+import com.bd2toolsbox.core.storage.LocalCatalogCacheReader
 import com.bd2toolsbox.core.storage.ModSnapshotStore
 import com.bd2toolsbox.core.storage.OperationJournalStore
 import com.bd2toolsbox.core.storage.PreparedConvertedInstall
@@ -112,6 +115,7 @@ import com.bd2toolsbox.service.ShizukuManager
 import com.bd2toolsbox.ui.theme.AppTheme
 import com.bd2toolsbox.utils.SafManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -683,6 +687,7 @@ class MainViewModel @Inject constructor(
             var requiresDeferredInitialization = false
             try {
                 _isUpdatingCharacters.value = true
+                withContext(Dispatchers.IO) { CatalogSeedInstaller.ensureSeeded(context) }
                 val hadLocalCharacters = characterRepository.hasLocalCharactersJson()
                 // 本地已有角色表就先读出来把界面填上：版本检查只是一次网络确认
                 //（常态几秒钟、结果多为「没新版」），没必要让用户对着「首次启动
@@ -1314,7 +1319,7 @@ class MainViewModel @Inject constructor(
     }
 
     private fun updateSelectedQuality(quality: String) = synchronized(bundleCleanLock) {
-        val tier = if (quality == "FHD") "HD" else quality
+        val tier = LocalCatalogCacheReader.normalizeQuality(quality)
         if (tier != _selectedQuality.value) {
             _selectedQuality.value = tier
             bundleQualityGeneration++
@@ -1332,6 +1337,7 @@ class MainViewModel @Inject constructor(
 
     private var cachedPcExclusiveCatalog: Pair<String, PcExclusiveCatalogResult>? = null
     private val pcExclusiveCatalogFetch = Mutex()
+    private var pcExclusiveCatalogRevalidation: Pair<Long, Deferred<PcExclusiveCatalogResult?>>? = null
     private var pcExclusiveDialogJob: Job? = null
     private var pcExclusiveDialogRequest = 0L
     private var pcExclusivePrewarmJob: Job? = null
@@ -1359,69 +1365,113 @@ class MainViewModel @Inject constructor(
             toast(appContext, "当前有装入或还原任务正在进行，请稍候")
             return
         }
+        val loading = PcExclusivePlanState.Loading("正在同步官方目录与本地游戏状态...")
         val request = synchronized(bundleCleanLock) {
-            if (forceRefresh || pcExclusiveCatalogFor(_selectedQuality.value) == null ||
-                !canReusePcExclusiveCleanStates()) {
-                _pcExclusiveState.value = PcExclusivePlanState.Loading("正在同步官方目录与本地游戏状态...")
-            }
+            if (forceRefresh) _pcExclusiveState.value = loading
             ++pcExclusiveDialogRequest
         }
         pcExclusiveDialogJob?.cancel()
-        pcExclusiveDialogJob = viewModelScope.launch {
-            var refresh = forceRefresh
+        pcExclusiveDialogJob = viewModelScope.launch(Dispatchers.IO) {
             while (isActive) {
-                val version = bundleCleanVersion()
-                val cached = synchronized(bundleCleanLock) {
-                    if (refresh) null else pcExclusiveCatalogFor(version.quality)
+                val (version, cached) = synchronized(bundleCleanLock) {
+                    if (pcExclusiveDialogRequest != request) return@launch
+                    bundleCleanVersion() to if (forceRefresh) null else pcExclusiveCatalogFor(_selectedQuality.value)
                 }
-                val result = try {
-                    withContext(Dispatchers.IO) {
-                        val (catalog, clean) = if (cached != null) {
-                            cached to syncPcExclusiveBundleCleanStates(version)
-                        } else coroutineScope {
-                            val local = async { syncPcExclusiveBundleCleanStates(version, force = refresh) }
-                            val remote = async {
-                                fetchPcExclusiveCatalog(appContext.filesDir.absolutePath, version, refresh) { message ->
-                                    synchronized(bundleCleanLock) {
-                                        if (pcExclusiveDialogRequest == request &&
-                                            version.qualityGeneration == bundleQualityGeneration &&
-                                            _pcExclusiveState.value is PcExclusivePlanState.Loading) {
-                                            _pcExclusiveState.value = PcExclusivePlanState.Loading(message)
-                                        }
-                                    }
+                val failure = try {
+                    val fromDisk = if (cached == null) {
+                        CatalogSeedInstaller.ensureSeeded(appContext)
+                        if (forceRefresh) null else {
+                            LocalCatalogCacheReader.readLatestPcExclusiveCatalog(
+                                appContext.filesDir, version.quality,
+                            )
+                        }
+                    } else null
+                    val catalog = cached ?: fromDisk ?: run {
+                        synchronized(bundleCleanLock) {
+                            if (pcExclusiveDialogRequest != request) return@launch
+                            if (version.qualityGeneration == bundleQualityGeneration) _pcExclusiveState.value = loading
+                        }
+                        fetchPcExclusiveCatalog(appContext.filesDir.absolutePath, version, forceRefresh) { message ->
+                            synchronized(bundleCleanLock) {
+                                if (pcExclusiveDialogRequest == request &&
+                                    version.qualityGeneration == bundleQualityGeneration &&
+                                    _pcExclusiveState.value is PcExclusivePlanState.Loading) {
+                                    _pcExclusiveState.value = PcExclusivePlanState.Loading(message)
                                 }
                             }
-                            remote.await() to local.await()
                         }
-                        if (catalog != null) buildPcExclusivePlan(catalog, clean)
-                        else PcExclusivePlanState.Failed(
-                            clean.error ?: "无法读取官方资源目录，请检查网络后重试。"
-                        )
                     }
+                    if (catalog != null) {
+                        if (!displayPcExclusivePlan(request, version, catalog, forceStat = forceRefresh)) continue
+                        // This IO job waits on the CDN only after the disk-backed plan is visible.
+                        fromDisk?.let { revalidatePcExclusivePlan(request, version, it) }
+                        return@launch
+                    }
+                    PcExclusivePlanState.Failed("无法读取官方资源目录，请检查网络后重试。")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (e: Exception) {
                     Log.e("MainViewModel", "加载 PC 独占资源列表失败", e)
                     PcExclusivePlanState.Failed("加载失败：${e.message ?: "未知异常"}")
                 }
+                ensureActive()
                 synchronized(bundleCleanLock) {
                     if (pcExclusiveDialogRequest != request) return@launch
-                    if (version == bundleCleanVersion()) {
-                        _pcExclusiveState.value = if (result is PcExclusivePlanState.Ready) {
-                            _pcExclusiveActiveCount.value = result.activeInstalledBundles.size
-                            result.copy(
-                                includeCensorCloud = pcExclusiveIncludeCensorCloud,
-                                skipModdedBundles = pcExclusiveSkipModdedBundles,
-                            )
-                        } else {
-                            result
-                        }
+                    if (version.qualityGeneration == bundleQualityGeneration) {
+                        _pcExclusiveState.value = failure
                         return@launch
                     }
-                    refresh = forceRefresh && version.qualityGeneration != bundleQualityGeneration
-                    _pcExclusiveState.value = PcExclusivePlanState.Loading("正在同步官方目录与本地游戏状态...")
                 }
             }
+        }
+    }
+
+    private suspend fun displayPcExclusivePlan(
+        request: Long,
+        requestedVersion: BundleCleanVersion,
+        catalog: PcExclusiveCatalogResult,
+        forceStat: Boolean,
+        onlyIfReady: Boolean = false,
+    ): Boolean {
+        fun canPublish() = pcExclusiveDialogRequest == request &&
+            requestedVersion.qualityGeneration == bundleQualityGeneration &&
+            (!onlyIfReady || _pcExclusiveState.value is PcExclusivePlanState.Ready)
+
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val version = synchronized(bundleCleanLock) {
+                if (!canPublish()) return false
+                bundleCleanVersion()
+            }
+            val plan = buildPcExclusivePlan(catalog, statPcExclusiveBundles(catalog.targets, version, force = forceStat))
+            currentCoroutineContext().ensureActive()
+            synchronized(bundleCleanLock) {
+                if (!canPublish()) return false
+                if (version == bundleCleanVersion()) {
+                    _pcExclusiveActiveCount.value = plan.activeInstalledBundles.size
+                    _pcExclusiveState.value = plan.copy(
+                        includeCensorCloud = pcExclusiveIncludeCensorCloud,
+                        skipModdedBundles = pcExclusiveSkipModdedBundles,
+                    )
+                    return true
+                }
+            }
+        }
+    }
+
+    private suspend fun revalidatePcExclusivePlan(
+        request: Long,
+        version: BundleCleanVersion,
+        displayed: PcExclusiveCatalogResult,
+    ) {
+        try {
+            val fresh = revalidatePcExclusiveCatalog(appContext.filesDir.absolutePath, version).await() ?: return
+            if (fresh.degraded || (fresh.version == displayed.version && fresh.targets == displayed.targets)) return
+            displayPcExclusivePlan(request, version, fresh, forceStat = true, onlyIfReady = true)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            Log.w("MainViewModel", "后台校验 PC 独占资源目录失败，继续使用本地目录", e)
         }
     }
 
@@ -1429,6 +1479,17 @@ class MainViewModel @Inject constructor(
 
     private fun pcExclusiveCatalogFor(quality: String): PcExclusiveCatalogResult? =
         cachedPcExclusiveCatalog?.takeIf { it.first == quality }?.second
+
+    private fun revalidatePcExclusiveCatalog(outputDir: String, version: BundleCleanVersion) =
+        synchronized(bundleCleanLock) {
+            // The live check belongs to the session, not the dialog that first requested it.
+            pcExclusiveCatalogRevalidation
+                ?.takeIf { it.first == version.qualityGeneration && !it.second.isCompleted }
+                ?.second
+                ?: viewModelScope.async(Dispatchers.IO) { fetchPcExclusiveCatalog(outputDir, version) }.also {
+                    pcExclusiveCatalogRevalidation = version.qualityGeneration to it
+                }
+        }
 
     private suspend fun fetchPcExclusiveCatalog(
         outputDir: String,
@@ -1441,9 +1502,13 @@ class MainViewModel @Inject constructor(
             if (!force) pcExclusiveCatalogFor(version.quality)?.let { return@withLock it }
         }
         PythonRuntime.ensureStarted(appContext)
-        val (ok, result) = modEngine.listPcExclusiveTargets(
-            outputDir, version.quality, includeCensorCloud = true, onProgress = onProgress,
-        )
+        val (ok, result) = if (force) {
+            modEngine.listPcExclusiveTargets(
+                outputDir, version.quality, includeCensorCloud = true, onProgress = onProgress, forceRefresh = true,
+            )
+        } else {
+            modEngine.listPcExclusiveTargets(outputDir, version.quality, includeCensorCloud = true, onProgress = onProgress)
+        }
         currentCoroutineContext().ensureActive()
         if (!ok || result == null) return@withLock null
         synchronized(bundleCleanLock) {
@@ -1463,11 +1528,7 @@ class MainViewModel @Inject constructor(
                 appContext.filesDir.takeIf { it.exists() }?.absolutePath
             }.getOrNull() ?: return@launch
             try {
-                coroutineScope {
-                    val local = async { syncPcExclusiveBundleCleanStates(version) }
-                    fetchPcExclusiveCatalog(outputDir, version)
-                    local.await()
-                }
+                revalidatePcExclusiveCatalog(outputDir, version).await()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1486,7 +1547,8 @@ class MainViewModel @Inject constructor(
         val activeBundles = records.values
             .filter { isPcExclusiveModUri(it.modUri) }
             .map { it.snapshotTargetHash }
-            .filter { states.isEmpty() || states[it] == BundleCleanState.MODIFIED }
+            // Unobserved bundles still rely on the ledger, including targets removed from the catalog.
+            .filter { states[it] == null || states[it] == BundleCleanState.MODIFIED }
             .toSet()
         val enriched = catalog.targets.map { raw ->
             val name = raw.bundleName
@@ -1497,11 +1559,21 @@ class MainViewModel @Inject constructor(
             raw.copy(
                 displayTitle = resolvePcExclusiveDisplayTitle(raw),
                 isInstalled = name in activeBundles,
-                isLocallyCached = canReuseOriginalLocally(name, forRestore = false, snapshot = snapshot),
+                isLocallyCached = canEstimateLocalReuse(name, raw.bundleHash, snapshot),
                 conflictingModNames = conflicts,
             )
         }
         return PcExclusivePlanState.Ready(catalog.version, catalog.degraded, enriched, activeInstalledBundles = activeBundles)
+    }
+
+    private fun canEstimateLocalReuse(
+        bundleName: String,
+        targetHashDir: String,
+        snapshot: BundleCleanSnapshot,
+    ): Boolean {
+        val hashDir = targetHashDir.ifBlank { snapshot.meta?.get(bundleName)?.second.orEmpty() }
+        return JournalMoveFacts.isSafeSegment(bundleName) && JournalMoveFacts.isSafeSegment(hashDir) &&
+            backupRepository.hasTrustedReusableBackup(bundleName, hashDir, forRestore = false)
     }
 
     fun dismissPcExclusiveDialog() {
@@ -4444,14 +4516,21 @@ class MainViewModel @Inject constructor(
         val states: Map<String, BundleCleanState>,
         val hashes: Map<String, String>,
         val meta: Map<String, Pair<Long, String>>?,
-        val error: String?,
+    )
+
+    private data class PcExclusiveCleanCache(
+        val version: BundleCleanVersion,
+        val targets: List<PcExclusiveTarget>,
+        val snapshot: BundleCleanSnapshot,
     )
 
     private val bundleCleanLock = Any()
     private val bundleCleanScan = Mutex()
     private var bundleQualityGeneration = 0L
     private var bundleCleanGeneration = 0L
+    // Only the full snapshot uses this flag; the targeted cache is keyed by local generation.
     private var pcExclusiveCleanStatesDirty = true
+    private var cachedPcExclusiveCleanStates: PcExclusiveCleanCache? = null
 
     private fun bundleCleanVersion() = synchronized(bundleCleanLock) {
         BundleCleanVersion(_selectedQuality.value, bundleQualityGeneration, bundleCleanGeneration)
@@ -4465,15 +4544,7 @@ class MainViewModel @Inject constructor(
     }
 
     private fun bundleCleanSnapshot() = synchronized(bundleCleanLock) {
-        BundleCleanSnapshot(bundleCleanStates, gameBundleHashes, catalogBundleMeta, cleanScanError)
-    }
-
-    private fun canReusePcExclusiveCleanStates() =
-        !pcExclusiveCleanStatesDirty && (bundleCleanStates.isNotEmpty() || !ShizukuManager.isRunning())
-
-    private fun freshBundleCleanSnapshot(version: BundleCleanVersion) = synchronized(bundleCleanLock) {
-        if (version == bundleCleanVersion() && canReusePcExclusiveCleanStates()) bundleCleanSnapshot()
-        else null
+        BundleCleanSnapshot(bundleCleanStates, gameBundleHashes, catalogBundleMeta)
     }
 
     /** 上次干净检测的结果：bundle 名 -> 干净程度。装 mod 时用它决定基底从哪来。 */
@@ -4540,6 +4611,7 @@ class MainViewModel @Inject constructor(
      * 能区分两者，这也是当初给 listBundleDirectory 加 size 字段的原因。
      */
     private suspend fun refreshBundleCleanStates(): Map<String, BundleCleanState> = withContext(Dispatchers.IO) {
+        CatalogSeedInstaller.ensureSeeded(appContext)
         bundleCleanScan.withLock {
             var version: BundleCleanVersion
             var snapshot: BundleCleanSnapshot
@@ -4573,27 +4645,53 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    private suspend fun syncPcExclusiveBundleCleanStates(
+    private suspend fun statPcExclusiveBundles(
+        targets: List<PcExclusiveTarget>,
         version: BundleCleanVersion,
         force: Boolean = false,
     ): BundleCleanSnapshot {
-        if (!force) freshBundleCleanSnapshot(version)?.let { return it }
-        return bundleCleanScan.withLock {
-            if (!force) freshBundleCleanSnapshot(version)?.let { return@withLock it }
-            val local = ShizukuManager.listGameBundles()
-            var metaHint: String? = null
-            val cached = synchronized(bundleCleanLock) {
-                if (catalogBundleMetaQuality == version.quality) catalogBundleMeta?.let { it to catalogMetaDegraded }
-                else null
-            }
-            val meta = cached ?: run {
-                PythonRuntime.ensureStarted(appContext)
-                modEngine.getBundleMeta(appContext.filesDir.absolutePath, version.quality) { message ->
-                    if (message.contains("失败")) metaHint = message
+        if (!force) synchronized(bundleCleanLock) {
+            if (version == bundleCleanVersion()) {
+                val cached = cachedPcExclusiveCleanStates
+                if (cached?.version == version && cached.targets == targets &&
+                    (cached.snapshot.states.isNotEmpty() || !ShizukuManager.isRunning())
+                ) {
+                    return cached.snapshot
+                }
+                if (!pcExclusiveCleanStatesDirty && (bundleCleanStates.isNotEmpty() || !ShizukuManager.isRunning()) &&
+                    targets.all { catalogBundleMeta?.get(it.bundleName) == (it.sizeBytes to it.bundleHash) }
+                ) {
+                    return bundleCleanSnapshot()
                 }
             }
-            populateBundleCleanStates(version, local, meta, metaHint)
         }
+
+        // Keep the targeted result separate from the full scan used by install/uninstall.
+        val anchors = targets.associate { it.bundleName to (it.sizeBytes to it.bundleHash) }
+        val local = try {
+            when {
+                GameFileAccess.get().isAvailable() -> ShizukuManager.statGameBundles(targets.map { it.bundleName })
+                ShizukuManager.isRunning() -> ShizukuManager.listGameBundles()
+                else -> null
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            Log.w("MainViewModel", "无法读取 PC 独占资源的本地状态", e)
+            null
+        }
+        val snapshot = BundleCleanSnapshot(
+            states = if (local != null) classifyBundleListings(local, anchors) else emptyMap(),
+            hashes = emptyMap(),
+            meta = anchors,
+        )
+        currentCoroutineContext().ensureActive()
+        synchronized(bundleCleanLock) {
+            if (version == bundleCleanVersion()) {
+                cachedPcExclusiveCleanStates = PcExclusiveCleanCache(version, targets, snapshot)
+            }
+        }
+        return snapshot
     }
 
     private suspend fun populateBundleCleanStates(
@@ -4617,7 +4715,7 @@ class MainViewModel @Inject constructor(
             meta == null -> "无法获取官方资源清单，请检查网络后重试。"
             else -> null
         }
-        val snapshot = BundleCleanSnapshot(states, local.orEmpty().mapValues { it.value.first }, meta, error)
+        val snapshot = BundleCleanSnapshot(states, local.orEmpty().mapValues { it.value.first }, meta)
         currentCoroutineContext().ensureActive()
         synchronized(bundleCleanLock) {
             if (version != bundleCleanVersion()) return snapshot
@@ -4636,6 +4734,7 @@ class MainViewModel @Inject constructor(
             } else null
             // An unavailable game directory can settle to ledger-only while Shizuku is offline.
             pcExclusiveCleanStatesDirty = local != null && meta == null
+            if (local != null && meta != null) cachedPcExclusiveCleanStates = null
         }
         return snapshot
     }

@@ -8,6 +8,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** 纯 JVM：真目录树，验证分页快照不重扫、不遗漏、不重复。 */
 class BundleListingSnapshotTest {
@@ -157,5 +159,70 @@ class BundleListingSnapshotTest {
             page(counting, 4, 2)
             assertEquals("后续分页不该再枚举目录树", afterFirst, counting.listCalls)
         }
+    }
+
+    @Test fun targetedStatDoesNotEnumerateSharedOrFollowInvalidNames() {
+        val shared = temp.newFolder("Shared")
+        bundle(shared, "b", "real", bytes = 12)
+        bundle(shared, "not-requested", "other")
+        bundle(shared, "..invalid", "invalid")
+        bundle(shared, "nested/child", "subdir")
+        bundle(temp.root, "outside", "escape")
+        File(shared, "b/not-a-file/__data").mkdirs()
+        File(shared, "a/hash").mkdirs()
+        val statOnly = object : File(shared.path) {
+            override fun listFiles(): Array<File>? = error("Stat must not enumerate Shared")
+        }
+
+        val actual = BundleListingSnapshot.stat(
+            statOnly, listOf("b", "", " ", "../outside", "..invalid", ".", "nested/child", "b", null, "a", "missing")
+        )
+
+        assertEquals(listOf(BundleEntry("b", "real", 12L)), actual)
+    }
+
+    @Test fun targetedStatOfMissingSharedDirFailsEvenWithNoNames() {
+        val missing = File(temp.root, "missing")
+
+        val failure = assertThrows(IOException::class.java) { BundleListingSnapshot.stat(missing, emptyList()) }
+
+        assertEquals("Shared directory does not exist: ${missing.absolutePath}", failure.message)
+    }
+
+    @Test fun parallelEnumerationUsesSeveralWorkersAndPreservesInputOrder() {
+        val shared = temp.newFolder("Shared")
+        val workersEntered = CountDownLatch(2)
+        val names = List(64) { "bundle-${63 - it}" }
+        val bundles = names.map { name ->
+            bundle(shared, name, "hash")
+            object : File(shared, name) {
+                override fun listFiles(): Array<File>? {
+                    workersEntered.countDown()
+                    check(workersEntered.await(5, TimeUnit.SECONDS)) { "Bundle scans did not overlap" }
+                    return super.listFiles()
+                }
+            }
+        }.toTypedArray<File>()
+        val ordered = object : File(shared.path) {
+            override fun listFiles(): Array<File> = bundles
+        }
+
+        assertEquals(names, BundleListingSnapshot.enumerate(ordered).map { it.name })
+    }
+
+    @Test fun parallelEnumerationRethrowsIOExceptionFromFailedSlice() {
+        val shared = temp.newFolder("Shared")
+        val locked = object : File(shared, "unreadable") {
+            override fun isDirectory() = true
+            override fun listFiles(): Array<File>? = null
+        }
+        val children = Array(64) { i -> if (i == 63) locked else File(shared, "missing-$i") }
+        val parent = object : File(shared.path) {
+            override fun listFiles(): Array<File> = children
+        }
+
+        val failure = assertThrows(IOException::class.java) { BundleListingSnapshot.enumerate(parent) }
+
+        assertEquals("Cannot list bundle directory (listFiles returned null): ${locked.absolutePath}", failure.message)
     }
 }

@@ -108,10 +108,13 @@ import com.bd2toolsbox.ui.components.GlassSubSceneHost
 import com.bd2toolsbox.ui.components.LiquidGlassCard
 import com.bd2toolsbox.ui.components.LiquidGlassPill
 import com.bd2toolsbox.ui.components.LiquidSegmentedSwitch
+import com.bd2toolsbox.ui.components.ShizukuStepState
+import com.bd2toolsbox.ui.components.ShizukuWizardSheet
 import com.bd2toolsbox.ui.components.WorkbenchIconBadge
 import com.bd2toolsbox.ui.components.WorkbenchIconSize
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.components.glassSheetRim
+import com.bd2toolsbox.ui.components.rememberShizukuStepState
 import com.bd2toolsbox.ui.dialogs.GlassAlertDialog
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
@@ -156,6 +159,8 @@ fun WorkbenchSheet(
     val context = LocalContext.current
     val updateChecking by updateViewModel.updateChecking.collectAsStateWithLifecycle()
     val betaChannel by updateViewModel.betaChannel.collectAsStateWithLifecycle()
+    val stepState by rememberShizukuStepState()
+    var showShizukuWizard by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var showLicenses by rememberSaveable { mutableStateOf(false) }
     val (versionName, versionText) = remember(context) {
@@ -357,10 +362,18 @@ fun WorkbenchSheet(
                 }
                 SettingsDivider()
                 MaintenanceGrid(
-                    onRecheckShizuku = onRecheckShizuku,
+                    shizukuReady = stepState == ShizukuStepState.READY,
+                    onConnectShizuku = {
+                        if (stepState == ShizukuStepState.READY) onRecheckShizuku()
+                        else showShizukuWizard = true
+                    },
                     onRebuildIndex = {
-                        onDismiss()
-                        viewModel.requestGameScan()
+                        if (stepState == ShizukuStepState.READY) {
+                            onDismiss()
+                            viewModel.requestGameScan()
+                        } else {
+                            showShizukuWizard = true
+                        }
                     },
                     onUnpackTool = onUnpackTool,
                     onClearWikiCache = onClearWikiCache,
@@ -460,6 +473,7 @@ fun WorkbenchSheet(
             )
         }
     }
+    if (showShizukuWizard) ShizukuWizardSheet(onDismiss = { showShizukuWizard = false })
 }
 
 @Composable
@@ -765,7 +779,8 @@ private fun ThemeSwatches(selectedTheme: AppTheme, onSelect: (AppTheme) -> Unit)
 
 @Composable
 private fun MaintenanceGrid(
-    onRecheckShizuku: () -> Unit,
+    shizukuReady: Boolean,
+    onConnectShizuku: () -> Unit,
     onRebuildIndex: () -> Unit,
     onUnpackTool: () -> Unit,
     onClearWikiCache: (() -> Unit)?,
@@ -776,7 +791,12 @@ private fun MaintenanceGrid(
         verticalArrangement = spacing,
     ) {
         Row(horizontalArrangement = spacing) {
-            MaintenanceTile("重连 Shizuku", Icons.Default.Sync, onRecheckShizuku, Modifier.weight(1f))
+            MaintenanceTile(
+                if (shizukuReady) "Shizuku 已就绪" else "连接 Shizuku",
+                if (shizukuReady) Icons.Default.Check else Icons.Default.Sync,
+                onConnectShizuku,
+                Modifier.weight(1f)
+            )
             MaintenanceTile("重建资源索引", Icons.Default.FindInPage, onRebuildIndex, Modifier.weight(1f))
         }
         Row(horizontalArrangement = spacing) {

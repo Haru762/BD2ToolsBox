@@ -21,4 +21,6 @@ interface IFileService {
 
     // The caller owns the returned descriptor. Null means the read-only open failed.
     ParcelFileDescriptor openReadOnly(String path);
+
+    String statBundles(String sharedDirPath, in String[] bundleNames);
 }

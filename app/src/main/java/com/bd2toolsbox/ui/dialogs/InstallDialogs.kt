@@ -18,7 +18,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -38,6 +42,9 @@ import com.bd2toolsbox.data.model.*
 import com.bd2toolsbox.service.PrepackService
 import com.bd2toolsbox.ui.components.InstallJobRow
 import com.bd2toolsbox.ui.components.SelectionRow
+import com.bd2toolsbox.ui.components.ShizukuStepState
+import com.bd2toolsbox.ui.components.ShizukuWizardSheet
+import com.bd2toolsbox.ui.components.rememberShizukuStepState
 import java.util.Locale
 
 private val InstallPanelShape = RoundedCornerShape(18.dp)
@@ -757,6 +764,13 @@ fun BundleScanDialog(
 ) {
     if (state is BundleScanState.Idle) return
     val colors = MaterialTheme.colorScheme
+    var showShizukuWizard by rememberSaveable { mutableStateOf(false) }
+    val showConnectionHelp = if (state is BundleScanState.Failed) {
+        val step by rememberShizukuStepState()
+        state.error.isShizukuConnectionError() || step != ShizukuStepState.READY
+    } else {
+        false
+    }
 
     GlassAlertDialog(
         onDismissRequest = {
@@ -864,12 +878,19 @@ fun BundleScanDialog(
                             }
                         }
                     }
-                    is BundleScanState.Failed -> ResultBlock(
-                        icon = Icons.Default.Error,
-                        title = s.error,
-                        message = "没有对游戏目录做任何改动。",
-                        isError = true
-                    )
+                    is BundleScanState.Failed -> {
+                        ResultBlock(
+                            icon = Icons.Default.Error,
+                            title = s.error,
+                            message = "没有对游戏目录做任何改动。",
+                            isError = true
+                        )
+                        if (showConnectionHelp) {
+                            GlassSecondaryButton(onClick = { showShizukuWizard = true }) {
+                                Text("打开 Shizuku 连接向导", textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
                     else -> {}
                 }
             }
@@ -891,4 +912,5 @@ fun BundleScanDialog(
             }
         }
     )
+    if (showShizukuWizard) ShizukuWizardSheet(onDismiss = { showShizukuWizard = false })
 }

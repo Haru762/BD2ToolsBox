@@ -9,6 +9,7 @@ import android.util.Log
 import com.bd2toolsbox.IFileService
 import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
 import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
+import com.bd2toolsbox.feature.mods.BundleEntry
 import com.bd2toolsbox.feature.mods.BundleListingSnapshot
 import org.json.JSONArray
 import org.json.JSONObject
@@ -73,36 +74,47 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
      * 只有真正遍历完毕且没有子目录无法读取时才返回 `ok:true`（entries 可以为空）。
      */
     override fun listBundleDirectoryPaged(sharedDirPath: String, offset: Int, limit: Int): String {
-        fun failure(message: String): String =
-            JSONObject().put("ok", false).put("error", message).toString()
-
         val sharedDir = File(sharedDirPath)
         if (!sharedDir.isDirectory) {
             Log.w(TAG, "Shared directory does not exist: $sharedDirPath")
-            return failure("Shared directory does not exist: $sharedDirPath")
+            return listingFailure("Shared directory does not exist: $sharedDirPath")
         }
 
         return try {
             // T23：分页不再每页重扫整个目录。BundleListingSnapshot 按路径缓存枚举结果，
             // offset==0 时重建快照，后续页复用同一份；枚举语义（失败不等于空表）不变。
             val page = listing.page(sharedDir, offset, limit)
-            val entries = JSONArray()
-            for (entry in page) {
-                entries.put(JSONObject().apply {
-                    put("name", entry.name)
-                    put("hash", entry.hash)
-                    put("size", entry.sizeBytes)
-                })
-            }
             Log.d(TAG, "Listed bundles offset=$offset count=${page.size} from $sharedDirPath")
-            JSONObject().put("ok", true).put("entries", entries).toString()
+            listingSuccess(page)
         } catch (e: IOException) {
             Log.w(TAG, "Cannot list bundle directory $sharedDirPath: ${e.message}")
-            failure(e.message ?: "Cannot list $sharedDirPath")
+            listingFailure(e.message ?: "Cannot list $sharedDirPath")
         } catch (e: Exception) {
             Log.e(TAG, "Error listing bundle directory $sharedDirPath", e)
-            failure("Exception while listing $sharedDirPath: ${e.message}")
+            listingFailure("Exception while listing $sharedDirPath: ${e.message}")
         }
+    }
+
+    override fun statBundles(sharedDirPath: String, bundleNames: Array<out String>?): String = try {
+        listingSuccess(BundleListingSnapshot.stat(File(sharedDirPath), bundleNames.orEmpty().asIterable()))
+    } catch (e: Exception) {
+        Log.w(TAG, "Cannot stat bundles in $sharedDirPath", e)
+        listingFailure(e.message ?: "Cannot stat bundles in $sharedDirPath")
+    }
+
+    private fun listingFailure(message: String): String =
+        JSONObject().put("ok", false).put("error", message).toString()
+
+    private fun listingSuccess(bundles: List<BundleEntry>): String {
+        val entries = JSONArray()
+        for (entry in bundles) {
+            entries.put(JSONObject().apply {
+                put("name", entry.name)
+                put("hash", entry.hash)
+                put("size", entry.sizeBytes)
+            })
+        }
+        return JSONObject().put("ok", true).put("entries", entries).toString()
     }
 
     override fun destroy() {

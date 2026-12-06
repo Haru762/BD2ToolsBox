@@ -83,6 +83,13 @@ object ShizukuManager {
             is DirectoryListingResult.Failure -> null
         }
 
+    suspend fun statGameBundles(bundleNames: Collection<String>): Map<String, Pair<String, Long>>? =
+        when (val result = delegate.statGameBundles(bundleNames)) {
+            is DirectoryListingResult.Success ->
+                result.entries.associate { it.name to (it.key.orEmpty() to it.sizeBytes) }
+            is DirectoryListingResult.Failure -> null
+        }
+
     suspend fun installConvertedBundle(sourceDir: String, bundleName: String): Pair<Boolean, String> =
         delegate.installConvertedBundle(sourceDir, bundleName)
 
