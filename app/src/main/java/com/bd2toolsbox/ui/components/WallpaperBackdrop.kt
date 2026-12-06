@@ -3,6 +3,7 @@ package com.bd2toolsbox.ui.components
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,12 +17,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
@@ -32,13 +36,28 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal data class WallpaperVisuals(
+    val blurDp: Float,
+    val scrimAlpha: Float,
+)
+
+internal fun computeWallpaperVisuals(scrim: Float): WallpaperVisuals {
+    val clamped = scrim.coerceIn(0f, 1f)
+    return WallpaperVisuals(
+        blurDp = clamped * 26f,
+        scrimAlpha = clamped * 0.86f,
+    )
+}
+
 /** 玻璃组件共用的背景层：默认液态棱镜色场，自定义壁纸仍保留主题遮罩。 */
 @Composable
 fun WallpaperBackdrop(uri: Uri?, scrim: Float) {
     val colors = MaterialTheme.colorScheme
+    val visuals = computeWallpaperVisuals(scrim)
     Box(
         Modifier
             .fillMaxSize()
+            .clipToBounds()
             .background(colors.background)
     ) {
         if (uri == null) {
@@ -66,18 +85,29 @@ fun WallpaperBackdrop(uri: Uri?, scrim: Float) {
         if (wallpaper == null) {
             LiquidPrismMesh()
         } else {
+            val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && visuals.blurDp > 0.25f) {
+                Modifier.graphicsLayer {
+                    val px = visuals.blurDp.dp.toPx()
+                    renderEffect = if (px > 0.5f) {
+                        android.graphics.RenderEffect
+                            .createBlurEffect(px, px, android.graphics.Shader.TileMode.CLAMP)
+                            .asComposeRenderEffect()
+                    } else null
+                }
+            } else {
+                Modifier
+            }
             Image(
                 bitmap = wallpaper,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().then(blurModifier)
             )
-            val opticalScrim = scrim.coerceIn(0f, 1f) * 0.38f
-            if (opticalScrim > 0f) {
+            if (visuals.scrimAlpha > 0.001f) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(colors.surfaceContainerLowest.copy(alpha = opticalScrim))
+                        .background(colors.surfaceContainerLowest.copy(alpha = visuals.scrimAlpha))
                 )
             }
         }

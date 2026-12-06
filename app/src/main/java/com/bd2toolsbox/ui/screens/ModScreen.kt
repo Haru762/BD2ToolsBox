@@ -344,7 +344,16 @@ fun ModScreen(
                                 items = unknownMods,
                                 key = { mod -> "unk:${mod.uri}" }
                             ) { mod ->
-                                UnknownModRow(mod)
+                                UnknownModRow(
+                                    mod = mod,
+                                    onInstallConverted = if (mod.kind == ModKind.CONVERTED_BUNDLE &&
+                                        mod.resolutionState == ResolutionState.KNOWN &&
+                                        mod.defect == null && mod.outdatedCurrentHash == null
+                                    ) {
+                                        { events.onInstallConverted(listOf(mod)) }
+                                    } else null,
+                                    onDelete = { pendingDeleteMod = mod }
+                                )
                             }
                         }
                     }
@@ -497,7 +506,7 @@ fun ModScreen(
     )
 
     // —— 删除源文件确认 ——
-    // 异常条目行尾的删除键只负责「提出请求」：必须在这里二次确认后才动文件。
+    // 异常 / 未识别条目行尾的删除键只负责「提出请求」：必须在这里二次确认后才动文件。
     // 删除不可恢复，文案写清后果与边界（只删这一条），不留任何免确认的路径。
     pendingDeleteMod?.let { mod ->
         // 条目恰好是某个源文件夹根本身的场景（把「根级就是一堆 skel/png」的目录选成
@@ -1065,30 +1074,76 @@ private fun OutdatedModRow(mod: ModInfo, updating: Boolean, onUpdate: () -> Unit
     }
 }
 
-/**
- * 未识别区条目：ModCard 的只读版本 —— 同款名字 + 副标题排版，但没有勾选框、徽章
- * 与长按菜单。副标题固定：角色表查不到它的角色，写「角色-皮肤」没有意义，一句
- * 「新角色更新后会归位」比假装知道它属于谁诚实。
- */
+/** 未识别名称不等于文件损坏；区分可直装产物与结构完整但尚未匹配目标的源文件。 */
 @Composable
-private fun UnknownModRow(mod: ModInfo) {
+private fun UnknownModRow(
+    mod: ModInfo,
+    onInstallConverted: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
+) {
+    val canDirectInstall = mod.kind == ModKind.CONVERTED_BUNDLE &&
+        mod.resolutionState == ResolutionState.KNOWN && mod.defect == null &&
+        mod.outdatedCurrentHash == null
+    val detail = if (canDirectInstall) {
+        mod.costume.takeIf { it.isNotBlank() && it != mod.name && !isUnknownCharacter(it) }
+            ?.let { "角色代号 $it · 可直接装入游戏，待角色表更新后自动归位" }
+            ?: "已通过 UnityFS 与官方清单校验，可直接装入游戏"
+    } else {
+        mod.errorReason?.takeIf { it.isNotBlank() }
+            ?: "文件结构正常，若游戏刚更新请在设置中点「重建资源索引」，或等待新角色收录"
+    }
     AlertDetailCard {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = mod.name,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "角色表未收录，多为新角色，更新后会自动归位",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = mod.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (canDirectInstall) "已校验为有效安卓产物 · 角色表暂未收录名称"
+                        else "结构符合 Mod 规范 · 未匹配到目标资源包",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (canDirectInstall) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.secondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (canDirectInstall && onInstallConverted != null) {
+                Spacer(Modifier.width(8.dp))
+                LiquidGlassPill(onClick = onInstallConverted) {
+                    Text("装入", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            if (onDelete != null) {
+                Spacer(Modifier.width(8.dp))
+                LiquidGlassIconButton(
+                    onClick = onDelete,
+                    tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "删除源文件",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
     }
 }

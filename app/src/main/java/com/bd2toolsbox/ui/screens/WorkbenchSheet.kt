@@ -5,9 +5,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,6 +87,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -163,6 +170,26 @@ fun WorkbenchSheet(
     var showShizukuWizard by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var showLicenses by rememberSaveable { mutableStateOf(false) }
+    var isPreviewingClarity by remember { mutableStateOf(false) }
+    var draggingClarity by remember { mutableStateOf(false) }
+    val sliderInteraction = remember { MutableInteractionSource() }
+    val isDragged by sliderInteraction.collectIsDraggedAsState()
+    val isPressed by sliderInteraction.collectIsPressedAsState()
+    val activePreview = wallpaperUri != null && (isDragged || isPressed || draggingClarity)
+    LaunchedEffect(activePreview) {
+        isPreviewingClarity = activePreview
+    }
+    LaunchedEffect(wallpaperUri) {
+        if (wallpaperUri == null) {
+            isPreviewingClarity = false
+            draggingClarity = false
+        }
+    }
+    val chromeAlpha by animateFloatAsState(
+        targetValue = if (isPreviewingClarity) 0f else 1f,
+        animationSpec = tween(180),
+        label = "clarityPeekAlpha",
+    )
     val (versionName, versionText) = remember(context) {
         try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -172,79 +199,86 @@ fun WorkbenchSheet(
             null to "未知"
         }
     }
+    val baseContainer = glassPopupContainerColor()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         sheetMaxWidth = Dp.Unspecified,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = glassPopupContainerColor(),
+        containerColor = baseContainer.copy(alpha = baseContainer.alpha * chromeAlpha),
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp,
-        scrimColor = Color.Black.copy(alpha = 0.16f),
+        scrimColor = Color.Black.copy(alpha = 0.16f * chromeAlpha),
         dragHandle = {
-            Box(Modifier.fillMaxWidth().glassSheetRim(), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.fillMaxWidth().graphicsLayer { alpha = chromeAlpha }.glassSheetRim(),
+                contentAlignment = Alignment.Center,
+            ) {
                 GlassSheetDragHandle()
             }
         },
     ) {
-        ConfigureGlassPopupWindow(dimAmount = 0f)
+        ConfigureGlassPopupWindow(dimAmount = 0f, active = !isPreviewingClarity)
         WorkbenchSettingsLayout(
             versionName = versionName,
             onOpenAbout = { showAbout = true },
             modifier = Modifier
                 .align(Alignment.CenterHorizontally)
                 .weight(1f, fill = false),
+            headerAlpha = chromeAlpha,
         ) {
-            SettingsSection("外观与壁纸") {
-                SettingsIconRow(
-                    title = "明暗模式",
-                    icon = Icons.Default.Brightness6,
-                    accent = SettingsAccent.VIOLET,
-                    trailing = { ThemeModePill(themeMode, viewModel::setThemeMode) },
-                )
-                if (dynamicSupported) {
-                    SettingsDivider()
-                    SettingsSwitchRow(
-                        title = "跟随系统取色",
-                        icon = Icons.Default.Colorize,
-                        accent = SettingsAccent.TEAL,
-                        checked = dynamicColor,
-                        onCheckedChange = viewModel::setDynamicColor,
+            SettingsSection("外观与壁纸", surfaceAlpha = chromeAlpha) {
+                Column(Modifier.graphicsLayer { alpha = chromeAlpha }) {
+                    SettingsIconRow(
+                        title = "明暗模式",
+                        icon = Icons.Default.Brightness6,
+                        accent = SettingsAccent.VIOLET,
+                        trailing = { ThemeModePill(themeMode, viewModel::setThemeMode) },
                     )
-                }
-                if (!(dynamicColor && dynamicSupported)) {
+                    if (dynamicSupported) {
+                        SettingsDivider()
+                        SettingsSwitchRow(
+                            title = "跟随系统取色",
+                            icon = Icons.Default.Colorize,
+                            accent = SettingsAccent.TEAL,
+                            checked = dynamicColor,
+                            onCheckedChange = viewModel::setDynamicColor,
+                        )
+                    }
+                    if (!(dynamicColor && dynamicSupported)) {
+                        SettingsDivider()
+                        Text(
+                            "主题配色 · ${appTheme.label}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = SettingsRowPadding).padding(top = 6.dp),
+                        )
+                        ThemeSwatches(appTheme, viewModel::setAppTheme)
+                    }
                     SettingsDivider()
-                    Text(
-                        "主题配色 · ${appTheme.label}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = SettingsRowPadding).padding(top = 6.dp),
-                    )
-                    ThemeSwatches(appTheme, viewModel::setAppTheme)
-                }
-                SettingsDivider()
-                SettingsIconRow(
-                    title = "背景壁纸",
-                    icon = Icons.Default.Wallpaper,
-                    accent = SettingsAccent.ROSE,
-                    trailing = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SettingsActionPill(
-                                label = if (wallpaperUri == null) "选择" else "更换",
-                                onClick = onPickWallpaper,
-                                onClickLabel = "选择背景壁纸",
-                            )
-                            if (wallpaperUri != null) {
+                    SettingsIconRow(
+                        title = "背景壁纸",
+                        icon = Icons.Default.Wallpaper,
+                        accent = SettingsAccent.ROSE,
+                        trailing = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SettingsActionPill(
-                                    label = "移除",
-                                    onClick = { viewModel.setWallpaper(null) },
-                                    onClickLabel = "移除背景壁纸",
+                                    label = if (wallpaperUri == null) "选择" else "更换",
+                                    onClick = onPickWallpaper,
+                                    onClickLabel = "选择背景壁纸",
                                 )
+                                if (wallpaperUri != null) {
+                                    SettingsActionPill(
+                                        label = "移除",
+                                        onClick = { viewModel.setWallpaper(null) },
+                                        onClickLabel = "移除背景壁纸",
+                                    )
+                                }
                             }
-                        }
-                    },
-                )
+                        },
+                    )
+                }
                 if (wallpaperUri != null) {
                     var sliderClarity by remember(wallpaperScrim) {
                         mutableFloatStateOf((1f - wallpaperScrim).coerceIn(WallpaperClarityRange))
@@ -252,6 +286,10 @@ fun WorkbenchSheet(
                     Row(
                         modifier = Modifier.fillMaxWidth()
                             .heightIn(min = 40.dp)
+                            .background(
+                                baseContainer.copy(alpha = 0.82f * (1f - chromeAlpha)),
+                                RoundedCornerShape(18.dp),
+                            )
                             .padding(start = SettingsTextInset, end = SettingsRowPadding),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -264,10 +302,15 @@ fun WorkbenchSheet(
                         Slider(
                             value = sliderClarity,
                             onValueChange = {
+                                draggingClarity = true
                                 sliderClarity = it
                                 viewModel.previewWallpaperScrim(1f - it)
                             },
-                            onValueChangeFinished = viewModel::commitWallpaperScrim,
+                            onValueChangeFinished = {
+                                draggingClarity = false
+                                viewModel.commitWallpaperScrim()
+                            },
+                            interactionSource = sliderInteraction,
                             valueRange = WallpaperClarityRange,
                             modifier = Modifier.weight(1f)
                                 .height(40.dp)
@@ -277,7 +320,7 @@ fun WorkbenchSheet(
                 }
             }
 
-            SettingsSection("Mod 与存储") {
+            SettingsSection("Mod 与存储", modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
                 SettingsSwitchRow(
                     title = "ASTC 贴图压缩",
                     icon = Icons.Default.GridOn,
@@ -396,7 +439,11 @@ fun WorkbenchSheet(
                 )
             }
 
-            SettingsSection("更新与关于", showDivider = false) {
+            SettingsSection(
+                "更新与关于",
+                showDivider = false,
+                modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
+            ) {
                 SettingsIconRow(
                     title = "应用更新",
                     icon = Icons.Default.Refresh,
@@ -481,6 +528,7 @@ private fun WorkbenchSettingsLayout(
     versionName: String?,
     onOpenAbout: () -> Unit,
     modifier: Modifier,
+    headerAlpha: Float = 1f,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -507,6 +555,7 @@ private fun WorkbenchSettingsLayout(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .padding(horizontal = SettingsCardInset)
+                    .graphicsLayer { alpha = headerAlpha }
                     .onSizeChanged { headerHeightPx = it.height },
                 shape = RoundedCornerShape(20.dp),
                 elevation = GlassElevation.Floating,
@@ -540,17 +589,31 @@ private fun WorkbenchSettingsLayout(
 private fun SettingsSection(
     title: String,
     showDivider: Boolean = true,
+    modifier: Modifier = Modifier,
+    surfaceAlpha: Float? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = SettingsCardInset)) {
+    Column(modifier.fillMaxWidth().padding(horizontal = SettingsCardInset)) {
         Text(
             title,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp).semantics { heading() },
+            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp)
+                .graphicsLayer { alpha = surfaceAlpha ?: 1f }
+                .semantics { heading() },
         )
-        LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth(), content = content)
+        if (surfaceAlpha == null) {
+            LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth(), content = content)
+            }
+        } else {
+            // Fade the card surface independently so the preview slider stays visible.
+            Box(Modifier.fillMaxWidth()) {
+                LiquidGlassCard(
+                    modifier = Modifier.matchParentSize().graphicsLayer { alpha = surfaceAlpha },
+                ) {}
+                Column(modifier = Modifier.fillMaxWidth(), content = content)
+            }
         }
         if (showDivider) Spacer(Modifier.height(8.dp))
     }
@@ -572,7 +635,7 @@ private val SettingsRowSpacing = 8.dp
 private val SettingsRowHeight = 48.dp
 private val SettingsTextInset = SettingsRowPadding + WorkbenchIconSize + SettingsRowSpacing
 private val WorkbenchContentMaxWidth = 760.dp
-private val WallpaperClarityRange = 0f..0.95f
+internal val WallpaperClarityRange = 0f..1f
 
 @Composable
 private fun SettingsIconRow(

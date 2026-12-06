@@ -4642,6 +4642,7 @@ class MainViewModel @Inject constructor(
         val resolutionState = enumOrNull<ResolutionState>(entry.resolutionState) ?: return null
         val installState = enumOrNull<ModInstallState>(entry.installState) ?: return null
         val kind = enumOrNull<ModKind>(entry.kind) ?: return null
+        val parsedDefect = enumOrNull<ModDefect>(entry.defect)
         return ModInfo(
             name = name,
             character = character,
@@ -4665,8 +4666,9 @@ class MainViewModel @Inject constructor(
             convertedHashDir = entry.convertedHashDir,
             convertedDataSize = entry.convertedDataSize,
             convertedDataUri = null,
-            defect = enumOrNull<ModDefect>(entry.defect),
-            outdatedCurrentHash = entry.outdatedCurrentHash
+            defect = parsedDefect,
+            outdatedCurrentHash = entry.outdatedCurrentHash,
+            sourceDefect = parsedDefect?.takeIf { it.isSourceContentDefect }
         )
     }
 
@@ -5263,6 +5265,8 @@ class MainViewModel @Inject constructor(
                     }
                 }
                 ModKind.PC_SOURCE -> when {
+                    mod.sourceDefect != null -> mod.sourceDefect
+                    mod.defect?.isSourceContentDefect == true -> mod.defect
                     // ⑤ 结构非法：一个文件夹混入了多个 bundle 的文件
                     mod.resolutionState == ResolutionState.INVALID -> ModDefect.INVALID
                     // ②③ 查表：已解析出目标 bundle 的，确认它还在当前 catalog 里

@@ -29,7 +29,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
-import java.util.zip.ZipInputStream
 
 /**
  * mod 源目录的扫描与识别。
@@ -60,7 +59,7 @@ class ModRepository(
 
         /** mod 解析缓存的文件名与结构版本。 */
         private const val MOD_CACHE_FILENAME = "mod_cache.json"
-        private const val MOD_CACHE_SCHEMA = 3
+        private const val MOD_CACHE_SCHEMA = 4
 
         /**
          * 递归查找 mod 的最大深度（相对所选目录）。实测用户收藏里有 mod 位于
@@ -122,7 +121,9 @@ class ModRepository(
         val dataSize: Long = 0L,
         /** 仅已转换产物：__data 的 document uri，扫描期文件头校验直接开流用 */
         val dataUri: Uri? = null,
-        val convertedModifiedAt: Long = 0L
+        val convertedModifiedAt: Long = 0L,
+        val hasModfile: Boolean = false,
+        val resolverFileNames: List<String> = fileNames
     )
 
     // ---------------------------------------------------------------- SAF 遍历
@@ -138,7 +139,8 @@ class ModRepository(
 
     private fun isModAssetFile(name: String): Boolean {
         if (shouldIgnoreModEntry(name)) return false
-        return name.substringAfterLast('.', "").lowercase() in MOD_ASSET_EXTENSIONS
+        return name.substringAfterLast('.', "").lowercase() in MOD_ASSET_EXTENSIONS ||
+            name.endsWith(".skel.bytes", ignoreCase = true) || name.endsWith(".atlas.txt", ignoreCase = true)
     }
 
     /** 列出一个目录的直接子项。每个目录只查一次。 */
@@ -294,22 +296,9 @@ class ModRepository(
             }
 
             val ownFileNames = files.map { it.name }.filter { !shouldIgnoreModEntry(it) }
-            if (ownFileNames.any { isModAssetFile(it) }) {
-                found.add(
-                    DiscoveredMod(
-                        uri = DocumentsContract.buildDocumentUriUsingTree(treeRootUri, docId),
-                        displayName = relPath.ifEmpty { dirName },
-                        lastModified = dirLastModified,
-                        isDirectory = true,
-                        fileNames = ownFileNames,
-                        sourceSignature = sourceSignature(files.filterNot { shouldIgnoreModEntry(it.name) })
-                    )
-                )
-                return      // mod 目录里的 .old 备份等子目录天然被跳过
-            }
-
             // 好感度 / 亲密度 / 壁纸 Mod 结构：顶层放 <Target>.modfile，贴图放在 textures/ 子目录。
-            // 将当前目录整体识别为一个 Mod（避免钻入 textures/ 丢失目录名与 .modfile 目标信息）。
+            // 必须先于普通图片检查，否则顶层 preview.png 会遮住 textures/ 与目标配置。
+            val hasModfile = files.any { it.name.trim().endsWith(".modfile", ignoreCase = true) }
             val modfileStems = files.mapNotNull { f ->
                 val low = f.name.trim().lowercase()
                 if (low.endsWith(".modfile") && low != ".modfile") low.removeSuffix(".modfile") else null
@@ -340,12 +329,32 @@ class ModRepository(
                             displayName = relPath.ifEmpty { dirName },
                             lastModified = maxOf(dirLastModified, texturesDir.lastModified),
                             isDirectory = true,
-                            fileNames = combinedNames,
-                            sourceSignature = sourceSignature(files + texFiles)
+                            fileNames = ownFileNames + texNames.map { "${texturesDir.name}/$it" },
+                            sourceSignature = sourceSignature(files + texFiles),
+                            hasModfile = true,
+                            resolverFileNames = combinedNames
                         )
                     )
                     return
                 }
+            }
+
+            if (hasModfile || ownFileNames.any { isModAssetFile(it) }) {
+                found.add(
+                    DiscoveredMod(
+                        uri = DocumentsContract.buildDocumentUriUsingTree(treeRootUri, docId),
+                        displayName = relPath.ifEmpty { dirName },
+                        lastModified = dirLastModified,
+                        isDirectory = true,
+                        fileNames = ownFileNames,
+                        sourceSignature = sourceSignature(files.filter {
+                            !shouldIgnoreModEntry(it.name) || it.name.endsWith(".modfile", ignoreCase = true)
+                        }),
+                        hasModfile = hasModfile,
+                        resolverFileNames = ownFileNames + modfileStems.map { "$it.png" }
+                    )
+                )
+                return      // mod 目录里的 .old 备份等子目录天然被跳过
             }
 
             val subdirectories = children.filter { it.isDirectory && !it.name.startsWith(".") }
@@ -472,14 +481,17 @@ class ModRepository(
                         resolvedFamilyKey = hit.resolvedFamilyKey,
                         resolvedTargets = hit.resolvedTargets.orEmpty(),
                         unresolvedFiles = hit.unresolvedFiles.orEmpty(),
-                        errorReason = hit.errorReason
+                        errorReason = hit.errorReason,
+                        sourceDefect = hit.sourceDefect
                     )
                 )
             } else {
                 val details = if (mod.isDirectory) {
                     ModDetails(
-                        mod.fileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) },
-                        mod.fileNames
+                        mod.resolverFileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) },
+                        mod.fileNames,
+                        hasModfile = mod.hasModfile,
+                        resolverFileNames = mod.resolverFileNames
                     )
                 } else {
                     extractModDetailsFromUri(mod.uri)
@@ -513,13 +525,38 @@ class ModRepository(
         intoResults: MutableList<ModInfo>,
         quality: String
     ) {
+        val resolvable = pending.filter { candidate ->
+            val defect = candidate.modDetails.sourceDefect
+            if (defect != null) {
+                recordResolvedCandidate(
+                    candidate,
+                    ModInfo(
+                        name = candidate.name,
+                        character = "Invalid Mod",
+                        costume = defect.label,
+                        type = "invalid",
+                        isEnabled = false,
+                        uri = candidate.uri,
+                        targetHashedName = null,
+                        isDirectory = candidate.isDirectory,
+                        resolutionState = ResolutionState.INVALID,
+                        sourceDefect = defect,
+                        errorReason = candidate.modDetails.defectReason
+                    ),
+                    intoCache,
+                    intoResults
+                )
+            }
+            defect == null
+        }
+        if (resolvable.isEmpty()) return
         PythonRuntime.ensureStarted(context)
 
         val payload = JSONArray().apply {
-            pending.forEachIndexed { index, candidate ->
+            resolvable.forEachIndexed { index, candidate ->
                 put(JSONObject().apply {
                     put("id", index)
-                    put("fileNames", JSONArray(candidate.modDetails.fileNames))
+                    put("fileNames", JSONArray(candidate.modDetails.resolverFileNames))
                 })
             }
         }
@@ -540,16 +577,27 @@ class ModRepository(
             }
         }
 
-        pending.forEachIndexed { index, candidate ->
-            val resolved = byId[index] ?: resolverFallback(candidate.modDetails.fileNames)
-            val state = parseResolutionState(resolved)
+        resolvable.forEachIndexed { index, candidate ->
+            val resolved = byId[index] ?: resolverFallback(candidate.modDetails.resolverFileNames)
+            val resolvedState = parseResolutionState(resolved)
+            val contentDefect = ModContentInspector.inspectModStructure(
+                candidate.modDetails.fileNames, candidate.modDetails.hasModfile, resolvedState
+            )
+            val state = if (contentDefect != null) ResolutionState.INVALID else resolvedState
             val targetHash = resolved.optString("targetHash").ifBlank { null }
             val familyKey = resolved.optString("resolvedFamilyKey").ifBlank { null }
             val unresolved = jsonArrayToStringList(resolved.optJSONArray("unresolvedFiles"))
-            val errorReason = resolved.optString("errorReason").ifBlank { null }
+            val resolverReason = resolved.optString("errorReason").ifBlank { null }
+            val errorReason = when {
+                contentDefect != null -> contentDefect.reason
+                state == ResolutionState.UNKNOWN -> ModContentInspector.describeGenuineUnknownMod(
+                    candidate.modDetails.fileNames, candidate.modDetails.hasModfile, resolverReason
+                )
+                else -> resolverReason
+            }
             val resolvedTargets = parseResolvedTargets(resolved.optJSONArray("resolvedTargets"))
             val bestMatch = characterRepository.findBestMatch(
-                candidate.modDetails.fileId, candidate.modDetails.fileNames
+                candidate.modDetails.fileId, candidate.modDetails.resolverFileNames
             )?.takeUnless { com.bd2toolsbox.data.model.isUnknownCharacter(it.character) }
                 ?: characterRepository.findMatchByDisplayName(candidate.name)
 
@@ -557,6 +605,9 @@ class ModRepository(
             val costume: String
             val type: String
             when {
+                contentDefect != null -> {
+                    character = "Invalid Mod"; costume = contentDefect.defect.label; type = "invalid"
+                }
                 state == ResolutionState.INVALID -> {
                     character = "Invalid Mod"; costume = "Split Required"; type = "invalid"
                 }
@@ -571,25 +622,8 @@ class ModRepository(
                 }
             }
 
-            intoCache[candidate.uriString] = ModCacheInfo(
-                uriString = candidate.uriString,
-                lastModified = candidate.lastModified,
-                name = candidate.name,
-                character = character,
-                costume = costume,
-                type = type,
-                targetHashedName = targetHash,
-                isDirectory = candidate.isDirectory,
-                resolutionState = state,
-                targetHash = targetHash,
-                resolvedFamilyKey = familyKey,
-                unresolvedFiles = unresolved,
-                errorReason = errorReason,
-                sourceSignature = candidate.sourceSignature,
-                resolvedTargets = resolvedTargets
-            )
-
-            intoResults.add(
+            recordResolvedCandidate(
+                candidate,
                 ModInfo(
                     name = candidate.name,
                     character = character,
@@ -604,10 +638,40 @@ class ModRepository(
                     resolvedFamilyKey = familyKey,
                     resolvedTargets = resolvedTargets,
                     unresolvedFiles = unresolved,
-                    errorReason = errorReason
-                )
+                    errorReason = errorReason,
+                    sourceDefect = contentDefect?.defect
+                ),
+                intoCache,
+                intoResults
             )
         }
+    }
+
+    private fun recordResolvedCandidate(
+        candidate: PendingResolve,
+        mod: ModInfo,
+        intoCache: MutableMap<String, ModCacheInfo>,
+        intoResults: MutableList<ModInfo>
+    ) {
+        intoCache[candidate.uriString] = ModCacheInfo(
+            uriString = candidate.uriString,
+            lastModified = candidate.lastModified,
+            name = mod.name,
+            character = mod.character,
+            costume = mod.costume,
+            type = mod.type,
+            targetHashedName = mod.targetHashedName,
+            isDirectory = mod.isDirectory,
+            resolutionState = mod.resolutionState,
+            targetHash = mod.targetHash,
+            resolvedFamilyKey = mod.resolvedFamilyKey,
+            unresolvedFiles = mod.unresolvedFiles,
+            errorReason = mod.errorReason,
+            sourceSignature = candidate.sourceSignature,
+            resolvedTargets = mod.resolvedTargets,
+            sourceDefect = mod.sourceDefect
+        )
+        intoResults.add(mod)
     }
 
     private fun resolverFallback(fileNames: List<String>): JSONObject =
@@ -658,53 +722,52 @@ class ModRepository(
     // ---------------------------------------------------------------- zip 细节
 
     private fun extractModDetailsFromUri(zipUri: Uri): ModDetails {
-        val fileNames = mutableListOf<String>()
-        val modfileStems = mutableListOf<String>()
-        var fileId: String? = null
-        try {
-            context.contentResolver.openInputStream(zipUri)?.use {
-                ZipInputStream(it).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        val leaf = entry.name.substringAfterLast('/').trim().lowercase()
-                        if (!entry.isDirectory && leaf.endsWith(".modfile") && leaf != ".modfile") {
-                            if (SafeArchivePaths.entryNameRejectionReason(entry.name) == null) {
-                                modfileStems.add(leaf.removeSuffix(".modfile"))
-                            }
-                        } else if (!entry.isDirectory && !shouldIgnoreModEntry(entry.name)) {
-                            val reason = SafeArchivePaths.entryNameRejectionReason(entry.name)
-                            if (reason == null) {
-                                fileNames.add(entry.name)
-                                if (fileId == null) {
-                                    fileId = characterRepository.extractFileId(entry.name)
-                                }
-                            } else {
-                                Log.w(
-                                    TAG,
-                                    "扫描 mod 时跳过不安全的归档条目名" +
-                                        "${SafeArchivePaths.describeForLog(entry.name)}：$reason" +
-                                        "（不参与 bundle 判定；该条目不会进入导入清单）"
-                                )
-                            }
+        val inspection = try {
+            val input = context.contentResolver.openInputStream(zipUri)
+                ?: throw IncompleteScanException("压缩包读取失败，请检查文件权限后重试")
+            ModContentInspector.inspectZipStream(
+                rawInput = input,
+                shouldIgnoreEntry = ::shouldIgnoreModEntry,
+                entryRejectionReason = { name ->
+                    SafeArchivePaths.entryNameRejectionReason(name).also { reason ->
+                        if (reason != null) {
+                            Log.w(
+                                TAG,
+                                "扫描 mod 时跳过不安全的归档条目名" +
+                                    "${SafeArchivePaths.describeForLog(name)}：$reason" +
+                                    "（不参与 bundle 判定；该条目不会进入导入清单）"
+                            )
                         }
-                        entry = zis.nextEntry
                     }
                 }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
+            )
+        } catch (e: IOException) {
+            throw IncompleteScanException("压缩包读取中断，请检查文件权限后重试", e)
+        } catch (e: SecurityException) {
+            throw IncompleteScanException("压缩包读取失败，请重新授予文件夹访问权限", e)
         }
+        val fileNames = inspection.fileNames
+        val modfileStems = inspection.modfileStems
+        val resolverFileNames = fileNames.toMutableList()
+        var fileId = fileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
         if (modfileStems.isNotEmpty() && fileId == null) {
             val primaryStem = modfileStems.first()
             if (primaryStem.endsWith("_atlas_eventpackgui") || primaryStem.matches(Regex("^pack\\d+_title\\d+$"))) {
-                fileNames.clear()
-                fileNames.add("$primaryStem.png")
+                resolverFileNames.clear()
+                resolverFileNames.add("$primaryStem.png")
             } else {
-                modfileStems.forEach { fileNames.add("$it.png") }
+                modfileStems.forEach { resolverFileNames.add("$it.png") }
             }
             fileId = modfileStems.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
         }
-        return ModDetails(fileId, fileNames)
+        return ModDetails(
+            fileId = fileId,
+            fileNames = fileNames,
+            hasModfile = inspection.hasModfile,
+            sourceDefect = inspection.defect,
+            defectReason = inspection.reason,
+            resolverFileNames = resolverFileNames
+        )
     }
 
     // ---------------------------------------------------------------- JSON 辅助

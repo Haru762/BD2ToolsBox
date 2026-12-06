@@ -53,8 +53,9 @@ internal fun ConfigureGlassPopupWindow(
     blurBehindDp: Int = 26,
     backgroundBlurDp: Int = 34,
     dimAmount: Float = 0.16f,
+    active: Boolean = true,
 ) {
-    RegisterModalBlur()
+    RegisterModalBlur(active = active)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
 
     val view = LocalView.current
@@ -64,19 +65,27 @@ internal fun ConfigureGlassPopupWindow(
         ?.window
     val density = LocalDensity.current
     val blurBehindPx = with(density) { blurBehindDp.dp.roundToPx() }
+    val backgroundBlurDpPx = with(density) { backgroundBlurDp.dp.roundToPx() }
+    val effectiveBlurBehindPx = if (active) blurBehindPx else 0
+    val effectiveBackgroundBlurPx = if (active) backgroundBlurDpPx else 0
+    val effectiveDimAmount = if (active) dimAmount else 0f
 
     if (window != null) {
-        val backgroundBlurPx = with(density) { backgroundBlurDp.dp.roundToPx() }
         val background = remember(window) { ColorDrawable(android.graphics.Color.TRANSPARENT) }
         SideEffect {
             runCatching {
-                window.configureGlassBlur(background, blurBehindPx, backgroundBlurPx, dimAmount)
+                window.configureGlassBlur(
+                    background,
+                    effectiveBlurBehindPx,
+                    effectiveBackgroundBlurPx,
+                    effectiveDimAmount,
+                )
             }
         }
     } else {
         // Material3 sheets can be WindowManager popups rather than Dialog windows.
         SideEffect {
-            runCatching { view.configureStandaloneGlassBlur(blurBehindPx) }
+            runCatching { view.configureStandaloneGlassBlur(effectiveBlurBehindPx) }
         }
     }
 }
@@ -86,11 +95,12 @@ private fun View.configureStandaloneGlassBlur(blurBehindPx: Int) {
     val root = rootView
     val current = root.layoutParams as? WindowManager.LayoutParams ?: return
     val flag = WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-    if ((current.flags and flag) != 0 && current.blurBehindRadius == blurBehindPx) return
+    val effectiveFlags = if (blurBehindPx > 0) current.flags or flag else current.flags and flag.inv()
+    if (current.flags == effectiveFlags && current.blurBehindRadius == blurBehindPx) return
     val windowManager = context.getSystemService(WindowManager::class.java) ?: return
     val attributes = WindowManager.LayoutParams().apply {
         copyFrom(current)
-        flags = flags or flag
+        flags = effectiveFlags
         blurBehindRadius = blurBehindPx
     }
     windowManager.updateViewLayout(root, attributes)
@@ -104,8 +114,14 @@ private fun Window.configureGlassBlur(
     dimAmount: Float,
 ) {
     setBackgroundDrawable(background)
-    val blurFlags = WindowManager.LayoutParams.FLAG_BLUR_BEHIND or WindowManager.LayoutParams.FLAG_DIM_BEHIND
-    if ((attributes.flags and blurFlags) != blurFlags) addFlags(blurFlags)
+    val blurFlag = WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+    if (blurBehindPx > 0) {
+        if ((attributes.flags and blurFlag) == 0) addFlags(blurFlag)
+    } else {
+        clearFlags(blurFlag)
+    }
+    val dimFlag = WindowManager.LayoutParams.FLAG_DIM_BEHIND
+    if ((attributes.flags and dimFlag) == 0) addFlags(dimFlag)
     if (attributes.dimAmount != dimAmount) setDimAmount(dimAmount)
     if (attributes.blurBehindRadius != blurBehindPx) {
         attributes = attributes.apply { blurBehindRadius = blurBehindPx }

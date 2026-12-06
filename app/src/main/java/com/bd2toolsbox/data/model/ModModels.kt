@@ -151,6 +151,21 @@ enum class ModDefect(val label: String) {
 
     /** 一个文件夹混入了多个 bundle 的文件，resolver 判定需要拆分 */
     INVALID("此文件夹混入了多个角色的文件，请拆分后再导入"),
+
+    UNSUPPORTED_ARCHIVE("压缩包格式不支持（实为 RAR/7z，请解压为文件夹或转成标准 ZIP）"),
+    CORRUPT_ARCHIVE("压缩包损坏、为空或已加密，无法读取内部文件"),
+    NESTED_ARCHIVE("套娃压缩包（内含子压缩包），请先解压出一层"),
+    PACKED_BUNDLE_ARCHIVE("已转换的安卓产物被装在 ZIP 内，请解压成文件夹放入"),
+    INCOMPLETE_SPINE("Mod 源文件残缺（Spine 动画需同时包含骨骼、图集与贴图）"),
+    NOT_MOD_CONTENT("非有效 Mod 文件（仅含预览图、说明文档或无关杂物）");
+
+    val isSourceContentDefect: Boolean
+        get() = this == UNSUPPORTED_ARCHIVE ||
+            this == CORRUPT_ARCHIVE ||
+            this == NESTED_ARCHIVE ||
+            this == PACKED_BUNDLE_ARCHIVE ||
+            this == INCOMPLETE_SPINE ||
+            this == NOT_MOD_CONTENT
 }
 
 /**
@@ -231,7 +246,9 @@ data class ModInfo(
      * 与 [defect] 一样每次重算、不进缓存。取不到可信 catalog 时（离线/降级表）一律为
      * null：降级表的哈希来自旧版 catalog，拿它当改名目标可能把好 mod 改坏。
      */
-    val outdatedCurrentHash: String? = null
+    val outdatedCurrentHash: String? = null,
+    /** 源内容检查结果随解析缓存保存，不依赖角色表或当前 catalog。 */
+    val sourceDefect: ModDefect? = null
 )
 
 @Serializable
@@ -251,12 +268,21 @@ data class ModCacheInfo(
     val errorReason: String? = null,
     /** 子文件元数据签名；旧缓存无此字段，重扫时自动重建。 */
     val sourceSignature: String? = null,
-    val resolvedTargets: List<ResolvedTarget> = emptyList()
+    val resolvedTargets: List<ResolvedTarget> = emptyList(),
+    val sourceDefect: ModDefect? = null
 )
 
 data class CharacterInfo(val character: String, val costume: String, val type: String, val hashedName: String)
 
-data class ModDetails(val fileId: String?, val fileNames: List<String>)
+data class ModDetails(
+    val fileId: String?,
+    val fileNames: List<String>,
+    val hasModfile: Boolean = false,
+    val sourceDefect: ModDefect? = null,
+    val defectReason: String? = null,
+    /** .modfile 产生的目标名只用于解析，不能作为实际存在的文件展示。 */
+    val resolverFileNames: List<String> = fileNames
+)
 
 data class RepackJob(val hashedName: String, val modsToInstall: List<ModInfo>)
 
