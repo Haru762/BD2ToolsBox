@@ -1428,7 +1428,7 @@ class MainViewModel @Inject constructor(
                     if (catalog != null) {
                         if (!displayPcExclusivePlan(request, version, catalog, forceStat = forceRefresh)) continue
                         // This IO job waits on the CDN only after the disk-backed plan is visible.
-                        fromDisk?.let { revalidatePcExclusivePlan(request, version, it) }
+                        if (fromDisk != null && !revalidatePcExclusivePlan(request, version, fromDisk)) continue
                         return@launch
                     }
                     PcExclusivePlanState.Failed("无法读取官方资源目录，请检查网络后重试。")
@@ -1467,7 +1467,29 @@ class MainViewModel @Inject constructor(
                 if (!canPublish()) return false
                 bundleCleanVersion()
             }
-            val plan = buildPcExclusivePlan(catalog, statPcExclusiveBundles(catalog.targets, version, force = forceStat))
+            val snapshot = statPcExclusiveBundles(catalog.targets, version, force = forceStat)
+            if (snapshot.hashes.isNotEmpty()) {
+                val currentMatches = catalog.targets.count { snapshot.hashes[it.bundleName] == it.bundleHash }
+                val otherQuality = if (version.quality == "HD") "SD" else "HD"
+                val otherCatalog = synchronized(bundleCleanLock) { pcExclusiveCatalogFor(otherQuality) }
+                    ?: LocalCatalogCacheReader.readLatestPcExclusiveCatalog(appContext.filesDir, otherQuality)
+                if (otherCatalog != null) {
+                    val otherMatches = otherCatalog.targets.count { snapshot.hashes[it.bundleName] == it.bundleHash }
+                    if (otherMatches > currentMatches) {
+                        synchronized(bundleCleanLock) {
+                            if (canPublish() && version == bundleCleanVersion()) {
+                                Log.i("MainViewModel", "PC独占画质自检：游戏资源匹配 $otherQuality（原设置 ${version.quality}），已自动切换")
+                                setSelectedQuality(otherQuality)
+                            }
+                        }
+                        return false
+                    }
+                }
+            }
+            val canCreateMissing = if (snapshot.states.isNotEmpty() && GameFileAccess.get().isAvailable()) {
+                ShizukuManager.canWriteGameBundleTarget("__bd2_probe_nonexistent__", "__probe__")
+            } else true
+            val plan = buildPcExclusivePlan(catalog, snapshot, canCreateMissing = canCreateMissing)
             currentCoroutineContext().ensureActive()
             synchronized(bundleCleanLock) {
                 if (!canPublish()) return false
@@ -1487,15 +1509,16 @@ class MainViewModel @Inject constructor(
         request: Long,
         version: BundleCleanVersion,
         displayed: PcExclusiveCatalogResult,
-    ) {
-        try {
-            val fresh = revalidatePcExclusiveCatalog(appContext.filesDir.absolutePath, version).await() ?: return
-            if (fresh.degraded || (fresh.version == displayed.version && fresh.targets == displayed.targets)) return
+    ): Boolean {
+        return try {
+            val fresh = revalidatePcExclusiveCatalog(appContext.filesDir.absolutePath, version).await() ?: return true
+            if (fresh.degraded || (fresh.version == displayed.version && fresh.targets == displayed.targets)) return true
             displayPcExclusivePlan(request, version, fresh, forceStat = true, onlyIfReady = true)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             Log.w("MainViewModel", "后台校验 PC 独占资源目录失败，继续使用本地目录", e)
+            true
         }
     }
 
@@ -1564,6 +1587,7 @@ class MainViewModel @Inject constructor(
     private fun buildPcExclusivePlan(
         catalog: PcExclusiveCatalogResult,
         snapshot: BundleCleanSnapshot,
+        canCreateMissing: Boolean,
     ): PcExclusivePlanState.Ready {
         val records = installedModRepository.load()
         val byBundle = records.values.groupBy { it.snapshotTargetHash }
@@ -1585,6 +1609,7 @@ class MainViewModel @Inject constructor(
                 isInstalled = name in activeBundles,
                 isLocallyCached = canEstimateLocalReuse(name, raw.bundleHash, snapshot),
                 conflictingModNames = conflicts,
+                requiresGameDownload = !canCreateMissing && states.isNotEmpty() && snapshot.hashes[name] != raw.bundleHash,
             )
         }
         return PcExclusivePlanState.Ready(catalog.version, catalog.degraded, enriched, activeInstalledBundles = activeBundles)
@@ -1629,7 +1654,9 @@ class MainViewModel @Inject constructor(
         val ready = _pcExclusiveState.value as? PcExclusivePlanState.Ready ?: return
         val targets = ready.effectiveTargets
         if (targets.isEmpty()) {
-            toast(context, "当前没有可装入的目标项")
+            toast(context, if (ready.missingInGameTargets.isNotEmpty()) {
+                "游戏目录尚未下载对应资源包，请先进入游戏下载完整资源或查看对应角色后再应用"
+            } else "当前没有可装入的目标项")
             return
         }
         dismissPcExclusiveDialog()
@@ -4975,7 +5002,7 @@ class MainViewModel @Inject constructor(
         }
         val snapshot = BundleCleanSnapshot(
             states = if (local != null) classifyBundleListings(local, anchors) else emptyMap(),
-            hashes = emptyMap(),
+            hashes = local?.mapValues { it.value.first }.orEmpty(),
             meta = anchors,
         )
         currentCoroutineContext().ensureActive()
@@ -6154,18 +6181,31 @@ class MainViewModel @Inject constructor(
         markBundleCleanStatesDirty()
         installScope.launch {
             val connection = ShizukuManager.acquireConnection()
+            val unreadableTargets = AtomicInteger(0)
+            val confirmedUntouchedTargets = AtomicInteger(0)
+            var settledMessage: String? = null
             try {
                 val result = withContext(Dispatchers.IO) {
                     try {
-                        installedModRepository.recoverContent { targets ->
+                        val recovered = installedModRepository.recoverContent { targets ->
                             val cache = appContext.externalCacheDir ?: appContext.cacheDir
                             val root = Files.createTempDirectory(cache.toPath(), "recovery-obs-").toFile()
                             try {
-                                targets.map { observeRecoveryTarget(root, it) }
+                                targets.map { observeRecoveryTarget(root, it, unreadableTargets, confirmedUntouchedTargets) }
                             } finally {
                                 runCatching { root.deleteRecursively() }
                             }
                         }
+                        if (recovered is RecoveryApplyResult.NotApplied && unreadableTargets.get() == 0 &&
+                            confirmedUntouchedTargets.get() > 0 &&
+                            installedModRepository.checkRecovery() is OperationJournalStore.RecoveryVerdict.PendingReconciliation
+                        ) {
+                            // Matching targets have already been saved by recoverContent.
+                            val clearErr = installedModRepository.discardPendingJournal()
+                            if (clearErr != null) return@withContext RecoveryApplyResult.NotApplied(clearErr)
+                            settledMessage = "核对完成：已按游戏目录实际内容同步记录（其中 ${confirmedUntouchedTargets.get()} 个目标未写入游戏目录，已自动清理中断记录）。"
+                        }
+                        recovered
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
@@ -6177,7 +6217,7 @@ class MainViewModel @Inject constructor(
                 withContext(Dispatchers.Main) {
                     refreshRecoveryStateAfterResolution()
                     runCatching { refreshInstallStates() }
-                    _ledgerResetNotice.value = when (result) {
+                    _ledgerResetNotice.value = settledMessage ?: when (result) {
                         is RecoveryApplyResult.Applied -> "核对完成：已按游戏文件内容同步装入记录。"
                         is RecoveryApplyResult.NotApplied -> result.error.message +
                             "\n\n请确认 Shizuku 已启动并授权后重试。若决定放弃核对，可手动选择「忽略并清除记录」。"
@@ -6192,19 +6232,41 @@ class MainViewModel @Inject constructor(
 
     private suspend fun observeRecoveryTarget(
         root: File,
-        ref: com.bd2toolsbox.data.repository.RecoveryTargetRef
+        ref: com.bd2toolsbox.data.repository.RecoveryTargetRef,
+        unreadableTargets: AtomicInteger,
+        confirmedUntouchedTargets: AtomicInteger,
     ): TargetObservation {
         val target = ref.target
         fun failed(reason: String) = TargetObservation.ReadFailed(ref.operationId, target.bundleName, target.hashDir, reason)
         return try {
             val copy = RecoveryObservationLayout.destFile(root, ref.operationId, target.bundleName, target.hashDir)
             copy.parentFile?.mkdirs()
-            if (!ShizukuManager.copyGameDataForRecovery(target.bundleName, target.hashDir, copy.absolutePath)) {
+            if (ShizukuManager.copyGameDataForRecovery(target.bundleName, target.hashDir, copy.absolutePath)) {
+                val obs = TargetObservations.observeFile(ref.operationId, target.bundleName, target.hashDir, copy)
+                when (obs) {
+                    is TargetObservation.Observed -> {
+                        val expectedSha = target.recoveryFacts?.expectedContentSha256
+                        if (expectedSha != null && obs.actualSha256 != expectedSha) confirmedUntouchedTargets.incrementAndGet()
+                    }
+                    is TargetObservation.ReadFailed -> unreadableTargets.incrementAndGet()
+                }
+                obs
+            } else {
+                val stats = if (ShizukuManager.isAvailable()) ShizukuManager.statGameBundles(listOf(target.bundleName)) else null
+                if (stats != null) {
+                    val actualHash = stats[target.bundleName]?.first
+                    if (actualHash == null || (!target.hashDir.isNullOrBlank() && actualHash != target.hashDir)) {
+                        confirmedUntouchedTargets.incrementAndGet()
+                        return failed("目标资源包在游戏目录中不存在")
+                    }
+                }
+                unreadableTargets.incrementAndGet()
                 failed("无法读取游戏文件")
-            } else TargetObservations.observeFile(ref.operationId, target.bundleName, target.hashDir, copy)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            unreadableTargets.incrementAndGet()
             failed(failure.message ?: "读取游戏文件失败")
         }
     }

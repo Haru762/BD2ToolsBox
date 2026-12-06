@@ -6,6 +6,7 @@ import android.os.Environment
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
+import com.bd2toolsbox.core.fileaccess.TargetWritePreflight
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.python.PythonRuntime
@@ -392,6 +393,25 @@ class MoveInstallWiringTest {
         assertFalse(repo.journalFile().exists())
     }
 
+    @Test fun unwritableFirstTargetFailsMoveWithoutPromptingForRecovery() = runTest(dispatcher) {
+        val preflightAccess = object : GameFileAccess by access, TargetWritePreflight {
+            override suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean = false
+        }
+        InstallExecutor::class.java.getDeclaredField("access").apply { isAccessible = true }.set(executor, preflightAccess)
+
+        vm.moveFilesToGame()
+        joinMove()
+
+        assertTrue(vm.moveState.value.toString(), vm.moveState.value is MoveState.Failed)
+        assertTrue((vm.moveState.value as MoveState.Failed).error.contains("游戏尚未下载该资源包"))
+        assertEquals(0, copyCalls)
+        assertFalse(repo.journalFile().exists())
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, vm.recoveryVerdict.value)
+        assertNull(repo.checkSubmitAllowed())
+        assertNull(vm.ledgerResetNotice.value)
+        assertEquals("approved", File(shared, "selected/hash/__data").readText())
+    }
+
     @Test fun failedMoveCopyPublishesPendingReconciliationWithoutRestartAndAllowsImmediateRecovery() = runTest(dispatcher) {
         coEvery { access.installConvertedBundle(any(), "selected") } answers {
             copyCalls++
@@ -662,9 +682,8 @@ class MoveInstallWiringTest {
         assertTrue(cache.listFiles().orEmpty().none { it.name.startsWith("recovery-obs-") })
     }
 
-    @Test fun reconciliationKeepsMismatchedJournalUntilTheUserExplicitlyDiscardsIt() = runTest(dispatcher) {
+    @Test fun reconciliationSettlesConfirmedUntouchedTargetsWithoutRequiringManualDiscard() = runTest(dispatcher) {
         plantPendingRecovery()
-        val before = repo.journalFile().readBytes()
         field<MutableStateFlow<String?>>("_ledgerResetNotice").value = "旧提示"
         coEvery { ShizukuManager.copyGameDataForRecovery(any(), any(), any()) } coAnswers {
             val destination = File(thirdArg<String>())
@@ -674,8 +693,58 @@ class MoveInstallWiringTest {
         }
         vm.reconcilePendingInstalls()
         joinMove()
-        assertArrayEquals(before, repo.journalFile().readBytes())
+        assertFalse(repo.journalFile().exists())
         assertTrue(repo.load().isEmpty())
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, vm.recoveryVerdict.value)
+        assertTrue(vm.recoveryDispositions.value.isEmpty())
+        assertNull(repo.checkSubmitAllowed())
+        assertTrue(vm.ledgerResetNotice.value.orEmpty().contains("其中 1 个目标未写入游戏目录"))
+    }
+
+    @Test fun reconcileClearsPendingJournalWhenTargetConfirmedAbsentInGameDirectory() = runTest(dispatcher) {
+        plantPendingRecovery()
+        coEvery { ShizukuManager.copyGameDataForRecovery(any(), any(), any()) } returns false
+        every { ShizukuManager.isAvailable() } returns true
+        coEvery { ShizukuManager.statGameBundles(listOf("selected")) } returns emptyMap()
+
+        vm.reconcilePendingInstalls()
+        joinMove()
+
+        assertFalse(repo.journalFile().exists())
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, vm.recoveryVerdict.value)
+        assertTrue(vm.recoveryDispositions.value.isEmpty())
+        assertNull(repo.checkSubmitAllowed())
+        assertTrue(repo.load().isEmpty())
+        assertTrue(vm.ledgerResetNotice.value.orEmpty().contains("其中 1 个目标未写入游戏目录"))
+        coVerify(exactly = 1) { ShizukuManager.statGameBundles(listOf("selected")) }
+    }
+
+    @Test fun reconciliationSettlesWhenTheExpectedHashDirectoryIsAbsent() = runTest(dispatcher) {
+        plantPendingRecovery()
+        coEvery { ShizukuManager.copyGameDataForRecovery(any(), any(), any()) } returns false
+        every { ShizukuManager.isAvailable() } returns true
+        coEvery { ShizukuManager.statGameBundles(listOf("selected")) } returns mapOf("selected" to ("other-hash" to 8L))
+
+        vm.reconcilePendingInstalls()
+        joinMove()
+
+        assertFalse(repo.journalFile().exists())
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, vm.recoveryVerdict.value)
+        assertNull(repo.checkSubmitAllowed())
+    }
+
+    @Test fun reconciliationPreservesUnreadableJournalUntilTheUserExplicitlyDiscardsIt() = runTest(dispatcher) {
+        plantPendingRecovery()
+        val before = repo.journalFile().readBytes()
+        coEvery { ShizukuManager.copyGameDataForRecovery(any(), any(), any()) } returns false
+        every { ShizukuManager.isAvailable() } returns true
+        coEvery { ShizukuManager.statGameBundles(listOf("selected")) } returns null
+
+        vm.reconcilePendingInstalls()
+        joinMove()
+
+        assertTrue(repo.journalFile().exists())
+        assertArrayEquals(before, repo.journalFile().readBytes())
         assertTrue(vm.recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
         assertNotNull(repo.checkSubmitAllowed())
         assertTrue(vm.ledgerResetNotice.value.orEmpty().contains("已保留操作日志"))
@@ -688,6 +757,77 @@ class MoveInstallWiringTest {
         assertTrue(vm.recoveryDispositions.value.isEmpty())
         assertNull(repo.checkSubmitAllowed())
         assertTrue(discardNotice.orEmpty().contains("已清除"))
+    }
+
+    @Test fun disconnectedRecoveryCannotConfirmAbsenceOrDiscardTheJournal() = runTest(dispatcher) {
+        plantPendingRecovery()
+        val before = repo.journalFile().readBytes()
+        coEvery { ShizukuManager.copyGameDataForRecovery(any(), any(), any()) } returns false
+        every { ShizukuManager.isAvailable() } returns false
+
+        vm.reconcilePendingInstalls()
+        joinMove()
+
+        assertArrayEquals(before, repo.journalFile().readBytes())
+        assertTrue(vm.recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
+        coVerify(exactly = 0) { ShizukuManager.statGameBundles(any()) }
+    }
+
+    @Test fun successfulCopyWithoutReadableLocalFileKeepsTheJournal() = runTest(dispatcher) {
+        plantPendingRecovery()
+        coEvery { ShizukuManager.copyGameDataForRecovery(any(), any(), any()) } returns true
+
+        vm.reconcilePendingInstalls()
+        joinMove()
+
+        assertTrue(repo.journalFile().exists())
+        assertTrue(vm.recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
+    }
+
+    private fun prepareTwoMoveTargets() {
+        jobs().value = listOf(job("selected"), job("second"))
+        data(shared, "second", "second output")
+    }
+
+    @Test fun recoveryKeepsMatchedLedgerWritesWhenTheRemainingTargetIsConfirmedAbsent() = runTest(dispatcher) {
+        prepareTwoMoveTargets()
+        coEvery { access.installConvertedBundle(any(), "second") } returns (false to "Cannot create directory")
+        vm.moveFilesToGame()
+        joinMove()
+        coEvery { ShizukuManager.copyGameDataForRecovery("selected", "hash", any()) } answers {
+            File(game, "selected/hash/__data").copyTo(File(thirdArg<String>()), overwrite = true)
+            true
+        }
+        coEvery { ShizukuManager.copyGameDataForRecovery("second", "hash", any()) } returns false
+        every { ShizukuManager.isAvailable() } returns true
+        coEvery { ShizukuManager.statGameBundles(listOf("second")) } returns emptyMap()
+
+        vm.reconcilePendingInstalls()
+        joinMove()
+
+        assertEquals(setOf("content://mods/selected"), repo.load().keys)
+        assertFalse(repo.journalFile().exists())
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, vm.recoveryVerdict.value)
+        assertNull(repo.checkSubmitAllowed())
+    }
+
+    @Test fun oneUnreadableTargetPreventsDiscardEvenWhenAnotherIsConfirmedAbsent() = runTest(dispatcher) {
+        prepareTwoMoveTargets()
+        coEvery { access.installConvertedBundle(any(), "second") } returns (false to "Cannot create directory")
+        vm.moveFilesToGame()
+        joinMove()
+        val before = repo.journalFile().readBytes()
+        coEvery { ShizukuManager.copyGameDataForRecovery(any(), any(), any()) } returns false
+        every { ShizukuManager.isAvailable() } returns true
+        coEvery { ShizukuManager.statGameBundles(listOf("selected")) } returns emptyMap()
+        coEvery { ShizukuManager.statGameBundles(listOf("second")) } returns mapOf("second" to ("hash" to 8L))
+
+        vm.reconcilePendingInstalls()
+        joinMove()
+
+        assertArrayEquals(before, repo.journalFile().readBytes())
+        assertTrue(vm.recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
+        assertNotNull(repo.checkSubmitAllowed())
     }
 
     @Test fun finishedInstallJobsDoNotBlockPurgeAndBlockedPreviewPurgeDoesNotFakeZeroDeleteFailure() = runTest(dispatcher) {

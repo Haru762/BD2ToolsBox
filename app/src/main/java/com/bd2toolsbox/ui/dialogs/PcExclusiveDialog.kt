@@ -292,6 +292,13 @@ private fun PcExclusiveSheet(
                                         color = colors.onSurfaceVariant,
                                         style = MaterialTheme.typography.bodySmall,
                                     )
+                                    if (state.missingInGameTargets.isNotEmpty()) {
+                                        Text(
+                                            "无线/ADB 模式下已自动跳过 ${state.missingInGameTargets.size} 项游戏尚未下载的资源（可在游戏设置内下载完整资源包后再应用）",
+                                            color = colors.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
                                     PcExclusiveOptions(
                                         includeCensorCloud = state.includeCensorCloud,
                                         skipModdedBundles = state.skipModdedBundles,
@@ -623,6 +630,7 @@ private fun PcExclusiveTargetRow(item: PcExclusiveTarget, characterName: String?
     val colors = MaterialTheme.colorScheme
     val category = PcExclusiveFilter.forCategory(item.category)
     val (statusLabel, statusContainer, statusContent) = when {
+        item.requiresGameDownload -> Triple("游戏未下载", colors.surfaceContainerHighest, colors.onSurfaceVariant)
         skippedByConflict -> Triple("保留 Mod", colors.secondaryContainer, colors.onSecondaryContainer)
         item.isInstalled -> Triple("已生效", colors.tertiaryContainer, colors.onTertiaryContainer)
         item.isLocallyCached -> Triple("本地复用", colors.primaryContainer, colors.onPrimaryContainer)

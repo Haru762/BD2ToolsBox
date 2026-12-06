@@ -2,6 +2,7 @@ package com.bd2toolsbox.service
 
 import com.bd2toolsbox.core.fileaccess.DirectoryListingResult
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
+import com.bd2toolsbox.core.fileaccess.RecoveryReadOutcome
 import com.bd2toolsbox.data.model.BundleCheckResult
 
 /**
@@ -68,6 +69,12 @@ object ShizukuManager {
 
     suspend fun copyGameDataForRecovery(bundleName: String, hashDir: String?, destPath: String): Boolean =
         delegate.copyGameDataForRecovery(bundleName, hashDir, destPath)
+
+    suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean =
+        delegate.canWriteGameBundleTarget(bundleName, hashDir)
+
+    suspend fun readGameDataForRecovery(bundleName: String, hashDir: String?, destPath: String): RecoveryReadOutcome =
+        delegate.readGameDataForRecovery(bundleName, hashDir, destPath)
 
     /**
      * 旧签名返回 `Map<String, Pair<String, Long>>?`：`null` 同时代表「不可用」

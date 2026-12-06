@@ -2,6 +2,8 @@ package com.bd2toolsbox.feature.install
 
 import android.content.Context
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
+import com.bd2toolsbox.core.fileaccess.TargetWritePreflight
+import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.model.OperationId
 import com.bd2toolsbox.core.storage.*
 import com.bd2toolsbox.data.model.InstalledModRecord
@@ -91,6 +93,54 @@ class InstallExecutorTest {
         val journal = OperationJournalStore(repository.journalFile()).read() as JournalRead.Loaded
         assertTrue(journal.entries.all { it.operationId == "task-a" })
         assertEquals(JournalStage.TARGET_REPLACING, journal.entries.last().stageOrNull)
+        assertFalse(connected)
+    }
+
+    @Test fun unwritableFirstTargetFailsBeforeIntentAndClearsTheJournal() = runTest {
+        val selected = target("selected")
+        val preflightAccess = object : GameFileAccess by access, TargetWritePreflight {
+            override suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean {
+                assertTrue(connected)
+                assertEquals("selected", bundleName)
+                assertEquals("hash", hashDir)
+                return false
+            }
+        }
+        val result = InstallExecutor(repository, preflightAccess).move(
+            OperationId("task-a"), shared, staging, listOf(selected), emptySet(),
+        )
+
+        assertFalse(result.submission.completedSuccessfully)
+        assertFalse(result.submission.filesReplaced)
+        assertFalse(result.submission.requiresReconciliation)
+        assertEquals(OperationErrorKind.IO, result.submission.error?.kind)
+        assertTrue(result.submission.message.contains("游戏尚未下载该资源包"))
+        assertFalse(repository.journalFile().exists())
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, repository.checkRecovery())
+        assertNull(repository.checkSubmitAllowed())
+        assertTrue(File(shared, "selected/hash/__data").isFile)
+        assertTrue(game.listFiles()!!.isEmpty())
+        coVerify(exactly = 0) { access.installConvertedBundle(any(), any()) }
+        assertFalse(connected)
+    }
+
+    @Test fun unwritableLaterTargetRetainsTheEarlierWriteIntentForRecovery() = runTest {
+        val targets = listOf(target("selected"), target("missing"))
+        val preflightAccess = object : GameFileAccess by access, TargetWritePreflight {
+            override suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean =
+                bundleName == "selected"
+        }
+        val result = InstallExecutor(repository, preflightAccess).move(
+            OperationId("task-a"), shared, staging, targets, emptySet(),
+        )
+
+        assertFalse(result.submission.completedSuccessfully)
+        assertTrue(result.submission.filesReplaced)
+        assertTrue(result.submission.requiresReconciliation)
+        assertTrue(repository.journalFile().exists())
+        assertEquals(listOf("selected"), repository.pendingRecoveryTargets().map { it.target.bundleName })
+        assertEquals("new selected", File(game, "selected/hash/__data").readText())
+        assertFalse(File(game, "missing").exists())
         assertFalse(connected)
     }
 

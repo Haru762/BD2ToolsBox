@@ -2,7 +2,9 @@ package com.bd2toolsbox.feature.install
 
 import android.util.Log
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
+import com.bd2toolsbox.core.fileaccess.TargetWritePreflight
 import com.bd2toolsbox.core.model.OperationError
+import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.model.OperationId
 import com.bd2toolsbox.core.storage.JournalTarget
 import com.bd2toolsbox.core.storage.LedgerWrite
@@ -53,7 +55,16 @@ class InstallExecutor @Inject constructor(
                 val submitted = MoveInstallSubmitter(repository).submitTargets(
                     operationId = id.value,
                     targets = prepared.targets,
-                    validate = { prepared.verifyTarget(it.bundleName) },
+                    validate = { target ->
+                        prepared.verifyTarget(target.bundleName)
+                            ?: if ((access as? TargetWritePreflight)?.canWriteGameBundleTarget(target.bundleName, target.hashDir) == false) {
+                                OperationError(
+                                    OperationErrorKind.IO,
+                                    "游戏尚未下载该资源包（${target.bundleName}），无线/ADB Shizuku 无法在游戏目录新建文件夹；请先进入游戏下载完整资源或查看对应角色后再装入",
+                                    target = target.bundleName,
+                                )
+                            } else null
+                    },
                     replace = { target ->
                         val copied = access.installConvertedBundle(
                             File(prepared.sourceDir, target.bundleName).absolutePath, target.bundleName

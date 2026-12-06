@@ -167,6 +167,7 @@ class PcExclusiveInstallWiringTest {
         every { ShizukuManager.releaseConnection(any()) } just Runs
         every { ShizukuManager.isRunning() } returns true
         coEvery { ShizukuManager.listGameBundles() } returns null
+        coEvery { ShizukuManager.canWriteGameBundleTarget(any(), any()) } returns true
         mockkObject(GameFileAccess.Companion)
         every { GameFileAccess.get() } returns access
         every { access.isAvailable() } returns false
@@ -524,6 +525,115 @@ class PcExclusiveInstallWiringTest {
         return state as PcExclusivePlanState.Ready
     }
 
+    @Test fun nonRootPlanSkipsMissingBundlesAndHashDirectoriesButKeepsDownloadedTargets() = runTest(dispatcher) {
+        val names = listOf("downloaded", "missing", "wrong-hash")
+        val targets = names.map { PcExclusiveTarget(it, "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset") }
+        setField("cachedPcExclusiveCatalog", "HD" to PcExclusiveCatalogResult("v1", false, targets))
+        every { access.isAvailable() } returns true
+        coEvery { ShizukuManager.statGameBundles(names) } returns mapOf(
+            "downloaded" to ("hash" to 100L), "wrong-hash" to ("old" to 100L),
+        )
+        coEvery { ShizukuManager.canWriteGameBundleTarget("__bd2_probe_nonexistent__", "__probe__") } returns false
+
+        vm.openPcExclusiveDialog()
+        val ready = awaitPcExclusiveReady()
+
+        assertEquals(listOf("downloaded"), ready.effectiveTargets.map { it.bundleName })
+        assertEquals(listOf("missing", "wrong-hash"), ready.missingInGameTargets.map { it.bundleName })
+        assertEquals(100L, ready.estimatedDownloadBytes)
+        vm.dismissPcExclusiveDialog()
+        coEvery { ShizukuManager.canWriteGameBundleTarget("__bd2_probe_nonexistent__", "__probe__") } returns true
+        vm.openPcExclusiveDialog()
+        val rootPlan = awaitPcExclusiveReady()
+        assertEquals(names, rootPlan.effectiveTargets.map { it.bundleName })
+        assertTrue(rootPlan.missingInGameTargets.isEmpty())
+    }
+
+    @Test fun failedGameListingDoesNotClassifyTargetsAsUndownloaded() = runTest(dispatcher) {
+        val target = PcExclusiveTarget("selected", "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
+        setField("cachedPcExclusiveCatalog", "HD" to PcExclusiveCatalogResult("v1", false, listOf(target)))
+        every { access.isAvailable() } returns true
+        coEvery { ShizukuManager.statGameBundles(listOf("selected")) } returns null
+
+        vm.openPcExclusiveDialog()
+        val ready = awaitPcExclusiveReady()
+
+        assertEquals(listOf("selected"), ready.effectiveTargets.map { it.bundleName })
+        assertTrue(ready.missingInGameTargets.isEmpty())
+        coVerify(exactly = 0) { ShizukuManager.canWriteGameBundleTarget(any(), any()) }
+    }
+
+    @Test fun emptyGameListingSkipsAllTargetsWhenMissingDirectoriesCannotBeCreated() = runTest(dispatcher) {
+        val target = PcExclusiveTarget("selected", "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
+        setField("cachedPcExclusiveCatalog", "HD" to PcExclusiveCatalogResult("v1", false, listOf(target)))
+        every { access.isAvailable() } returns true
+        coEvery { ShizukuManager.statGameBundles(listOf("selected")) } returns emptyMap()
+        coEvery { ShizukuManager.canWriteGameBundleTarget(any(), any()) } returns false
+
+        vm.openPcExclusiveDialog()
+        val ready = awaitPcExclusiveReady()
+
+        assertTrue(ready.effectiveTargets.isEmpty())
+        assertEquals(listOf("selected"), ready.missingInGameTargets.map { it.bundleName })
+    }
+
+    @Test fun pcExclusivePlanAutomaticallySwitchesToTheQualityMatchingGameHashes() = runTest(dispatcher) {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        every { access.isAvailable() } returns true
+        val target = PcExclusiveTarget("selected", "hd-hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
+        setField("cachedPcExclusiveCatalog", "HD" to PcExclusiveCatalogResult("v1", false, listOf(target)))
+        File(context.filesDir, "pc_exclusive_targets_SD_v2.json").writeText(
+            """{"schemaVersion":1,"targetsMap":{"items":[
+                {"bundleName":"selected","bundleHash":"sd-hash","sizeBytes":100,
+                 "category":"gacha","fileId":"id","assetHint":"asset"}
+            ]}}""".trimIndent()
+        )
+        every { engine.listPcExclusiveTargets(any(), "SD", true, any()) } returns
+            (true to PcExclusiveCatalogResult("v2", false, listOf(target.copy(bundleHash = "sd-hash"))))
+        coEvery { ShizukuManager.statGameBundles(listOf("selected")) } returns mapOf("selected" to ("sd-hash" to 100L))
+        coEvery { ShizukuManager.canWriteGameBundleTarget(any(), any()) } returns false
+
+        vm.openPcExclusiveDialog()
+        val ready = awaitPcExclusiveReady()
+
+        assertEquals("SD", vm.selectedQuality.value)
+        assertEquals("v2", ready.version)
+        assertEquals(listOf("sd-hash"), ready.effectiveTargets.map { it.bundleHash })
+        assertTrue(ready.missingInGameTargets.isEmpty())
+        coVerify(exactly = 2) { ShizukuManager.statGameBundles(listOf("selected")) }
+    }
+
+    @Test fun liveCatalogRevalidationReloadsThePlanAfterDetectingAnotherQuality() = runTest(dispatcher, timeout = 20.seconds) {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        every { access.isAvailable() } returns true
+        val target = PcExclusiveTarget("selected", "hd-hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
+        File(context.filesDir, "pc_exclusive_targets_HD_v1.json").writeText(
+            """{"schemaVersion":1,"targetsMap":{"items":[]}}"""
+        )
+        File(context.filesDir, "pc_exclusive_targets_SD_v2.json").writeText(
+            """{"schemaVersion":1,"targetsMap":{"items":[
+                {"bundleName":"selected","bundleHash":"sd-hash","sizeBytes":100,
+                 "category":"gacha","fileId":"id","assetHint":"asset"}
+            ]}}""".trimIndent()
+        )
+        every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returns
+            (true to PcExclusiveCatalogResult("v2", false, listOf(target)))
+        every { engine.listPcExclusiveTargets(any(), "SD", true, any()) } returns
+            (true to PcExclusiveCatalogResult("v2", false, listOf(target.copy(bundleHash = "sd-hash"))))
+        coEvery { ShizukuManager.statGameBundles(emptyList()) } returns emptyMap()
+        coEvery { ShizukuManager.statGameBundles(listOf("selected")) } returns mapOf("selected" to ("sd-hash" to 100L))
+        coEvery { ShizukuManager.canWriteGameBundleTarget(any(), any()) } returns false
+
+        vm.openPcExclusiveDialog()
+        val ready = awaitPcExclusiveReady { it.targets.singleOrNull()?.bundleHash == "sd-hash" }
+
+        assertEquals("SD", vm.selectedQuality.value)
+        assertEquals(listOf("selected"), ready.effectiveTargets.map { it.bundleName })
+        assertTrue(ready.missingInGameTargets.isEmpty())
+    }
+
     @Test
     fun removingTheLastOrdinaryModKeepsPcExclusiveUnlessItWasAlsoSelectedForRemoval() = runTest(dispatcher) {
         mockkObject(InstallService.Companion)
@@ -590,5 +700,16 @@ class PcExclusiveInstallWiringTest {
         val readyNoCloudOverwrite = readyDefault.copy(includeCensorCloud = false, skipModdedBundles = false)
         assertEquals(listOf("b_stand", "b_conflict"), readyNoCloudOverwrite.effectiveTargets.map { it.bundleName })
         assertEquals(2000L, readyNoCloudOverwrite.estimatedDownloadBytes)
+
+        val missingStanding = tStanding.copy(requiresGameDownload = true)
+        val missingCloud = tCloud.copy(requiresGameDownload = true)
+        val missingPlan = readyDefault.copy(targets = listOf(missingStanding, tConflict, missingCloud))
+        assertTrue(missingPlan.effectiveTargets.isEmpty())
+        assertEquals(listOf("b_stand", "b_cloud"), missingPlan.missingInGameTargets.map { it.bundleName })
+        assertEquals(0, missingPlan.locallyCachedCount)
+        assertEquals(0L, missingPlan.estimatedDownloadBytes)
+        val noCloud = missingPlan.copy(includeCensorCloud = false, skipModdedBundles = false)
+        assertEquals(listOf("b_stand"), noCloud.missingInGameTargets.map { it.bundleName })
+        assertEquals(listOf("b_conflict"), noCloud.effectiveTargets.map { it.bundleName })
     }
 }

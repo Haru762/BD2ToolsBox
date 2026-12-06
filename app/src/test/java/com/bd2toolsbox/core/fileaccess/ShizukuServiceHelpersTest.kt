@@ -3,6 +3,8 @@ package com.bd2toolsbox.core.fileaccess
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import com.bd2toolsbox.IFileService
+import com.bd2toolsbox.core.model.OperationError
+import com.bd2toolsbox.core.model.OperationErrorKind
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -12,6 +14,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -24,6 +27,75 @@ class ShizukuServiceHelpersTest {
     @get:Rule val temp = TemporaryFolder()
     private val service = mockk<IFileService>()
     private val gamePath = "/game/Shared/selected/hash/__data"
+
+    @Test fun writePreflightUsesServiceResultAndToleratesLegacyTransactions() {
+        every { service.canWriteTarget(gamePath) } returnsMany listOf(true, false)
+        assertTrue(queryCanWriteTarget(service, gamePath))
+        assertFalse(queryCanWriteTarget(service, gamePath))
+
+        every { service.canWriteTarget(gamePath) } throwsMany listOf(mockk<RemoteException>(), NoSuchMethodError())
+        repeat(2) { assertTrue(queryCanWriteTarget(service, gamePath)) }
+    }
+
+    @Test fun recoveryCopySuccessDoesNotNeedAListing() = runBlocking {
+        val destination = File(temp.root, "__data")
+        every { service.openReadOnly(gamePath) } returns null
+        every { service.copyFile(gamePath, destination.absolutePath) } returns true
+
+        assertEquals(RecoveryReadOutcome.COPIED, readRemoteGameFileForRecovery(
+            service, "/game/Shared", "selected", "hash", destination,
+        ) { error("Unexpected fallback") })
+        verify(exactly = 0) { service.statBundles(any(), any()) }
+    }
+
+    @Test fun failedRecoveryCopyOnlyConfirmsAbsenceAfterSuccessfulStat() = runBlocking {
+        val destination = File(temp.root, "__data")
+        every { service.openReadOnly(gamePath) } returns null
+        every { service.copyFile(gamePath, destination.absolutePath) } returns false
+        val replies = listOf(
+            """{"ok":true,"entries":[]}""" to RecoveryReadOutcome.CONFIRMED_ABSENT,
+            """{"ok":true,"entries":[{"name":"selected","hash":"other","size":1}]}""" to RecoveryReadOutcome.CONFIRMED_ABSENT,
+            """{"ok":true,"entries":[{"name":"selected","hash":"hash","size":1}]}""" to RecoveryReadOutcome.READ_FAILED,
+            """{"ok":false,"error":"permission denied"}""" to RecoveryReadOutcome.READ_FAILED,
+            """{"ok":true,"entries":[{"name":"selected"}]}""" to RecoveryReadOutcome.READ_FAILED,
+        )
+        for ((reply, expected) in replies) {
+            every { service.statBundles("/game/Shared", arrayOf("selected")) } returns reply
+            assertEquals(reply, expected, readRemoteGameFileForRecovery(
+                service, "/game/Shared", "selected", "hash", destination,
+            ) { error("Unexpected fallback") })
+        }
+    }
+
+    @Test fun hashlessRecoveryDoesNotTreatAnExistingBundleAsAbsent() = runBlocking {
+        val destination = File(temp.root, "__data")
+        every { service.openReadOnly(any()) } returns null
+        every { service.copyFile(any(), destination.absolutePath) } returns false
+        every { service.statBundles("/game/Shared", arrayOf("selected")) } returns
+            """{"ok":true,"entries":[{"name":"selected","hash":"other","size":1}]}"""
+
+        for (hash in listOf(null, "")) {
+            assertEquals(RecoveryReadOutcome.READ_FAILED, readRemoteGameFileForRecovery(
+                service, "/game/Shared", "selected", hash, destination,
+            ) { error("Unexpected fallback") })
+        }
+    }
+
+    @Test fun recoveryUsesLegacyListingWithoutConflatingFailureAndEmptyResults() = runBlocking {
+        val destination = File(temp.root, "__data")
+        every { service.openReadOnly(gamePath) } returns null
+        every { service.copyFile(gamePath, destination.absolutePath) } returns false
+        every { service.statBundles(any(), any()) } throws NoSuchMethodError()
+        val failure = DirectoryListingResult.Failure(OperationError(OperationErrorKind.IO, "disconnected"))
+        for ((fallback, expected) in listOf(
+            DirectoryListingResult.Success(emptyList()) to RecoveryReadOutcome.CONFIRMED_ABSENT,
+            failure to RecoveryReadOutcome.READ_FAILED,
+        )) {
+            assertEquals(expected, readRemoteGameFileForRecovery(
+                service, "/game/Shared", "selected", "hash", destination,
+            ) { fallback })
+        }
+    }
 
     @Test fun lastServiceErrorReturnsTrimmedNonBlankText() {
         every { service.lastError() } returns "  IOException: permission denied\n"

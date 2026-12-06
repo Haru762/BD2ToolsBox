@@ -22,12 +22,14 @@ class MoveInstallSubmitter(private val repository: InstalledModRepository) {
     suspend fun submitTargets(
         operationId: String,
         targets: List<JournalTarget>,
-        validate: (JournalTarget) -> OperationError?,
+        validate: suspend (JournalTarget) -> OperationError?,
         replace: suspend (JournalTarget) -> Pair<Boolean, String>,
         commitLedger: suspend () -> OperationError?
     ): ConvertedSubmitResult = submitWithWrites(operationId, targets, commitLedger) {
         for (target in targets) {
-            validate(target)?.let { return@submitWithWrites it }
+            validate(target)?.let { error ->
+                return@submitWithWrites if (hasIntent) error else repository.clearJournal() ?: error
+            }
             // No intent for untouched targets: recovery must not infer "unchanged" from a SHA mismatch.
             markIntent(listOf(target))?.let { return@submitWithWrites it }
             performWrite(target.bundleName) { replace(target) }?.let { return@submitWithWrites it }

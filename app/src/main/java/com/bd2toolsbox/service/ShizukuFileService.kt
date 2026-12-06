@@ -31,6 +31,13 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
 
     override fun lastError(): String? = lastErrorMessage
 
+    override fun processUid(): Int = Os.getuid()
+
+    override fun canWriteTarget(destFilePath: String?): Boolean {
+        if (destFilePath.isNullOrBlank()) return false
+        return canProcessWriteTarget(File(destFilePath), Os.getuid())
+    }
+
     override fun copyFile(sourcePath: String, destPath: String): Boolean {
         lastErrorMessage = null
         return try {
@@ -199,7 +206,12 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
             val owner = Owner(stat.st_uid, stat.st_gid)
             for (created in missing.asReversed()) {
                 if (created.mkdir()) restoreOwner(created, owner)
-                else if (!created.isDirectory) throw IOException("Cannot create directory: $created")
+                else if (!created.isDirectory) {
+                    if (Os.getuid() != 0) {
+                        throw IOException("游戏尚未下载该资源包，无线/ADB Shizuku 无权新建目录（请先进入游戏下载完整资源或查看对应角色）：$created")
+                    }
+                    throw IOException("Cannot create directory: $created")
+                }
             }
             return owner
         }
@@ -276,6 +288,15 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
     private companion object {
         const val TAG = "ShizukuFileService"
     }
+}
+
+internal fun canProcessWriteTarget(dest: File, processUid: Int): Boolean {
+    val target = dest.absoluteFile
+    if (target.exists()) return target.isFile && (processUid == 0 || target.canWrite())
+    var ancestor = target.parentFile
+    while (ancestor != null && !ancestor.exists()) ancestor = ancestor.parentFile
+    if (ancestor == null || !ancestor.isDirectory) return false
+    return processUid == 0 || ancestor.canWrite()
 }
 
 internal sealed interface PostChownAction {

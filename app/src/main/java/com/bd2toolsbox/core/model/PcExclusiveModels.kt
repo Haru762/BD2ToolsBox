@@ -32,6 +32,7 @@ data class PcExclusiveTarget(
     val isInstalled: Boolean = false,
     val isLocallyCached: Boolean = false,
     val conflictingModNames: List<String> = emptyList(),
+    val requiresGameDownload: Boolean = false,
 )
 
 data class PcExclusiveCatalogResult(
@@ -55,8 +56,14 @@ sealed class PcExclusivePlanState {
     ) : PcExclusivePlanState() {
         val effectiveTargets: List<PcExclusiveTarget>
             get() = targets.filter { target ->
-                (includeCensorCloud || target.category != PcExclusiveCategory.CENSOR_CLOUD) &&
+                !target.requiresGameDownload &&
+                    (includeCensorCloud || target.category != PcExclusiveCategory.CENSOR_CLOUD) &&
                     (!skipModdedBundles || target.conflictingModNames.isEmpty())
+            }
+
+        val missingInGameTargets: List<PcExclusiveTarget>
+            get() = targets.filter {
+                (includeCensorCloud || it.category != PcExclusiveCategory.CENSOR_CLOUD) && it.requiresGameDownload
             }
 
         val conflictingTargets: List<PcExclusiveTarget>

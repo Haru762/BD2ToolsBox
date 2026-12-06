@@ -55,7 +55,7 @@ import kotlin.coroutines.CoroutineContext
  * ——进程内只能有一份实例（否则占用计数分裂），由 [GameFileAccess.get] 的惰性单例持有，
  * `di.FileAccessModule` 显式委托到同一个实例，不让 Hilt 自己新建。
  */
-class ShizukuGameFileAccess internal constructor() : GameFileAccess {
+class ShizukuGameFileAccess internal constructor() : GameFileAccess, TargetWritePreflight {
 
     private companion object {
         const val TAG = "ShizukuGameFileAccess"
@@ -110,8 +110,8 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         .processNameSuffix("file_service")
         .debuggable(android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.R)
         .tag("file_service")
-        // v11 adds lastError and restarts the daemon with the ownership fixes.
-        .version(11)
+        // v12 adds processUid/canWriteTarget and restarts the daemon for write preflight.
+        .version(12)
 
     private inner class Binding : ServiceConnection, IBinder.DeathRecipient {
         val ready = CompletableDeferred<Boolean>()
@@ -257,6 +257,32 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
                 false
             }
         }
+
+    override suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean = withConnection {
+        if (!isAvailable()) return@withConnection false
+        val service = ensureServiceBound() ?: return@withConnection false
+        val gamePath = GameBundleLayout.remoteDataPath(GAME_SHARED_PATH, bundleName, hashDir)
+        queryCanWriteTarget(service, gamePath)
+    }
+
+    override suspend fun readGameDataForRecovery(
+        bundleName: String,
+        hashDir: String?,
+        destPath: String,
+    ): RecoveryReadOutcome = withConnection {
+        try {
+            if (!isAvailable()) return@withConnection RecoveryReadOutcome.READ_FAILED
+            val service = ensureServiceBound() ?: return@withConnection RecoveryReadOutcome.READ_FAILED
+            readRemoteGameFileForRecovery(service, GAME_SHARED_PATH, bundleName, hashDir, File(destPath)) {
+                super<GameFileAccess>.statGameBundles(listOf(bundleName))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            Log.e(TAG, "Error reading game data for recovery $bundleName", e)
+            RecoveryReadOutcome.READ_FAILED
+        }
+    }
 
     /**
      * 用 [PagedDirectoryLister] 驱动真实分页协议：一页失败即整次失败，
@@ -424,6 +450,34 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
             Triple(false, 0, 0)
         }
     }
+}
+
+internal fun queryCanWriteTarget(service: IFileService, gamePath: String): Boolean = try {
+    service.canWriteTarget(gamePath)
+} catch (_: RemoteException) {
+    true
+} catch (_: NoSuchMethodError) {
+    true
+}
+
+internal suspend fun readRemoteGameFileForRecovery(
+    service: IFileService,
+    sharedDirPath: String,
+    bundleName: String,
+    hashDir: String?,
+    destFile: File,
+    fallbackStat: suspend () -> DirectoryListingResult,
+): RecoveryReadOutcome {
+    val gamePath = GameBundleLayout.remoteDataPath(sharedDirPath, bundleName, hashDir)
+    if (copyRemoteGameFileToLocal(service, gamePath, destFile)) return RecoveryReadOutcome.COPIED
+    val stats = requestBundleStats(service, sharedDirPath, listOf(bundleName), fallbackStat)
+    if (stats is DirectoryListingResult.Success) {
+        val entry = stats.entries.firstOrNull { it.name == bundleName }
+        if (entry == null || (!hashDir.isNullOrBlank() && entry.key != hashDir)) {
+            return RecoveryReadOutcome.CONFIRMED_ABSENT
+        }
+    }
+    return RecoveryReadOutcome.READ_FAILED
 }
 
 internal fun queryLastServiceError(service: IFileService): String? = try {

@@ -2,6 +2,13 @@ package com.bd2toolsbox.core.fileaccess
 
 import com.bd2toolsbox.data.model.BundleCheckResult
 
+enum class RecoveryReadOutcome { COPIED, CONFIRMED_ABSENT, READ_FAILED }
+
+/** Optional capability so legacy access implementations need no write preflight. */
+interface TargetWritePreflight {
+    suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean
+}
+
 /**
  * 对游戏目录的访问契约（T19）。
  *
@@ -44,6 +51,12 @@ interface GameFileAccess {
     suspend fun copyLocalBundleToCache(bundleName: String, hashDir: String, destPath: String): Boolean
 
     suspend fun copyGameDataForRecovery(bundleName: String, hashDir: String?, destPath: String): Boolean
+
+    suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean = true
+
+    suspend fun readGameDataForRecovery(bundleName: String, hashDir: String?, destPath: String): RecoveryReadOutcome =
+        if (copyGameDataForRecovery(bundleName, hashDir, destPath)) RecoveryReadOutcome.COPIED
+        else RecoveryReadOutcome.READ_FAILED
 
     /**
      * 列出游戏 Shared/ 下每个 bundle 的 (hash 目录名, __data 字节数)。

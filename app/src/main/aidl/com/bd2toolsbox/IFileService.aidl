@@ -25,4 +25,7 @@ interface IFileService {
     String statBundles(String sharedDirPath, in String[] bundleNames);
 
     String lastError();
+
+    int processUid();
+    boolean canWriteTarget(String destFilePath);
 }
