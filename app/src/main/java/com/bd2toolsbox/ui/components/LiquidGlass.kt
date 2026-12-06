@@ -1,7 +1,13 @@
 package com.bd2toolsbox.ui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader
+import android.os.Build
+import android.os.IBinder
+import android.view.View
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
@@ -22,26 +29,243 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 enum class GlassElevation { Subtle, Regular, Floating, Sheet }
 
+val LocalBlurredWallpaperLayer = compositionLocalOf<GraphicsLayer?> { null }
+val LocalBlurredSceneLayer = compositionLocalOf<GraphicsLayer?> { null }
+val LocalGlassRootOrigin = compositionLocalOf { Offset.Zero }
+val LocalGlassChromePadding = compositionLocalOf { PaddingValues(0.dp) }
+
 private val GlassCardShape = RoundedCornerShape(22.dp)
 private val GlassIconShape = RoundedCornerShape(13.dp)
 private val GlassMenuShape = RoundedCornerShape(18.dp)
+private val LocalWallpaperPlacement = staticCompositionLocalOf<GlassPlacement?> { null }
+private val LocalScenePlacement = staticCompositionLocalOf<GlassPlacement?> { null }
+
+private data class GlassPosition(val origin: Offset, val windowToken: IBinder?)
+
+private class GlassPlacement(private val view: View) {
+    private var coordinates: LayoutCoordinates? = null
+    var position by mutableStateOf<GlassPosition?>(null)
+        private set
+
+    fun place(coordinates: LayoutCoordinates) {
+        this.coordinates = coordinates
+        update()
+    }
+
+    fun update() {
+        val placed = coordinates ?: return
+        if (!placed.isAttached) return
+        val origin = placed.positionInWindow()
+        if (origin != Offset.Unspecified) position = GlassPosition(origin, view.windowToken)
+    }
+}
+
+@Composable
+private fun rememberGlassPlacement(): GlassPlacement {
+    val view = LocalView.current
+    return remember(view) { GlassPlacement(view) }
+}
+
+private fun Modifier.trackGlassPlacement(placement: GlassPlacement): Modifier =
+    onPlaced(placement::place).onGloballyPositioned { placement.update() }
+
+private class BackdropCapture(val raw: GraphicsLayer, val blurred: GraphicsLayer)
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun backdropEffect(radiusPx: Float, saturation: Float): RenderEffect {
+    val matrix = ColorMatrix().apply { setSaturation(saturation) }
+    return AndroidRenderEffect.createChainEffect(
+        AndroidRenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP),
+        AndroidRenderEffect.createColorFilterEffect(ColorMatrixColorFilter(matrix))
+    ).asComposeRenderEffect()
+}
+
+@Composable
+private fun rememberBackdropCapture(radius: Dp, saturation: Float): BackdropCapture? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+
+    val radiusPx = with(LocalDensity.current) { radius.toPx() }
+    val effect = remember(radiusPx, saturation) { backdropEffect(radiusPx, saturation) }
+    val raw = rememberGraphicsLayer()
+    val blurred = rememberGraphicsLayer()
+    SideEffect { blurred.renderEffect = effect }
+    return remember(raw, blurred) { BackdropCapture(raw, blurred) }
+}
+
+private fun Modifier.captureBackdrop(
+    capture: BackdropCapture?,
+    behind: DrawScope.() -> Unit = {}
+): Modifier {
+    if (capture == null) return this
+    return drawWithContent {
+        if (size.width <= 1f || size.height <= 1f || !drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
+            drawContent()
+            return@drawWithContent
+        }
+        // Reuse the same display list for the filtered copy and the visible content.
+        capture.raw.record { this@drawWithContent.drawContent() }
+        capture.blurred.record {
+            behind()
+            drawLayer(capture.raw)
+        }
+        drawLayer(capture.raw)
+    }
+}
+
+@Composable
+fun GlassBackdropHost(
+    modifier: Modifier = Modifier,
+    wallpaper: @Composable () -> Unit,
+    scene: @Composable () -> Unit,
+    overlays: @Composable BoxScope.() -> Unit
+) {
+    val wallpaperCapture = rememberBackdropCapture(20.dp, 1.38f)
+    val sceneCapture = rememberBackdropCapture(28.dp, 1.60f)
+    val placement = rememberGlassPlacement()
+
+    Box(modifier.trackGlassPlacement(placement)) {
+        Box(Modifier.matchParentSize().captureBackdrop(wallpaperCapture)) {
+            wallpaper()
+        }
+        CompositionLocalProvider(
+            LocalBlurredWallpaperLayer provides wallpaperCapture?.blurred,
+            LocalWallpaperPlacement provides placement,
+            LocalGlassRootOrigin provides (placement.position?.origin ?: Offset.Zero)
+        ) {
+            CompositionLocalProvider(
+                LocalBlurredSceneLayer provides null,
+                LocalScenePlacement provides null
+            ) {
+                Box(
+                    Modifier.fillMaxSize().captureBackdrop(sceneCapture) {
+                        val rawWallpaper = wallpaperCapture?.raw
+                        if (rawWallpaper != null && rawWallpaper.isRecorded()) {
+                            drawLayer(rawWallpaper)
+                        }
+                    }
+                ) {
+                    scene()
+                }
+            }
+            CompositionLocalProvider(
+                LocalBlurredSceneLayer provides sceneCapture?.blurred,
+                LocalScenePlacement provides placement
+            ) {
+                overlays()
+            }
+        }
+    }
+}
+
+@Composable
+fun GlassSubSceneHost(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+    floatingHeader: @Composable BoxScope.() -> Unit
+) {
+    val sceneCapture = rememberBackdropCapture(26.dp, 1.55f)
+    val wallpaper = LocalBlurredWallpaperLayer.current
+    val wallpaperPlacement = LocalWallpaperPlacement.current
+    val rootOrigin = LocalGlassRootOrigin.current
+    val placement = rememberGlassPlacement()
+
+    Box(modifier.trackGlassPlacement(placement)) {
+        CompositionLocalProvider(
+            LocalBlurredSceneLayer provides null,
+            LocalScenePlacement provides null
+        ) {
+            Box(
+                Modifier.fillMaxSize().captureBackdrop(sceneCapture) {
+                    // Wallpaper coordinates stay rooted even when a subscene is inset.
+                    drawBackdrop(wallpaper, wallpaperPlacement, rootOrigin, placement.position)
+                }
+            ) {
+                content()
+            }
+        }
+        CompositionLocalProvider(
+            LocalBlurredSceneLayer provides sceneCapture?.blurred,
+            LocalScenePlacement provides placement,
+            LocalGlassRootOrigin provides (placement.position?.origin ?: rootOrigin)
+        ) {
+            floatingHeader()
+        }
+    }
+}
+
+private fun GraphicsLayer.isRecorded(): Boolean = size.width > 1 && size.height > 1
+
+private fun DrawScope.drawBackdrop(
+    layer: GraphicsLayer?,
+    sourcePlacement: GlassPlacement?,
+    rootOrigin: Offset,
+    targetPosition: GlassPosition?
+): Boolean {
+    if (layer == null || !layer.isRecorded() || targetPosition == null ||
+        !drawContext.canvas.nativeCanvas.isHardwareAccelerated
+    ) return false
+
+    val sourceOrigin = if (sourcePlacement == null) {
+        rootOrigin
+    } else {
+        val sourcePosition = sourcePlacement.position ?: return false
+        if (sourcePosition.windowToken != targetPosition.windowToken) return false
+        sourcePosition.origin
+    }
+    if (sourceOrigin == Offset.Unspecified) return false
+    val delta = sourceOrigin - targetPosition.origin
+    if (!delta.x.isFinite() || !delta.y.isFinite() ||
+        delta.x >= size.width || delta.y >= size.height ||
+        delta.x + layer.size.width <= 0f || delta.y + layer.size.height <= 0f
+    ) return false
+
+    translate(delta.x, delta.y) { drawLayer(layer) }
+    return true
+}
 
 @Composable
 fun Modifier.liquidGlass(
@@ -49,7 +273,7 @@ fun Modifier.liquidGlass(
     elevation: GlassElevation = GlassElevation.Regular,
     tint: Color = Color.Unspecified,
     active: Boolean = false
-): Modifier = glassSurface(shape, elevation, tint, active, glassContentColor(active))
+): Modifier = glassSurface(shape, elevation, tint, active)
 
 @Composable
 private fun Modifier.glassSurface(
@@ -57,123 +281,128 @@ private fun Modifier.glassSurface(
     elevation: GlassElevation,
     tint: Color,
     active: Boolean,
-    contentColor: Color
+    sampleBackdrop: Boolean = true
 ): Modifier {
     val scheme = MaterialTheme.colorScheme
     val isDark = scheme.background.luminance() < 0.5f
-    val opacity = when (elevation) {
-        GlassElevation.Subtle -> 0.78f
-        GlassElevation.Regular -> 0.84f
-        GlassElevation.Floating -> 0.82f
-        GlassElevation.Sheet -> 0.94f
-    }
-    val glassTint = when {
-        tint != Color.Unspecified -> tint
-        active -> scheme.primaryContainer.copy(alpha = 0.55f)
-        else -> Color.Transparent
-    }
-    val base = lerp(scheme.surface, scheme.surfaceContainerLow, 0.6f)
-    val tintedBase = lerp(base, glassTint.copy(alpha = 1f), glassTint.alpha)
-    val catchlight = Color.White.copy(alpha = if (isDark) 0.09f else 0.42f)
-    val refraction = lerp(scheme.primaryContainer, Color.White, 0.4f)
-        .copy(alpha = if (isDark) 0.08f else 0.19f)
-    val fill = remember(tintedBase, contentColor, opacity, catchlight, refraction) {
-        readableGlassFill(tintedBase, contentColor, opacity, catchlight, refraction)
-    }
-    val depth = when (elevation) {
-        GlassElevation.Regular -> 2.dp
-        GlassElevation.Floating -> 9.dp
-        else -> 0.dp
-    }
-    val shadowTint = lerp(Color.Black, scheme.primary, 0.32f)
-    val shadow = if (depth > 0.dp) {
-        Modifier.shadow(
-            elevation = depth,
-            shape = shape,
-            clip = false,
-            ambientColor = shadowTint.copy(alpha = 0.5f),
-            spotColor = shadowTint.copy(alpha = 0.68f)
-        )
-    } else Modifier
-
-    return this
-        .then(shadow)
-        .clip(shape)
-        .background(fill)
-        .drawWithCache {
-            val top = Brush.verticalGradient(
-                listOf(catchlight, catchlight.copy(alpha = 0f)),
-                endY = (size.height * 0.30f).coerceAtLeast(1f)
-            )
-            val bottom = Brush.verticalGradient(
-                listOf(refraction.copy(alpha = 0f), refraction),
-                startY = size.height * 0.77f,
-                endY = size.height.coerceAtLeast(1f)
-            )
+    if (elevation == GlassElevation.Subtle) {
+        val accent = scheme.primary.withTint(tint)
+        val fill = if (active) accent.copy(alpha = if (isDark) 0.28f else 0.18f)
+        else scheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.06f)
+        val rim = if (active) accent.copy(alpha = if (isDark) 0.62f else 0.48f)
+        else Color.White.copy(alpha = if (isDark) 0.14f else 0.50f)
+        return drawWithCache {
+            val path = shape.createOutline(size, layoutDirection, this).toPath()
+            val stroke = Stroke((if (active) 2.dp else 1.5.dp).toPx())
             onDrawWithContent {
-                drawRect(top)
-                drawRect(bottom)
-                drawContent()
+                clipPath(path) {
+                    drawRect(fill)
+                    this@onDrawWithContent.drawContent()
+                    drawPath(path, rim, style = stroke)
+                }
             }
         }
-        .glassRim(shape, active)
-}
+    }
 
-@Composable
-private fun Modifier.glassRim(shape: Shape, active: Boolean): Modifier {
-    val colors = MaterialTheme.colorScheme
-    val isDark = colors.background.luminance() < 0.5f
-    val light = Color.White.copy(alpha = if (isDark) 0.28f else 0.82f)
-    val catchlight = if (active) lerp(light, colors.primary.copy(alpha = 0.85f), 0.55f) else light
-    val middle = colors.outlineVariant.copy(alpha = 0.28f)
-    val rim = remember(middle, isDark, catchlight) {
-        Brush.linearGradient(
-            0f to catchlight,
-            0.54f to middle,
-            1f to Color.White.copy(alpha = if (isDark) 0.12f else 0.48f)
+    val useBackdrop = sampleBackdrop && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val wallpaper = if (useBackdrop) LocalBlurredWallpaperLayer.current else null
+    val scene = if (useBackdrop && elevation != GlassElevation.Regular) {
+        LocalBlurredSceneLayer.current
+    } else null
+    val hasBackdrop = wallpaper != null || scene != null
+    val placement = if (hasBackdrop) rememberGlassPlacement() else null
+    val wallpaperPlacement = if (wallpaper != null) LocalWallpaperPlacement.current else null
+    val scenePlacement = if (scene != null) LocalScenePlacement.current else null
+    val needsRootOrigin =
+        (wallpaper != null && wallpaperPlacement == null) || (scene != null && scenePlacement == null)
+    val rootOrigin = if (needsRootOrigin) LocalGlassRootOrigin.current else Offset.Zero
+
+    val base = when (elevation) {
+        GlassElevation.Floating -> if (isDark) scheme.surfaceContainerLowest
+        else lerp(Color.White, scheme.surface, 0.12f)
+        GlassElevation.Sheet -> if (isDark) scheme.surfaceContainer else Color.White
+        else -> if (isDark) scheme.surfaceContainerLow else lerp(Color.White, scheme.surface, 0.15f)
+    }
+    val activeRegular = elevation == GlassElevation.Regular && active
+    val tintBase = if (activeRegular) lerp(base, scheme.primaryContainer, 0.28f) else base
+    val opacity = when (elevation) {
+        GlassElevation.Floating -> 0.34f
+        GlassElevation.Sheet -> if (isDark) 0.62f else 0.66f
+        else -> when {
+            activeRegular -> 0.48f
+            isDark -> 0.44f
+            else -> 0.46f
+        }
+    }
+    val fill = tintBase.withTint(tint).copy(alpha = opacity)
+    val fallback = fill.copy(alpha = 0.82f)
+    val shadowTint = lerp(Color.Black, scheme.primary, 0.16f)
+    val highlight = Color.White.copy(alpha = if (isDark) 0.42f else 0.88f)
+    val glint = if (active) lerp(highlight, scheme.primary.copy(alpha = highlight.alpha), 0.18f) else highlight
+    val positionTracking = if (placement != null) Modifier.trackGlassPlacement(placement) else Modifier
+
+    return this.then(positionTracking).drawWithCache {
+        val path = shape.createOutline(size, layoutDirection, this).toPath()
+        val rim = Brush.linearGradient(
+            0f to glint,
+            0.48f to Color.White.copy(alpha = if (isDark) 0.07f else 0.22f),
+            1f to lerp(Color.White, scheme.primary, 0.40f)
+                .copy(alpha = if (isDark) 0.26f else 0.55f)
         )
+        // The interior clip keeps exactly half of the centered stroke.
+        val rimStroke = Stroke(2.dp.toPx())
+        val shadowScale = if (elevation == GlassElevation.Regular) 0.32f else 1f
+        val shadowDrop = 3.dp.toPx() * shadowScale
+        val shadowRings = if (elevation == GlassElevation.Sheet) emptyList() else listOf(
+            28.dp to 0.02f,
+            19.dp to 0.028f,
+            12.dp to 0.04f,
+            6.dp to 0.055f
+        ).map { (width, alpha) ->
+            Stroke(width.toPx() * shadowScale, join = StrokeJoin.Round) to
+                shadowTint.copy(alpha = if (isDark) alpha * 1.5f else alpha)
+        }
+        onDrawWithContent {
+            if (shadowRings.isNotEmpty()) {
+                clipPath(path, ClipOp.Difference) {
+                    translate(top = shadowDrop) {
+                        for ((stroke, color) in shadowRings) drawPath(path, color, style = stroke)
+                    }
+                }
+            }
+            clipPath(path) {
+                val targetPosition = placement?.position
+                val sampled = drawBackdrop(scene, scenePlacement, rootOrigin, targetPosition) ||
+                    drawBackdrop(wallpaper, wallpaperPlacement, rootOrigin, targetPosition)
+                drawRect(if (sampled) fill else fallback)
+                this@onDrawWithContent.drawContent()
+                drawPath(path, rim, style = rimStroke)
+            }
+        }
     }
-    return border(width = 1.dp, brush = rim, shape = shape)
 }
 
-private fun readableGlassFill(
-    base: Color,
-    ink: Color,
-    opacity: Float,
-    sheen: Color,
-    reflection: Color
-): Color {
-    val inkLuminance = ink.luminance() + 0.05f
-    val lightInk = ink.luminance() > base.luminance()
-    // Test the least favorable wallpaper pixel, including the two internal highlights.
-    val wallpaper = if (lightInk) Color.White else Color.Black
-    val solid = if (lightInk) Color.Black else Color.White
-    fun legible(fill: Color): Boolean {
-        val background = fill.compositeOver(wallpaper)
-        val a = background.luminance() + 0.05f
-        val b = sheen.compositeOver(background).luminance() + 0.05f
-        val c = reflection.compositeOver(background).luminance() + 0.05f
-        return if (lightInk) inkLuminance / maxOf(a, b, c) >= 4.5f
-        else minOf(a, b, c) / inkLuminance >= 4.5f
-    }
-    var fill = base.copy(alpha = opacity)
-    while (!legible(fill) && fill.alpha < 1f) {
-        fill = base.copy(alpha = (fill.alpha + 0.06f).coerceAtMost(1f))
-    }
-    if (legible(fill)) return fill
-
-    var low = 0f
-    var high = 1f
-    repeat(6) {
-        val mix = (low + high) / 2f
-        if (legible(lerp(fill, solid, mix))) high = mix else low = mix
-    }
-    return lerp(fill, solid, high)
+private fun Outline.toPath(): Path = when (this) {
+    is Outline.Rectangle -> Path().apply { addRect(rect) }
+    is Outline.Rounded -> Path().apply { addRoundRect(roundRect) }
+    is Outline.Generic -> path
 }
+
+private fun Color.withTint(tint: Color): Color =
+    if (tint == Color.Unspecified) this else lerp(this, tint.copy(alpha = 1f), tint.alpha)
 
 @Composable
-private fun glassContentColor(active: Boolean): Color =
-    if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+private fun glassContentColor(
+    active: Boolean,
+    elevation: GlassElevation = GlassElevation.Regular
+): Color {
+    val colors = MaterialTheme.colorScheme
+    return when {
+        !active -> colors.onSurface
+        elevation == GlassElevation.Subtle && colors.background.luminance() >= 0.5f -> colors.primary
+        else -> colors.onPrimaryContainer
+    }
+}
 
 @Composable
 fun LiquidGlassCard(
@@ -182,14 +411,14 @@ fun LiquidGlassCard(
     elevation: GlassElevation = GlassElevation.Regular,
     tint: Color = Color.Unspecified,
     active: Boolean = false,
-    contentColor: Color = glassContentColor(active),
+    contentColor: Color = glassContentColor(active, elevation),
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val interaction = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick)
     else Modifier
     CompositionLocalProvider(LocalContentColor provides contentColor) {
-        Box(modifier.glassSurface(shape, elevation, tint, active, contentColor).then(interaction)) {
+        Box(modifier.glassSurface(shape, elevation, tint, active).then(interaction)) {
             content()
         }
     }
@@ -202,9 +431,9 @@ fun LiquidGlassPill(
     active: Boolean = false,
     selected: Boolean? = null,
     enabled: Boolean = true,
-    contentColor: Color = if (enabled) glassContentColor(active || selected == true)
+    contentColor: Color = if (enabled) glassContentColor(active || selected == true, GlassElevation.Subtle)
         else MaterialTheme.colorScheme.onSurfaceVariant,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+    contentPadding: PaddingValues? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable RowScope.() -> Unit
 ) {
@@ -214,20 +443,23 @@ fun LiquidGlassPill(
         else -> Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
     }
     val touchTarget = if (onClick != null) {
-        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+        Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
             .clip(CircleShape)
             .then(interaction)
-            .padding(vertical = 4.dp)
+            .padding(vertical = 5.dp)
     } else Modifier
+    val pillPadding = contentPadding ?: if (onClick == null) {
+        PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+    } else {
+        PaddingValues(horizontal = 11.dp, vertical = 5.dp)
+    }
     val isActive = (active || selected == true) && enabled
-    val fillTint = if (enabled) tint else MaterialTheme.colorScheme.surfaceContainerLow
     CompositionLocalProvider(LocalContentColor provides contentColor) {
         ProvideTextStyle(MaterialTheme.typography.labelLarge) {
             Box(modifier.then(touchTarget), propagateMinConstraints = true) {
                 Row(
-                    modifier = Modifier
-                        .glassSurface(CircleShape, GlassElevation.Subtle, fillTint, isActive, contentColor)
-                        .padding(contentPadding),
+                    modifier = Modifier.glassSurface(CircleShape, GlassElevation.Subtle, tint, isActive)
+                        .padding(pillPadding),
                     horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                     content = content
@@ -245,7 +477,7 @@ fun LiquidGlassIconButton(
     active: Boolean = false,
     tint: Color = Color.Unspecified,
     shape: Shape = GlassIconShape,
-    contentColor: Color = if (enabled) glassContentColor(active)
+    contentColor: Color = if (enabled) glassContentColor(active, GlassElevation.Subtle)
         else MaterialTheme.colorScheme.onSurfaceVariant,
     content: @Composable () -> Unit
 ) {
@@ -255,9 +487,7 @@ fun LiquidGlassIconButton(
         contentAlignment = Alignment.Center
     ) {
         Box(
-            Modifier.size(40.dp).glassSurface(
-                shape, GlassElevation.Subtle, tint, active && enabled, contentColor
-            ),
+            Modifier.size(40.dp).glassSurface(shape, GlassElevation.Subtle, tint, active && enabled),
             contentAlignment = Alignment.Center
         ) {
             CompositionLocalProvider(LocalContentColor provides contentColor) { content() }
@@ -274,10 +504,14 @@ internal fun LiquidGlassDropdownMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        modifier = Modifier.liquidGlass(GlassMenuShape, GlassElevation.Sheet),
+        // A Popup owns a separate window and must not sample the Activity's display lists.
+        modifier = Modifier.glassSurface(
+            GlassMenuShape, GlassElevation.Sheet, Color.Unspecified, active = false, sampleBackdrop = false
+        ),
         shape = GlassMenuShape,
         containerColor = Color.Transparent,
         tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         content = content
     )
 }

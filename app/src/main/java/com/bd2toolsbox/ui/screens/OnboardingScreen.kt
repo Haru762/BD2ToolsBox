@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -33,12 +34,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -49,8 +52,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
-import com.bd2toolsbox.ui.dialogs.GlassSurface
-import com.bd2toolsbox.ui.dialogs.dialogContainerColor
 import kotlinx.coroutines.launch
 
 /**
@@ -74,6 +75,7 @@ fun OnboardingScreen(
     val currentPage = pagerState.currentPage
     val isLast = currentPage == pages.lastIndex
     val colors = MaterialTheme.colorScheme
+    val navigationColors = ButtonDefaults.textButtonColors(contentColor = colors.onSurface)
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -106,7 +108,7 @@ fun OnboardingScreen(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
-                TextButton(onClick = onFinish) { Text("跳过") }
+                TextButton(onClick = onFinish, colors = navigationColors) { Text("跳过") }
             }
 
             HorizontalPager(
@@ -133,9 +135,12 @@ fun OnboardingScreen(
                 ) {
                     Box(Modifier.weight(1f)) {
                         if (currentPage > 0) {
-                            TextButton(onClick = {
-                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                            }) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                                },
+                                colors = navigationColors
+                            ) {
                                 Text("上一步", textAlign = TextAlign.Center)
                             }
                         }
@@ -207,7 +212,7 @@ private fun OnboardingProgress(currentPage: Int, pageCount: Int) {
                     contentDescription = "第 ${currentPage + 1} 页，共 $pageCount 页"
                 },
             style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant
+            color = colors.onSurface
         )
     }
 }
@@ -284,6 +289,7 @@ private fun onboardingPages() = listOf(
 @Composable
 private fun OnboardingStepPage(page: OnboardingPage, index: Int, onPickFolder: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.5f
     val accent = when (index % 3) {
         1 -> colors.secondary
         2 -> colors.tertiary
@@ -298,18 +304,17 @@ private fun OnboardingStepPage(page: OnboardingPage, index: Int, onPickFolder: (
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp)
         ) {
-            GlassSurface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .shadow(
-                        elevation = 14.dp,
+                        elevation = 12.dp,
                         shape = cardShape,
                         clip = false,
-                        ambientColor = accent.copy(alpha = 0.48f),
-                        spotColor = colors.outline.copy(alpha = 0.64f)
-                    ),
-                shape = cardShape,
-                color = lerp(dialogContainerColor(), accent, 0.08f).copy(alpha = 0.89f)
+                        ambientColor = accent.copy(alpha = 0.28f),
+                        spotColor = Color(0xFF101938).copy(alpha = if (dark) 0.54f else 0.30f)
+                    )
+                    .onboardingCrystalPane(cardShape, accent, dark)
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp),
@@ -361,26 +366,25 @@ private fun OnboardingStepPage(page: OnboardingPage, index: Int, onPickFolder: (
 @Composable
 private fun OnboardingStepHeader(icon: ImageVector, index: Int, accent: Color) {
     val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.5f
     val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        GlassSurface(
+        Box(
             modifier = Modifier
                 .size(60.dp)
-                .shadow(8.dp, shape, clip = false, ambientColor = accent, spotColor = accent)
-                .border(
-                    width = 1.dp,
-                    brush = Brush.linearGradient(listOf(accent.copy(alpha = 0.8f), accent.copy(alpha = 0.18f))),
-                    shape = shape
-                ),
-            shape = shape,
-            color = lerp(dialogContainerColor(), accent, 0.17f),
-            contentColor = lerp(colors.onSurface, accent, 0.7f)
+                .onboardingCrystalPane(shape, accent, dark),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.align(Alignment.Center).size(28.dp))
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(28.dp),
+                tint = lerp(colors.onSurface, accent, 0.7f)
+            )
         }
         Text(
             (index + 1).toString().padStart(2, '0'),
@@ -423,7 +427,7 @@ private fun OnboardingNote(note: String, accent: Color) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(lerp(colors.surfaceContainerHigh, accent, 0.08f), RoundedCornerShape(14.dp))
+            .background(accent.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -442,34 +446,75 @@ private fun OnboardingNote(note: String, accent: Color) {
     }
 }
 
+private fun Modifier.onboardingCrystalPane(
+    shape: RoundedCornerShape,
+    accent: Color,
+    dark: Boolean
+): Modifier {
+    val tint = lerp(if (dark) Color(0xFF122137) else Color(0xFFC2D7EF), accent, 0.08f)
+    // Keep the bright reflection on the bevel, not across the face of the pane.
+    val bevel = Brush.linearGradient(
+        0f to Color(0xFFF2FCFF).copy(alpha = 0.96f),
+        0.24f to Color(0xFFCDF3FF).copy(alpha = 0.64f),
+        0.48f to accent.copy(alpha = 0.22f),
+        0.76f to Color(0xFF243963).copy(alpha = if (dark) 0.60f else 0.32f),
+        1f to Color(0xFFF3BBEF).copy(alpha = if (dark) 0.72f else 0.82f)
+    )
+    return clip(shape)
+        .background(tint.copy(alpha = 0.44f))
+        .border(width = 1.dp, brush = bevel, shape = shape)
+}
+
 @Composable
 private fun Modifier.onboardingAurora(): Modifier {
     val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.5f
     return drawWithCache {
-        val reach = maxOf(size.width, size.height).coerceAtLeast(1f)
-        val wash = Brush.verticalGradient(listOf(colors.surfaceContainerLow, colors.surface, colors.surfaceContainerHigh))
-        val high = Brush.radialGradient(
-            0f to colors.primary.copy(alpha = 0.32f),
-            0.48f to colors.primary.copy(alpha = 0.13f),
-            1f to colors.primary.copy(alpha = 0f),
-            center = Offset(size.width * 0.92f, size.height * 0.18f),
-            radius = reach * 0.50f
+        val reach = ((size.width + size.height) * 0.5f).coerceAtLeast(1f)
+        val wash = Brush.verticalGradient(
+            0f to lerp(colors.surfaceContainerLow, if (dark) Color(0xFF061221) else Color(0xFFF2F8FF), 0.72f),
+            0.53f to lerp(colors.surface, if (dark) Color(0xFF10182F) else Color(0xFFE9F4FF), 0.72f),
+            1f to lerp(colors.surfaceContainerHigh, if (dark) Color(0xFF100E24) else Color(0xFFEBE9FA), 0.72f)
         )
-        val mid = Brush.radialGradient(
-            listOf(colors.tertiary.copy(alpha = 0.25f), colors.tertiary.copy(alpha = 0f)),
-            center = Offset(size.width * 0.07f, size.height * 0.47f),
-            radius = reach * 0.46f
-        )
-        val low = Brush.radialGradient(
-            listOf(colors.secondary.copy(alpha = 0.23f), colors.secondary.copy(alpha = 0f)),
-            center = Offset(size.width * 0.68f, size.height),
-            radius = reach * 0.47f
+        val blooms = listOf(
+            onboardingBloom(
+                if (dark) Color(0xFFF59B63) else Color(0xFFFFBA83),
+                if (dark) 0.28f else 0.51f,
+                Offset(size.width * 0.06f, size.height * 0.06f),
+                reach * 0.44f
+            ),
+            onboardingBloom(
+                if (dark) Color(0xFF3D65FF) else Color(0xFF519FFF),
+                if (dark) 0.82f else 0.80f,
+                Offset(size.width * 0.91f, size.height * 0.19f),
+                reach * 0.76f
+            ),
+            onboardingBloom(
+                if (dark) Color(0xFF18D3BC) else Color(0xFF39D8CD),
+                if (dark) 0.52f else 0.68f,
+                Offset(size.width * 0.02f, size.height * 0.59f),
+                reach * 0.72f
+            ),
+            onboardingBloom(
+                if (dark) Color(0xFFE45EC6) else Color(0xFFED80DD),
+                if (dark) 0.64f else 0.72f,
+                Offset(size.width * 0.88f, size.height * 0.92f),
+                reach * 0.72f
+            )
         )
         onDrawBehind {
             drawRect(wash)
-            drawRect(high)
-            drawRect(mid)
-            drawRect(low)
+            blooms.forEach { drawRect(it) }
         }
     }
 }
+
+private fun onboardingBloom(color: Color, strength: Float, center: Offset, radius: Float): Brush =
+    Brush.radialGradient(
+        0f to color.copy(alpha = strength),
+        0.35f to color.copy(alpha = strength * 0.59f),
+        0.72f to color.copy(alpha = strength * 0.13f),
+        1f to color.copy(alpha = 0f),
+        center = center,
+        radius = radius
+    )

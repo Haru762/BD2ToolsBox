@@ -52,7 +52,7 @@ fun PreviewProgressDialog(
             text = {
                 PreviewDetailCard(
                     message = state.error,
-                    color = MaterialTheme.colorScheme.errorContainer,
+                    tint = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer
                 )
             },
@@ -106,14 +106,14 @@ fun LedgerResetDialog(
 @Composable
 private fun PreviewDetailCard(
     message: String,
-    color: Color = MaterialTheme.colorScheme.surfaceContainer,
+    tint: Color = Color.Unspecified,
     contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     indicator: (@Composable () -> Unit)? = null
 ) {
     GlassSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = previewDetailShape,
-        color = color.copy(alpha = 0.72f),
+        color = dialogPanelContainerColor(tint),
         contentColor = contentColor
     ) {
         Column(

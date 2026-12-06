@@ -170,8 +170,8 @@ fun RenameModDialog(
                 supportingText = { Text("留空则用自动识别的名字") },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = colors.surfaceContainerHigh.copy(alpha = 0.55f),
-                    unfocusedContainerColor = colors.surfaceContainerHigh.copy(alpha = 0.30f),
+                    focusedContainerColor = dialogPanelContainerColor(colors.primaryContainer).copy(alpha = 0.48f),
+                    unfocusedContainerColor = dialogPanelContainerColor(),
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )

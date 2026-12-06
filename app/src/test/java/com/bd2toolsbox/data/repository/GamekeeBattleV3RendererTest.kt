@@ -93,7 +93,7 @@ class GamekeeBattleV3RendererTest {
         assertTrue(css.contains("position: fixed; inset: 0; z-index: 9999; overflow-y: auto"))
         assertTrue(css.contains(".bv3-modal-toggle:checked ~ .bv3-modal"))
         assertTrue(css.contains("position: sticky; top: 0"))
-        assertTrue(css.contains("grid-template-columns: 76px minmax(0, 1fr)"))
+        assertTrue(css.contains("grid-template-columns: clamp(3.8rem,16vw,5.4rem) minmax(0, 1fr);"))
         assertTrue(css.contains("grid-template-columns: repeat(5, minmax(0, 1fr))"))
         assertTrue(css.contains("aspect-ratio: 3/4"))
         assertTrue(css.contains("position: sticky; left: 0; z-index: 3"))

@@ -45,7 +45,7 @@ class GamekeeRepository @Inject constructor(
         private const val API = GamekeeApi.BASE_URL
         private const val EMOJI_TTL_MS = 24 * 60 * 60 * 1000L
         private const val COMMENT_IMG_MAX = 3
-        private const val CACHE_SCHEMA_VERSION = 9
+        private const val CACHE_SCHEMA_VERSION = 11
 
         const val THUMB_MEMORY_BUDGET_BYTES = 8L * 1024 * 1024
         const val HTML_MEMORY_BUDGET_BYTES = 4L * 1024 * 1024
@@ -791,49 +791,60 @@ $WIKI_SCRIPT
 
 private val WIKI_SCRIPT = """
 (function () {
-    var wrapperSelector = '.table-scroll, .bv3-matrix-wrap';
-    var previousZoom = new WeakMap();
+    var wrapperSelector = '.table-scroll, .bv3-matrix-wrap, .wiki-fit-scroll';
+    var blockSelector = '.table-scroll > *, .bv3-matrix-wrap > table, .tj-dossier table, ' +
+        '.wiki-content > *, .tp > *, .wiki-fit-scroll > *';
+    var previousZoom = new Map();
     var frame = 0;
+
+    function wrapBlock(block, className) {
+        var wrapper = document.createElement('div');
+        wrapper.className = className;
+        block.before(wrapper);
+        wrapper.appendChild(block);
+        return wrapper;
+    }
 
     function prepareTables() {
         // Legacy editor tables may not have the scroll container produced by the Slate renderer.
         document.querySelectorAll('.wiki-content table').forEach(function (table) {
-            if (table.matches('.bv3-matrix, .tj-stats') || table.parentElement.closest('table')) return;
-            table.classList.add('gktable');
+            if (table.matches('.bv3-matrix') || table.parentElement.closest('table')) return;
+            var dossier = table.matches('.tj-dossier table');
+            if (!dossier) table.classList.add('gktable');
             if (table.closest(wrapperSelector)) return;
-            var wrapper = document.createElement('div');
-            wrapper.className = 'table-scroll';
-            table.before(wrapper);
-            wrapper.appendChild(table);
+            wrapBlock(table, dossier ? 'wiki-fit-scroll' : 'table-scroll');
         });
+    }
+
+    function horizontalSpace(style, left, right) {
+        return (parseFloat(style[left]) || 0) + (parseFloat(style[right]) || 0);
     }
 
     function autoFitNearWidthBlocks() {
         frame = 0;
-        var blocks = [];
-        document.querySelectorAll(wrapperSelector).forEach(function (wrapper) {
-            var table = wrapper.querySelector('table') || wrapper.firstElementChild;
-            if (!table || !wrapper.getClientRects().length) return;
-            if (previousZoom.has(table)) {
-                table.style.zoom = previousZoom.get(table);
-                previousZoom.delete(table);
-            }
-            blocks.push({wrapper: wrapper, table: table});
+        previousZoom.forEach(function (zoom, block) {
+            block.style.zoom = zoom;
         });
+        previousZoom.clear();
 
-        // Measure each natural width before writing any new zoom values.
-        blocks.forEach(function (block) {
-            var width = block.wrapper.clientWidth;
-            var scroll = block.wrapper.scrollWidth;
-            if (width > 0 && scroll > width && scroll <= width * 1.28) {
-                // Allow a fraction of a pixel for rounded scrollWidth values.
-                block.zoom = Math.max(0.78, (width - 0.5) / scroll).toFixed(3);
+        // Contain inner overflow first so nested panels do not scale the same content twice.
+        Array.from(document.querySelectorAll(blockSelector)).reverse().forEach(function (block) {
+            if (block.matches(wrapperSelector) || !block.getClientRects().length) return;
+            var parent = block.parentElement;
+            var parentStyle = getComputedStyle(parent);
+            var clientWidth = parent.clientWidth - horizontalSpace(parentStyle, 'paddingLeft', 'paddingRight');
+            var blockStyle = getComputedStyle(block);
+            var borderWidth = Math.max(0, (block.offsetWidth || 0) - block.clientWidth);
+            var scrollWidth = block.scrollWidth + borderWidth +
+                Math.max(0, horizontalSpace(blockStyle, 'marginLeft', 'marginRight'));
+            if (clientWidth <= 0 || scrollWidth <= clientWidth + 1) return;
+
+            // Very wide blocks keep their natural scale and scroll locally.
+            if (!parent.matches(wrapperSelector)) wrapBlock(block, 'wiki-fit-scroll');
+            if (scrollWidth <= clientWidth * 1.70) {
+                previousZoom.set(block, block.style.zoom);
+                block.style.zoom = Math.max(0.60, (clientWidth - 1) / scrollWidth);
             }
-        });
-        blocks.forEach(function (block) {
-            if (!block.zoom) return;
-            previousZoom.set(block.table, block.table.style.zoom);
-            block.table.style.zoom = block.zoom;
         });
     }
 
@@ -844,12 +855,20 @@ private val WIKI_SCRIPT = """
     document.addEventListener('DOMContentLoaded', function () {
         prepareTables();
         scheduleAutoFit();
+        var page = document.querySelector('.wiki-page');
+        if (page && typeof ResizeObserver === 'function') {
+            var pageWidth = page.clientWidth;
+            new ResizeObserver(function () {
+                // Fitting changes page height; only width changes should trigger another pass.
+                if (pageWidth === page.clientWidth) return;
+                pageWidth = page.clientWidth;
+                scheduleAutoFit();
+            }).observe(page);
+        }
     });
     window.addEventListener('load', scheduleAutoFit);
     window.addEventListener('resize', scheduleAutoFit);
-    document.addEventListener('change', function (event) {
-        if (event.target.matches('input[type="radio"], input[type="checkbox"]')) scheduleAutoFit();
-    });
+    document.addEventListener('change', scheduleAutoFit);
     document.addEventListener('click', function (event) {
         if (event.target.closest('.gk-tabs-bar')) scheduleAutoFit();
     });
@@ -868,10 +887,12 @@ private val WIKI_CSS = """
     --wiki-soft: Canvas; --wiki-line: GrayText; --wiki-muted: CanvasText;
     --wiki-link: LinkText; --wiki-accent: Highlight; --wiki-on-accent: HighlightText;
     --wiki-gold: CanvasText; --wiki-gold-bg: Canvas; --wiki-board: Canvas;
-    --wiki-modal: Canvas; --wiki-veil: rgba(10,22,26,.72); --wiki-ink-dark: CanvasText;
-    --wiki-glass-fill: var(--wiki-card); --wiki-glass-wash: transparent;
-    --wiki-glass-highlight: rgba(255,255,255,.16); --wiki-glass-rim: var(--wiki-line);
-    --wiki-glass-shadow: 0 0 0 1px rgba(49,93,91,.12), 0 3px 8px rgba(20,47,49,.06), 0 12px 26px rgba(12,31,36,.09);
+    --wiki-veil: rgba(10,22,26,.44); --wiki-ink-dark: CanvasText;
+    --wiki-glass-fill: rgba(154,181,179,.56); --wiki-glass-rim: var(--wiki-line);
+    --wiki-glass-specular: rgba(255,255,255,.65); --wiki-glass-shadow: 0 7px 22px rgba(12,31,36,.12);
+    --wiki-aurora-mint: rgba(82,193,164,.28);
+    --wiki-aurora-blue: rgba(115,169,229,.20);
+    --wiki-aurora-gold: rgba(220,185,112,.16);
 }
 @supports (color: color-mix(in srgb, Canvas, CanvasText)) {
     :root {
@@ -879,6 +900,8 @@ private val WIKI_CSS = """
         --wiki-soft: color-mix(in srgb, Canvas 92%, CanvasText);
         --wiki-line: color-mix(in srgb, Canvas 77%, CanvasText);
         --wiki-board: color-mix(in srgb, Canvas 87%, CanvasText);
+        --wiki-glass-fill: color-mix(in srgb, var(--wiki-card) 60%, transparent);
+        --wiki-veil: color-mix(in srgb, Canvas 36%, transparent);
     }
 }
 @supports (color: light-dark(white, black)) {
@@ -889,25 +912,32 @@ private val WIKI_CSS = """
         --wiki-link: light-dark(#125c69,#9adfe5); --wiki-accent: light-dark(#165c62,#a7e4db);
         --wiki-on-accent: light-dark(#fff,#102b2d); --wiki-gold: light-dark(#815014,#f4cc79);
         --wiki-gold-bg: light-dark(#fff2d7,#3f3423); --wiki-board: light-dark(#e4edeb,#25353e);
-        --wiki-modal: light-dark(#f5f9f7,#192229); --wiki-ink-dark: #c6e1e8;
-        --wiki-glass-fill: light-dark(rgba(248,255,253,.7),rgba(34,48,58,.78));
-        --wiki-glass-highlight: light-dark(rgba(255,255,255,.88),rgba(171,235,231,.10));
-        --wiki-glass-rim: light-dark(rgba(255,255,255,0.75),rgba(255,255,255,0.14));
-        --wiki-glass-wash: light-dark(rgba(147,220,200,.29),rgba(54,109,117,.28));
+        --wiki-ink-dark: #c6e1e8;
+        --wiki-veil: light-dark(rgba(228,242,237,.26),rgba(10,22,26,.46));
+        --wiki-glass-fill: light-dark(rgba(247,255,251,.60),rgba(30,45,54,.58));
+        --wiki-glass-rim: light-dark(rgba(72,122,115,.25),rgba(142,184,193,.22));
+        --wiki-glass-specular: light-dark(rgba(255,255,255,.96),rgba(186,239,235,.33));
+        --wiki-aurora-mint: light-dark(rgba(82,193,164,.28),rgba(46,127,112,.38));
+        --wiki-aurora-blue: light-dark(rgba(115,169,229,.20),rgba(68,121,184,.26));
+        --wiki-aurora-gold: light-dark(rgba(220,185,112,.16),rgba(145,110,53,.22));
     }
 }
 *, *::before, *::after { box-sizing: border-box; }
+html { font-size: clamp(12.5px, 3.6vw, 15px); scrollbar-gutter: stable; }
 html, body {
-    margin: 0; padding: 0; width: 100%; max-width: 100%; overflow-x: hidden;
+    margin: 0; padding: 0; width: 100%; max-width: 100%; overflow-x: hidden; overflow-x: clip;
     -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
 }
 .wiki-page {
-    padding: 10px 10px 36px;
-    background: radial-gradient(ellipse at 12% 0, var(--wiki-glass-wash), transparent 540px), var(--wiki-page);
+    padding: 8px clamp(8px, 2.5vw, 14px) 36px;
+    background-color: var(--wiki-page);
+    background-image: radial-gradient(ellipse 86% 61% at 8% 4%, var(--wiki-aurora-mint), transparent),
+                      radial-gradient(ellipse 66% 56% at 98% 41%, var(--wiki-aurora-blue), transparent),
+                      radial-gradient(ellipse 76% 49% at 21% 100%, var(--wiki-aurora-gold), transparent);
+    background-attachment: fixed;
     color: var(--wiki-text); overflow-wrap: anywhere;
-    font: 14px/1.62 'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+    font: 1rem/1.62 'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
 }
-@media (min-width: 720px) { .wiki-page { padding-inline: clamp(16px, 3.5vw, 32px); } }
 .wiki-content, .cmt { max-width: 960px; margin-inline: auto; min-width: 0; }
 .wiki-page img { max-width: 100%; height: auto; border-radius: 6px; vertical-align: middle; }
 .wiki-page :is(video, audio, pre) { max-width: 100%; }
@@ -931,17 +961,18 @@ html, body {
 .wiki-content [style*="color:" i]:not(.gk-semantic), .wiki-content font[color] { color: inherit !important; }
 .wiki-page [style*="width" i] { max-width: 100% !important; }
 .wiki-page [style*="min-width" i] { min-width: 0 !important; }
-.wiki-page table[style]:not(.bv3-matrix), .wiki-page col[style], .wiki-page colgroup[style],
+.wiki-page table[style*="width" i]:not(.bv3-matrix), .wiki-page col[style], .wiki-page colgroup[style],
 .wiki-page table[width], .wiki-page col[width], .wiki-page colgroup[width] {
     width: 100% !important; min-width: 0 !important; max-width: 100% !important;
 }
 .wiki-page td[style], .wiki-page th[style], .wiki-page td[width], .wiki-page th[width] {
     width: auto !important; min-width: 0 !important; white-space: normal !important;
 }
-.wiki-page .table-scroll {
+.wiki-page .table-scroll, .wiki-page .wiki-fit-scroll {
     overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; min-width: 0;
-    overscroll-behavior-x: contain; margin: .8em 0;
+    overscroll-behavior-x: contain;
 }
+.wiki-page .table-scroll { margin: .8em 0; }
 .wiki-page .gktable {
     width: 100%; max-width: 100%; border-collapse: collapse; table-layout: auto; text-align: start;
 }
@@ -955,9 +986,26 @@ html, body {
     margin: .8em 0; padding: 10px 12px; border: 1px solid var(--wiki-line);
     background: var(--wiki-card); color: var(--wiki-text); border-radius: 14px; min-width: 0;
 }
-.wiki-page .fold, .wiki-page .gk-fold, .wiki-page .gk-tabs, .wiki-page .table-scroll, .wiki-page .tj-card {
-    background: linear-gradient(145deg, var(--wiki-glass-highlight), transparent 58%), var(--wiki-glass-fill);
-    border: 1px solid var(--wiki-glass-rim); border-radius: 18px; box-shadow: var(--wiki-glass-shadow);
+.wiki-page :is(.fold, .gk-fold, .gk-tabs, .table-scroll, .tj-card, .tj-overview, .tj-costume-head,
+               .bv3-card, .bv2-card, .bv3-matrix-wrap, .bv3-dialog) {
+    background: var(--wiki-glass-fill);
+    border: 1px solid var(--wiki-glass-rim);
+    border-top-color: var(--wiki-glass-specular); border-left-color: var(--wiki-glass-specular);
+    box-shadow: var(--wiki-glass-shadow);
+    -webkit-backdrop-filter: blur(20px) saturate(165%);
+    backdrop-filter: blur(20px) saturate(165%);
+}
+.wiki-page :is(.fold, .gk-fold, .gk-tabs, .table-scroll, .tj-card, .tj-overview, .tj-costume-head) { border-radius: 18px; }
+/* A filter creates a containing block; let an open lineup modal stay fixed to the viewport. */
+.wiki-page :is(.fold, .gk-fold, .gk-tabs, .table-scroll):has(.bv3-modal-toggle:checked) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+}
+@supports not selector(:has(*)) {
+    .wiki-page :is(.fold, .gk-fold, .gk-tabs, .table-scroll) {
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+    }
 }
 .wiki-page .gk-tabs { padding: 8px; min-width: 0; }
 .gk-tabs-bar {
@@ -999,7 +1047,7 @@ html, body {
 .tp-e { font-size: .86em; color: var(--wiki-muted); }
 .wiki-chip {
     display: inline-flex; align-items: center; gap: 4px; background: var(--wiki-soft); color: var(--wiki-text);
-    min-width: 0; max-width: 100%; border-radius: 999px; padding: 3px 8px; font-size: 12px; line-height: 1.3;
+    min-width: 0; max-width: 100%; border-radius: 999px; padding: 3px 8px; font-size: .86rem; line-height: 1.3;
 }
 .wiki-chip.is-accent { background: var(--wiki-accent); color: var(--wiki-on-accent); font-weight: 700; }
 .wiki-chip.is-gold { background: var(--wiki-gold-bg); color: var(--wiki-gold); font-weight: 750; }
@@ -1424,22 +1472,20 @@ internal object GamekeeDossierRenderer {
 .tj-dossier { width: 100%; max-width: 760px; min-width: 0; margin-inline: auto; }
 .tj-overview, .tj-costume-head {
     display: flex; align-items: center; gap: clamp(10px, 3vw, 20px); min-width: 0;
-    border: 1px solid var(--wiki-glass-rim); border-radius: 18px; padding: clamp(10px, 3vw, 20px);
-    background: linear-gradient(145deg, var(--wiki-glass-highlight), transparent 58%), var(--wiki-glass-fill);
-    box-shadow: var(--wiki-glass-shadow);
+    padding: clamp(10px, 3vw, 20px);
 }
 .tj-overview .tj-avatar { width: clamp(64px, 22vw, 122px); aspect-ratio: 3/4; object-fit: cover; align-self: start;
     flex: none; border: 1px solid var(--wiki-line); border-radius: 11px; background: var(--wiki-soft); }
 .tj-identity, .tj-costume-info { flex: 1; min-width: 0; }
-.tj-kicker { font: 700 10px/1.3 Georgia,'Noto Serif SC',serif; letter-spacing: .12em; color: var(--wiki-muted); }
+.tj-kicker { font: 700 .72rem/1.3 Georgia,'Noto Serif SC',serif; letter-spacing: .12em; color: var(--wiki-muted); }
 .tj-kicker span { color: var(--wiki-gold); }
-.tj-overview h1 { margin: 4px 0 0; font: 750 clamp(18px, 5.8vw, 32px)/1.2 'Noto Serif SC',Georgia,serif; }
-.tj-overview .tj-english { font: italic 15px/1.3 Georgia,serif; margin: 4px 0; color: var(--wiki-muted); }
+.tj-overview h1 { margin: 4px 0 0; font: 750 clamp(1.28rem, 5.8vw, 2.28rem)/1.2 'Noto Serif SC',Georgia,serif; }
+.tj-overview .tj-english { font: italic 1.07rem/1.3 Georgia,serif; margin: 4px 0; color: var(--wiki-muted); }
 .tj-stars { color: var(--wiki-gold); letter-spacing: .15em; margin: 4px 0; }
 .tj-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; min-width: 0; }
 .tj-card { width: 100%; min-width: 0; padding: clamp(10px, 2.8vw, 18px); margin: 10px 0; }
-.tj-card h2, .tj-costume-info h2 { font-size: 18px; margin: 4px 0 10px; }
-.tj-card h3, .tj-lore h3 { font-size: 14px; margin: 0 0 6px; }
+.tj-card h2, .tj-costume-info h2 { font-size: 1.28rem; margin: 4px 0 10px; }
+.tj-card h3, .tj-lore h3 { font-size: 1rem; margin: 0 0 6px; }
 .tj-stats, .tj-equip, .tj-skill-panel { width: 100%; min-width: 0; font-size: .82rem; }
 .tj-stats { border-collapse: separate; border-spacing: 0; table-layout: fixed; font-variant-numeric: tabular-nums; }
 .wiki-page .tj-stats th, .wiki-page .tj-stats td { border: 0; border-bottom: 1px solid var(--wiki-line) !important;
@@ -1461,9 +1507,9 @@ internal object GamekeeDossierRenderer {
 .tj-equip-stat strong { color: var(--wiki-text); }
 .tj-costume-frame { margin: 0; text-align: center; flex: 0 1 47%; min-width: 0; }
 .tj-costume-frame .tj-costume-art { max-height: 320px; width: 100%; object-fit: contain; border-radius: 12px; }
-.tj-tier { display: inline-block; border-radius: 8px; padding: 2px 9px; font: 800 21px/1.2 Georgia,serif;
+.tj-tier { display: inline-block; border-radius: 8px; padding: 2px 9px; font: 800 1.5rem/1.2 Georgia,serif;
     color: var(--wiki-gold); background: var(--wiki-gold-bg); border: 1px solid var(--wiki-gold); }
-.tj-strength { display: block; font-size: 13px; margin: 8px 0 5px; }
+.tj-strength { display: block; font-size: .93rem; margin: 8px 0 5px; }
 .tj-skill-head .tj-skill-icon { width: 46px; height: 46px; object-fit: contain; flex: none; }
 .tj-skill-metrics .tj-range { width: 72px; height: 72px; object-fit: contain; flex: none; }
 .tj-percent { color: var(--wiki-gold); font-weight: 800; }

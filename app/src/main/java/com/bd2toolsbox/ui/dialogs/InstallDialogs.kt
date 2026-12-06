@@ -44,7 +44,7 @@ private val InstallPanelShape = RoundedCornerShape(18.dp)
 
 @Composable
 private fun InstallPanel(
-    color: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    tint: Color = Color.Unspecified,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
     contentPadding: PaddingValues = PaddingValues(12.dp),
@@ -53,7 +53,7 @@ private fun InstallPanel(
     GlassSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = InstallPanelShape,
-        color = color.copy(alpha = 0.72f),
+        color = dialogPanelContainerColor(tint),
         contentColor = contentColor
     ) {
         Column(
@@ -137,7 +137,7 @@ fun PrepackPlanDialog(
             ) {
                 if (nothingToDo) {
                     InstallPanel(
-                        color = colors.tertiaryContainer,
+                        tint = colors.tertiaryContainer,
                         contentColor = colors.onTertiaryContainer,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -168,7 +168,7 @@ fun PrepackPlanDialog(
                     }
                     if (warnAboutSpace) {
                         InstallPanel(
-                            color = colors.errorContainer,
+                            tint = colors.errorContainer,
                             contentColor = colors.onErrorContainer
                         ) {
                             Text(
@@ -343,7 +343,7 @@ private fun ResultBlock(
 ) {
     val colors = MaterialTheme.colorScheme
     InstallPanel(
-        color = if (isError) colors.errorContainer else colors.tertiaryContainer,
+        tint = if (isError) colors.errorContainer else colors.tertiaryContainer,
         contentColor = if (isError) colors.onErrorContainer else colors.onTertiaryContainer,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -549,18 +549,17 @@ private fun InstallOutcomeChips(
     ) {
         InstallStatChip(
             label = "成功 $successfulJobs 个",
-            color = colors.tertiaryContainer,
+            tint = colors.tertiaryContainer,
             contentColor = colors.onTertiaryContainer
         )
         InstallStatChip(
             label = "失败 $failedJobs 个",
-            color = if (failedJobs > 0) colors.errorContainer else colors.surfaceContainerLow,
+            tint = if (failedJobs > 0) colors.errorContainer else Color.Unspecified,
             contentColor = if (failedJobs > 0) colors.onErrorContainer else colors.onSurfaceVariant
         )
         if (extraLabel != null) {
             InstallStatChip(
                 label = extraLabel,
-                color = colors.surfaceContainerLow,
                 contentColor = colors.onSurfaceVariant
             )
         }
@@ -568,8 +567,8 @@ private fun InstallOutcomeChips(
 }
 
 @Composable
-private fun InstallStatChip(label: String, color: Color, contentColor: Color) {
-    GlassSurface(shape = CircleShape, color = color.copy(alpha = 0.72f), contentColor = contentColor) {
+private fun InstallStatChip(label: String, tint: Color = Color.Unspecified, contentColor: Color) {
+    GlassSurface(shape = CircleShape, color = dialogPanelContainerColor(tint), contentColor = contentColor) {
         Text(
             text = label,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -634,7 +633,7 @@ private fun InstallDetailGroup(
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
-                color = rowColor.copy(alpha = 0.72f),
+                color = dialogPanelContainerColor(rowColor),
                 contentColor = rowContentColor
             ) {
                 Column(
@@ -735,7 +734,7 @@ fun VersionMismatchWarningDialog(onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium
                 )
                 InstallPanel(
-                    color = colors.errorContainer,
+                    tint = colors.errorContainer,
                     contentColor = colors.onErrorContainer
                 ) {
                     Text(
@@ -853,7 +852,7 @@ fun BundleScanDialog(
                         )
                         if (s.failedCount > 0) {
                             InstallPanel(
-                                color = colors.errorContainer,
+                                tint = colors.errorContainer,
                                 contentColor = colors.onErrorContainer,
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {

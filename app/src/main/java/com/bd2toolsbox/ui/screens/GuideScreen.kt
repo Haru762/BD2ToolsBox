@@ -12,10 +12,10 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -40,25 +41,23 @@ import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -75,6 +74,11 @@ import com.bd2toolsbox.data.model.GuideArticle
 import com.bd2toolsbox.data.model.GuideCategory
 import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.feature.guides.render.GuideHtmlRenderer
+import com.bd2toolsbox.ui.components.GlassElevation
+import com.bd2toolsbox.ui.components.GlassSubSceneHost
+import com.bd2toolsbox.ui.components.LiquidGlassCard
+import com.bd2toolsbox.ui.components.LocalGlassChromePadding
+import com.bd2toolsbox.ui.components.liquidGlass
 import com.bd2toolsbox.ui.viewmodel.GuideViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -83,34 +87,7 @@ import java.util.Locale
 private val GuideCardShape = RoundedCornerShape(20.dp)
 private val GuideThumbnailShape = RoundedCornerShape(14.dp)
 private val GuidePillShape = RoundedCornerShape(percent = 50)
-private const val KEY_TEXT_ZOOM = "text_zoom"
-private const val DEFAULT_TEXT_ZOOM = 92
-private val WikiTextZoomSteps = intArrayOf(85, DEFAULT_TEXT_ZOOM, 100, 110)
-
-@Composable
-private fun Modifier.guideGlass(shape: Shape, selected: Boolean = false): Modifier {
-    val colors = MaterialTheme.colorScheme
-    val light = colors.surface.luminance() > 0.5f
-    val fill = remember(colors, selected) {
-        Brush.verticalGradient(
-            listOf(
-                if (selected) colors.secondaryContainer.copy(alpha = 0.92f)
-                else colors.surface.copy(alpha = 0.88f),
-                if (selected) colors.secondaryContainer.copy(alpha = 0.64f)
-                else colors.surfaceContainerLow.copy(alpha = 0.72f)
-            )
-        )
-    }
-    val rim = remember(colors, light, selected) {
-        Brush.linearGradient(
-            0f to Color.White.copy(alpha = if (light) 0.94f else 0.34f),
-            0.30f to (if (selected) colors.primary else colors.outlineVariant).copy(alpha = 0.55f),
-            0.72f to colors.outlineVariant.copy(alpha = 0.22f),
-            1f to Color.White.copy(alpha = if (light) 0.70f else 0.16f)
-        )
-    }
-    return clip(shape).background(fill).border(1.dp, rim, shape)
-}
+private val GuideCategoryPaneWidth = 176.dp
 
 @Composable
 private fun Modifier.guideCanvas(): Modifier {
@@ -130,7 +107,10 @@ private fun Modifier.guideCanvas(): Modifier {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GuideScreen(viewModel: GuideViewModel) {
+fun GuideScreen(
+    viewModel: GuideViewModel,
+    onOpenSettings: (() -> Unit)? = null
+) {
     LaunchedEffect(Unit) { viewModel.initialize() }
 
     val tree by viewModel.tree.collectAsStateWithLifecycle()
@@ -149,13 +129,29 @@ fun GuideScreen(viewModel: GuideViewModel) {
 
     val narrow = LocalConfiguration.current.screenWidthDp < 600
     val focusManager = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val browseState = rememberSaveableStateHolder()
+    val articleListState = rememberLazyListState()
+    var filterHeightPx by remember { mutableIntStateOf(0) }
     var treePane by rememberSaveable { mutableStateOf(false) }
     val expanded = remember { mutableStateListOf<Long>() }
     val forwardHistory = remember { mutableStateListOf<GuideArticle>() }
     val readerOpen = detail != GuideViewModel.DetailState.Closed
+    val showTreePane = narrow && treePane
 
     LaunchedEffect(readerOpen) {
         if (!readerOpen) forwardHistory.clear()
+    }
+    LaunchedEffect(searchActive) {
+        if (searchActive && !readerOpen && !showTreePane) {
+            focusRequester.requestFocus()
+            keyboard?.show()
+        }
+    }
+    // Reset for a new result set, not when returning from the reader.
+    LaunchedEffect(articles.firstOrNull()?.id) {
+        articleListState.scrollToItem(0)
     }
 
     fun backFromArticle() {
@@ -175,20 +171,37 @@ fun GuideScreen(viewModel: GuideViewModel) {
 
     val pullToRefreshState = rememberPullToRefreshState()
     var pullRefreshing by remember { mutableStateOf(false) }
-    var boxTopInWindow by remember { mutableFloatStateOf(10_000f) }
+    val isPulling by remember(pullToRefreshState) {
+        derivedStateOf { pullToRefreshState.distanceFraction > 0f }
+    }
     LaunchedEffect(treeLoading, pullRefreshing) {
         if (!treeLoading) pullRefreshing = false
     }
 
     // 返回键按层级回退：正文 → 分类树 → 搜索。
     BackHandler(
-        enabled = readerOpen || (narrow && treePane) || searchActive
+        enabled = readerOpen || showTreePane || searchActive
     ) {
         when {
             readerOpen -> backFromArticle()
-            narrow && treePane -> treePane = false
+            showTreePane -> treePane = false
             else -> viewModel.setSearchActive(false)
         }
+    }
+
+    if (readerOpen) {
+        GuideArticleViewer(
+            state = detail,
+            onBack = ::backFromArticle,
+            onForward = if (forwardHistory.isNotEmpty()) ::forwardToArticle else null,
+            // Reopening the same ID refreshes it without pushing or clearing history.
+            onRefresh = { viewModel.openArticle(it) },
+            onOpenLink = {
+                forwardHistory.clear()
+                viewModel.openArticle(it)
+            }
+        )
+        return
     }
 
     val flat = remember(tree.categories, expanded.toList()) {
@@ -225,166 +238,250 @@ fun GuideScreen(viewModel: GuideViewModel) {
         }
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .guideCanvas()
-            .pullToRefresh(
-                enabled = !readerOpen,
-                isRefreshing = pullRefreshing,
-                state = pullToRefreshState,
-                onRefresh = {
-                    pullRefreshing = true
-                    viewModel.refreshTree()
-                }
-            )
-            .onGloballyPositioned { boxTopInWindow = it.positionInWindow().y }
-    ) {
-        if (narrow && treePane) {
-            Column(
-                Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().guideGlass(GuidePillShape),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { treePane = false }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回列表")
-                    }
-                    Text(
-                        "全部分类",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                CategoryTree(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    flat = flat,
-                    selectedNode = selectedNode,
-                    searchActive = searchActive,
-                    onRecent = ::selectRecent,
-                    onNode = ::onTreeNode,
-                    onToggle = ::toggleTreeNode
-                )
-            }
-        } else {
-            Row(Modifier.fillMaxSize()) {
-                if (!narrow) {
-                    CategoryTree(
-                        modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 12.dp)
-                            .width(176.dp).fillMaxHeight(),
-                        flat = flat,
-                        selectedNode = selectedNode,
-                        searchActive = searchActive,
-                        onRecent = ::selectRecent,
-                        onNode = ::onTreeNode,
-                        onToggle = ::toggleTreeNode
-                    )
-                }
+    val chrome = LocalGlassChromePadding.current
+    val chromeTop = chrome.calculateTopPadding()
+    val chromeBottom = chrome.calculateBottomPadding()
+    val sideGutter = 16.dp
+    val filterStart = if (narrow) sideGutter else sideGutter + GuideCategoryPaneWidth + sideGutter
+    val filterTop = chromeTop + 8.dp
+    val filterHeight = with(LocalDensity.current) { filterHeightPx.toDp() }
+    val listPadding = PaddingValues(
+        start = sideGutter,
+        top = filterTop + filterHeight + 8.dp,
+        end = sideGutter,
+        bottom = chromeBottom + 12.dp
+    )
 
-                Column(Modifier.weight(1f)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (searchActive) {
-                            GuideSearchField(
-                                modifier = Modifier.weight(1f),
-                                query = searchQuery,
-                                onQueryChange = viewModel::setSearchQuery,
-                                onSearch = {
-                                    focusManager.clearFocus()
-                                    viewModel.submitSearch()
-                                }
-                            )
-                        } else {
-                            GuideCategoryPill(
-                                title = selectedName,
-                                onClick = if (narrow) {
-                                    { treePane = true }
-                                } else null
-                            )
-                            key(chipParent?.id) {
-                                CategoryChips(
-                                    modifier = Modifier.weight(1f),
-                                    nodes = chipParent?.children ?: tree.categories,
-                                    selectedNode = selectedNode,
-                                    parentLabel = if (category != null) {
-                                        parentCategory?.name ?: "最近更新"
-                                    } else null,
-                                    onParent = {
-                                        if (parentCategory == null) selectRecent()
-                                        else selectCategory(parentCategory)
-                                    },
-                                    onSelect = {
-                                        if (it.children.isNotEmpty() && it.id !in expanded) expanded.add(it.id)
-                                        selectCategory(it)
-                                    }
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                if (searchActive) focusManager.clearFocus()
-                                viewModel.setSearchActive(!searchActive)
-                            },
-                            modifier = Modifier.size(48.dp).guideGlass(GuidePillShape, selected = searchActive)
-                        ) {
-                            Icon(
-                                if (searchActive) Icons.Default.Close else Icons.Default.Search,
-                                contentDescription = if (searchActive) "退出搜索" else "搜索攻略",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+    browseState.SaveableStateProvider("guide_browse") {
+        GlassSubSceneHost(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )
+                .pullToRefresh(
+                    isRefreshing = pullRefreshing,
+                    state = pullToRefreshState,
+                    onRefresh = {
+                        pullRefreshing = true
+                        viewModel.refreshTree()
                     }
-                    ArticleList(
-                        articles = articles,
-                        loading = listLoading,
-                        loadingMore = loadingMore,
-                        endReached = endReached,
-                        error = listError,
-                        treeLoading = treeLoading,
-                        treeError = treeError,
+                ),
+            content = {
+                if (showTreePane) {
+                    Column(
+                        Modifier.fillMaxSize().padding(
+                            start = sideGutter,
+                            top = filterTop,
+                            end = sideGutter,
+                            bottom = chromeBottom + 8.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().liquidGlass(GuidePillShape),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { treePane = false }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回列表")
+                            }
+                            Text(
+                                "全部分类",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (onOpenSettings != null) GuideSettingsButton(onOpenSettings)
+                        }
+                        CategoryTree(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            flat = flat,
+                            selectedNode = selectedNode,
+                            searchActive = searchActive,
+                            onRecent = ::selectRecent,
+                            onNode = ::onTreeNode,
+                            onToggle = ::toggleTreeNode
+                        )
+                    }
+                } else {
+                    Row(Modifier.fillMaxSize()) {
+                        if (!narrow) {
+                            CategoryTree(
+                                modifier = Modifier
+                                    .padding(start = sideGutter, top = filterTop, bottom = chromeBottom + 12.dp)
+                                    .width(GuideCategoryPaneWidth)
+                                    .fillMaxHeight(),
+                                flat = flat,
+                                selectedNode = selectedNode,
+                                searchActive = searchActive,
+                                onRecent = ::selectRecent,
+                                onNode = ::onTreeNode,
+                                onToggle = ::toggleTreeNode
+                            )
+                        }
+                        ArticleList(
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            listState = articleListState,
+                            contentPadding = listPadding,
+                            articles = articles,
+                            loading = listLoading,
+                            loadingMore = loadingMore,
+                            endReached = endReached,
+                            error = listError,
+                            treeLoading = treeLoading,
+                            treeError = treeError,
+                            searchActive = searchActive,
+                            searchQuery = searchQuery,
+                            hasSubcategories = category?.children?.isNotEmpty() == true,
+                            onLoadMore = viewModel::loadMore,
+                            onRetryList = viewModel::retryList,
+                            onRetryTree = viewModel::refreshTree,
+                            onOpen = {
+                                focusManager.clearFocus()
+                                viewModel.openArticle(it, keepCurrentInHistory = false)
+                            }
+                        )
+                    }
+                }
+            },
+            floatingHeader = {
+                if (!showTreePane) {
+                    GuideFilterBar(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .padding(start = filterStart, top = filterTop, end = sideGutter)
+                            .onSizeChanged { filterHeightPx = it.height },
                         searchActive = searchActive,
                         searchQuery = searchQuery,
-                        hasSubcategories = category?.children?.isNotEmpty() == true,
-                        onLoadMore = viewModel::loadMore,
-                        onRetryList = viewModel::retryList,
-                        onRetryTree = viewModel::refreshTree,
-                        onOpen = {
+                        focusRequester = focusRequester,
+                        selectedName = selectedName,
+                        selectedNode = selectedNode,
+                        chipParentId = chipParent?.id,
+                        categories = chipParent?.children ?: tree.categories,
+                        parentLabel = if (category != null) parentCategory?.name ?: "最近更新" else null,
+                        onOpenTree = if (narrow) ({ treePane = true }) else null,
+                        onQueryChange = viewModel::setSearchQuery,
+                        onSearch = {
                             focusManager.clearFocus()
-                            viewModel.openArticle(it, keepCurrentInHistory = false)
+                            viewModel.submitSearch()
+                        },
+                        onToggleSearch = {
+                            if (searchActive) focusManager.clearFocus()
+                            viewModel.setSearchActive(!searchActive)
+                        },
+                        onOpenSettings = onOpenSettings,
+                        onParent = {
+                            if (parentCategory == null) selectRecent()
+                            else selectCategory(parentCategory)
+                        },
+                        onSelect = {
+                            if (it.children.isNotEmpty() && it.id !in expanded) expanded.add(it.id)
+                            selectCategory(it)
                         }
                     )
                 }
-            }
-        }
-
-        if (readerOpen) {
-            GuideArticleViewer(
-                state = detail,
-                onBack = ::backFromArticle,
-                onForward = if (forwardHistory.isNotEmpty()) ::forwardToArticle else null,
-                // Reopening the same ID refreshes it without pushing or clearing history.
-                onRefresh = { viewModel.openArticle(it) },
-                onOpenLink = {
-                    forwardHistory.clear()
-                    viewModel.openArticle(it)
+                if (pullRefreshing || isPulling) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .padding(
+                                start = if (showTreePane) sideGutter else filterStart,
+                                top = if (showTreePane) filterTop else filterTop + filterHeight,
+                                end = sideGutter
+                            ),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullToRefreshState,
+                            isRefreshing = pullRefreshing
+                        )
+                    }
                 }
-            )
-        } else {
-            // 与 ModScreen 一样，把指示器锚点补偿到窗口顶端。
-            PullToRefreshDefaults.Indicator(
-                state = pullToRefreshState,
-                isRefreshing = pullRefreshing,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .graphicsLayer { translationY = -boxTopInWindow },
-            )
+            }
+        )
+    }
+}
+
+@Composable
+private fun GuideFilterBar(
+    modifier: Modifier,
+    searchActive: Boolean,
+    searchQuery: String,
+    focusRequester: FocusRequester,
+    selectedName: String,
+    selectedNode: Long,
+    chipParentId: Long?,
+    categories: List<GuideCategory>,
+    parentLabel: String?,
+    onOpenTree: (() -> Unit)?,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onToggleSearch: () -> Unit,
+    onOpenSettings: (() -> Unit)?,
+    onParent: () -> Unit,
+    onSelect: (GuideCategory) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    LiquidGlassCard(
+        modifier = modifier,
+        shape = GuidePillShape,
+        elevation = GlassElevation.Floating
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (searchActive) {
+                GuideSearchField(
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                    query = searchQuery,
+                    onQueryChange = onQueryChange,
+                    onSearch = onSearch
+                )
+            } else {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GuideCategoryPill(title = selectedName, onClick = onOpenTree)
+                    key(chipParentId) {
+                        CategoryChips(
+                            modifier = Modifier.weight(1f),
+                            nodes = categories,
+                            selectedNode = selectedNode,
+                            parentLabel = parentLabel,
+                            onParent = onParent,
+                            onSelect = onSelect
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = onToggleSearch, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    if (searchActive) Icons.Default.Close else Icons.Default.Search,
+                    contentDescription = if (searchActive) "退出搜索" else "搜索攻略",
+                    tint = colors.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            if (onOpenSettings != null) GuideSettingsButton(onOpenSettings)
         }
+    }
+}
+
+@Composable
+private fun GuideSettingsButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+        Icon(
+            Icons.Default.Settings,
+            contentDescription = "设置",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -395,7 +492,7 @@ private fun GuideCategoryPill(title: String, onClick: (() -> Unit)?) {
         modifier = Modifier
             .widthIn(max = if (onClick == null) 148.dp else 124.dp)
             .heightIn(min = 48.dp)
-            .guideGlass(GuidePillShape)
+            .clip(GuidePillShape)
             .then(
                 if (onClick == null) Modifier
                 else Modifier.clickable(onClickLabel = "选择分类", role = Role.Button, onClick = onClick)
@@ -437,13 +534,10 @@ private fun GuideSearchField(
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit
 ) {
-    val focusRequester = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
     TextField(
         value = query,
         onValueChange = onQueryChange,
-        modifier = modifier.guideGlass(GuidePillShape)
-            .focusRequester(focusRequester),
+        modifier = modifier.clip(GuidePillShape),
         placeholder = { Text("按标题搜索攻略", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
         trailingIcon = {
@@ -460,10 +554,6 @@ private fun GuideSearchField(
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { if (query.isNotBlank()) onSearch() })
     )
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-        keyboard?.show()
-    }
 }
 
 @Composable
@@ -512,7 +602,7 @@ private fun CategoryChip(
         contentAlignment = Alignment.Center
     ) {
         Row(
-            modifier = Modifier.guideGlass(GuidePillShape, selected = selected)
+            modifier = Modifier.liquidGlass(GuidePillShape, GlassElevation.Subtle, active = selected)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -529,7 +619,7 @@ private fun CategoryChip(
                 label,
                 modifier = Modifier.widthIn(max = if (isParent) 86.dp else 106.dp),
                 style = MaterialTheme.typography.labelMedium,
-                color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -548,7 +638,7 @@ private fun CategoryTree(
     onToggle: (FlatNode) -> Unit
 ) {
     LazyColumn(
-        modifier = modifier.guideGlass(GuideCardShape),
+        modifier = modifier.liquidGlass(GuideCardShape),
         contentPadding = PaddingValues(6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
@@ -627,7 +717,7 @@ private fun CategoryRow(
             .fillMaxWidth()
             .padding(start = (depth.coerceAtMost(4) * 8).dp)
             .then(
-                if (selected) Modifier.guideGlass(GuideThumbnailShape, selected = true)
+                if (selected) Modifier.liquidGlass(GuideThumbnailShape, GlassElevation.Subtle, active = true)
                 else Modifier.clip(GuideThumbnailShape)
             ),
         verticalAlignment = Alignment.CenterVertically
@@ -653,7 +743,7 @@ private fun CategoryRow(
             Text(
                 label,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (selected) colors.onSecondaryContainer else colors.onSurface,
+                color = if (selected) colors.onPrimaryContainer else colors.onSurface,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -676,6 +766,9 @@ private fun CategoryRow(
 
 @Composable
 private fun ArticleList(
+    modifier: Modifier,
+    listState: LazyListState,
+    contentPadding: PaddingValues,
     articles: List<GuideArticle>,
     loading: Boolean,
     loadingMore: Boolean,
@@ -691,10 +784,11 @@ private fun ArticleList(
     onRetryTree: () -> Unit,
     onOpen: (GuideArticle) -> Unit
 ) {
+    val hintModifier = modifier.padding(contentPadding)
     when {
         // 分类树还没就绪（首次进入）——它决定侧栏，也决定列表有没有得看
         treeLoading && articles.isEmpty() -> {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(hintModifier, contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
         }
@@ -702,19 +796,25 @@ private fun ArticleList(
             EmptyHint(
                 text = "分类加载失败：$treeError",
                 action = "重试",
-                onAction = onRetryTree
+                onAction = onRetryTree,
+                modifier = hintModifier
             )
         }
         searchActive && searchQuery.isBlank() -> {
-            EmptyHint(text = "输入关键字，按回车搜索攻略标题")
+            EmptyHint(text = "输入关键字，按回车搜索攻略标题", modifier = hintModifier)
         }
         loading && articles.isEmpty() -> {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(hintModifier, contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
         }
         error != null && articles.isEmpty() -> {
-            EmptyHint(text = "加载失败：$error", action = "重试", onAction = onRetryList)
+            EmptyHint(
+                text = "加载失败：$error",
+                action = "重试",
+                onAction = onRetryList,
+                modifier = hintModifier
+            )
         }
         articles.isEmpty() -> {
             EmptyHint(
@@ -722,15 +822,15 @@ private fun ArticleList(
                     searchActive -> "没有搜到「$searchQuery」相关的攻略"
                     hasSubcategories -> "这个分类下没有可直接阅读的页面\n可从上方选择子分类"
                     else -> "暂无可阅读的攻略"
-                }
+                },
+                modifier = hintModifier
             )
         }
         else -> {
-            val listState = rememberLazyListState()
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 12.dp),
+                modifier = modifier,
+                contentPadding = contentPadding,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(articles, key = { it.id }) { article ->
@@ -769,10 +869,6 @@ private fun ArticleList(
                     if (nearEnd && !endReached && !loading && !loadingMore) onLoadMore()
                 }
             }
-            // 切换列表内容后回到顶部，否则新分类会停在上一屏滚到的位置
-            LaunchedEffect(articles.firstOrNull()?.id) {
-                listState.scrollToItem(0)
-            }
         }
     }
 }
@@ -783,7 +879,7 @@ private fun ArticleCard(article: GuideArticle, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .guideGlass(GuideCardShape)
+            .liquidGlass(GuideCardShape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -840,7 +936,7 @@ private fun GuideMetaPill(
     leadingIcon: @Composable (() -> Unit)? = null
 ) {
     Row(
-        modifier = modifier.guideGlass(GuidePillShape)
+        modifier = modifier.liquidGlass(GuidePillShape, GlassElevation.Subtle)
             .padding(horizontal = 7.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -864,13 +960,15 @@ private fun GuideThumb(article: GuideArticle) {
         value = repo.loadThumb(article)
     }
 
+    val thumbnail = bitmap
+    val frame = if (thumbnail == null) Modifier.liquidGlass(GuideThumbnailShape, GlassElevation.Subtle)
+    else Modifier.clip(GuideThumbnailShape)
     Box(
         modifier = Modifier
             .size(width = 86.dp, height = 68.dp)
-            .guideGlass(GuideThumbnailShape),
+            .then(frame),
         contentAlignment = Alignment.Center
     ) {
-        val thumbnail = bitmap
         if (thumbnail != null) {
             Image(
                 bitmap = thumbnail,
@@ -889,10 +987,15 @@ private fun GuideThumb(article: GuideArticle) {
 }
 
 @Composable
-private fun EmptyHint(text: String, action: String? = null, onAction: (() -> Unit)? = null) {
-    Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+private fun EmptyHint(
+    text: String,
+    action: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
         Column(
-            modifier = Modifier.guideGlass(GuideCardShape)
+            modifier = Modifier.liquidGlass(GuideCardShape)
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -927,13 +1030,7 @@ private fun GuideArticleViewer(
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val article = state.articleOrNull() ?: return
-    val preferences = remember(context) {
-        context.getSharedPreferences("guide_reader_prefs", Context.MODE_PRIVATE)
-    }
-    var wikiTextZoom by remember(preferences) {
-        val saved = preferences.getInt(KEY_TEXT_ZOOM, DEFAULT_TEXT_ZOOM)
-        mutableIntStateOf(if (saved in WikiTextZoomSteps) saved else DEFAULT_TEXT_ZOOM)
-    }
+    val safePadding = LocalGlassChromePadding.current
     val preferredStyleTabs = remember { mutableStateMapOf<Long, Int>() }
     // 返回历史时以该条目的页签为准，不能拿另一次访问同一 ID 的页签覆盖它。
     SideEffect { preferredStyleTabs[article.id] = article.preferredStyleTab }
@@ -949,27 +1046,20 @@ private fun GuideArticleViewer(
     }
 
     Surface(Modifier.fillMaxSize(), color = colors.background) {
-        Column(Modifier.fillMaxSize().guideCanvas()) {
+        Column(Modifier.fillMaxSize().guideCanvas().padding(safePadding)) {
             GuideReaderToolbar(
                 title = article.title.ifBlank { "攻略正文" },
-                wikiTextZoom = wikiTextZoom,
                 canRefresh = state !is GuideViewModel.DetailState.Loading,
                 onBack = onBack,
                 onForward = if (state is GuideViewModel.DetailState.Ready) onForward else null,
                 onRefresh = refresh,
-                onOpenBrowser = { context.openGuideBrowser(browserUrl) },
-                onCycleTextZoom = {
-                    val next = (WikiTextZoomSteps.indexOf(wikiTextZoom) + 1) % WikiTextZoomSteps.size
-                    wikiTextZoom = WikiTextZoomSteps[next]
-                    preferences.edit().putInt(KEY_TEXT_ZOOM, wikiTextZoom).apply()
-                }
+                onOpenBrowser = { context.openGuideBrowser(browserUrl) }
             )
             when (state) {
                 is GuideViewModel.DetailState.Ready -> GuideWebContent(
                     articleId = article.id,
                     html = state.detail.html,
                     bgColor = colors.background,
-                    wikiTextZoom = wikiTextZoom,
                     onNavigate = { uri ->
                         val link = parseGuideLink(uri)
                         if (link == null) {
@@ -1011,83 +1101,63 @@ private fun GuideArticleViewer(
 @Composable
 private fun GuideReaderToolbar(
     title: String,
-    wikiTextZoom: Int,
     canRefresh: Boolean,
     onBack: () -> Unit,
     onForward: (() -> Unit)?,
     onRefresh: () -> Unit,
-    onOpenBrowser: () -> Unit,
-    onCycleTextZoom: () -> Unit
+    onOpenBrowser: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    // The root Scaffold already applies safeDrawing to the screen.
-    Row(
+    LiquidGlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-            .shadow(5.dp, GuidePillShape, clip = false)
-            .guideGlass(GuidePillShape)
-            .padding(horizontal = 2.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        shape = GuidePillShape,
+        elevation = GlassElevation.Floating
     ) {
-        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "返回",
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        if (onForward != null) {
-            IconButton(onClick = onForward, modifier = Modifier.size(48.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                 Icon(
-                    Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = "前进",
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
                     modifier = Modifier.size(20.dp)
                 )
             }
-        }
-        Text(
-            title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = colors.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(end = 6.dp)
-        )
-        Box(
-            modifier = Modifier
-                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(GuidePillShape)
-                .clickable(
-                    onClickLabel = "调整正文显示比例",
-                    role = Role.Button,
-                    onClick = onCycleTextZoom
-                ),
-            contentAlignment = Alignment.Center
-        ) {
+            if (onForward != null) {
+                IconButton(onClick = onForward, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = "前进",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
             Text(
-                "Aa $wikiTextZoom%",
-                modifier = Modifier.guideGlass(GuidePillShape, selected = true)
-                    .padding(horizontal = 9.dp, vertical = 7.dp),
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onSecondaryContainer,
-                maxLines = 1
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 6.dp)
             )
-        }
-        IconButton(onClick = onRefresh, enabled = canRefresh, modifier = Modifier.size(48.dp)) {
-            Icon(
-                Icons.Default.Refresh,
-                contentDescription = "刷新正文",
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        IconButton(onClick = onOpenBrowser, modifier = Modifier.size(48.dp)) {
-            Icon(
-                Icons.Default.OpenInBrowser,
-                contentDescription = "在浏览器打开",
-                modifier = Modifier.size(20.dp)
-            )
+            IconButton(onClick = onRefresh, enabled = canRefresh, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    Icons.Default.Refresh,
+                    contentDescription = "刷新正文",
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            IconButton(onClick = onOpenBrowser, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    Icons.Default.OpenInBrowser,
+                    contentDescription = "在浏览器打开",
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }
@@ -1097,7 +1167,6 @@ private fun GuideWebContent(
     articleId: Long,
     html: String,
     bgColor: Color,
-    wikiTextZoom: Int,
     onNavigate: (Uri) -> Unit
 ) {
     val dark = bgColor.luminance() < 0.5f
@@ -1116,7 +1185,7 @@ private fun GuideWebContent(
                         settings.javaScriptEnabled = wikiAutoFit
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
-                        settings.textZoom = wikiTextZoom
+                        settings.textZoom = 100
                         settings.loadWithOverviewMode = true
                         settings.useWideViewPort = false
                         isHorizontalScrollBarEnabled = false
@@ -1143,17 +1212,7 @@ private fun GuideWebContent(
                     web.stopLoading()
                     web.destroy()
                 },
-                update = { web ->
-                    web.setBackgroundColor(bgColor.toArgb())
-                    if (web.settings.textZoom != wikiTextZoom) {
-                        web.settings.textZoom = wikiTextZoom
-                        web.requestLayout()
-                        if (web.settings.javaScriptEnabled) {
-                            // Refit tables without reloading the document.
-                            web.evaluateJavascript("window.dispatchEvent(new Event('resize'))", null)
-                        }
-                    }
-                }
+                update = { web -> web.setBackgroundColor(bgColor.toArgb()) }
             )
             if (progress < 1f) {
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())

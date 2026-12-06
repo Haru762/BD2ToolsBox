@@ -108,6 +108,7 @@ fun RecoveryBanner(
         .any { it is RecoveryDisposition.Unknown }
     val title = RecoveryPresentation.title(dispositions)
     val colors = MaterialTheme.colorScheme
+    val accent = if (hasUnknown) colors.error else colors.secondary
     val containerColor = if (hasUnknown) colors.errorContainer else colors.secondaryContainer
     val contentColor = if (hasUnknown) colors.onErrorContainer else colors.onSecondaryContainer
     LiquidGlassCard(
@@ -115,7 +116,7 @@ fun RecoveryBanner(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .semantics { contentDescription = "启动恢复：$title" },
-        tint = containerColor.copy(alpha = 0.78f),
+        tint = containerColor.copy(alpha = 0.24f),
         contentColor = contentColor,
         elevation = GlassElevation.Sheet
     ) {
@@ -130,12 +131,14 @@ fun RecoveryBanner(
                 Icon(
                     Icons.Default.Warning,
                     contentDescription = null,
+                    tint = accent,
                     modifier = Modifier
                         .size(32.dp)
                         .liquidGlass(
                             shape = RoundedCornerShape(10.dp),
                             elevation = GlassElevation.Subtle,
-                            tint = containerColor
+                            tint = accent,
+                            active = true
                         )
                         .padding(7.dp)
                 )
@@ -145,7 +148,6 @@ fun RecoveryBanner(
                     modifier = Modifier.weight(1f)
                 )
                 LiquidGlassPill(
-                    tint = containerColor,
                     contentColor = contentColor,
                     onClick = onDismiss
                 ) { Text("知道了") }
@@ -157,7 +159,8 @@ fun RecoveryBanner(
             if (onReconcile != null && RecoveryPresentation.canReconcile(dispositions)) {
                 LiquidGlassPill(
                     modifier = Modifier.align(Alignment.End),
-                    tint = containerColor,
+                    tint = accent,
+                    active = true,
                     contentColor = contentColor,
                     onClick = onReconcile
                 ) { Text("核对并修复记录") }

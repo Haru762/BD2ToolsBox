@@ -57,24 +57,24 @@ fun StatusBadge(
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
-    val container: Color = when (tone) {
-        StatusTone.NEUTRAL -> scheme.surfaceVariant
-        StatusTone.INFO -> scheme.secondaryContainer
-        StatusTone.SUCCESS -> scheme.tertiaryContainer
-        StatusTone.WARNING -> scheme.secondaryContainer
-        StatusTone.ERROR -> scheme.errorContainer
+    val accent = when (tone) {
+        StatusTone.NEUTRAL -> Color.Unspecified
+        StatusTone.INFO -> scheme.primary
+        StatusTone.SUCCESS -> scheme.tertiary
+        StatusTone.WARNING -> scheme.secondary
+        StatusTone.ERROR -> scheme.error
     }
     val content: Color = when (tone) {
         StatusTone.NEUTRAL -> scheme.onSurfaceVariant
-        StatusTone.INFO -> scheme.onSecondaryContainer
+        StatusTone.INFO -> scheme.onPrimaryContainer
         StatusTone.SUCCESS -> scheme.onTertiaryContainer
         StatusTone.WARNING -> scheme.onSecondaryContainer
         StatusTone.ERROR -> scheme.onErrorContainer
     }
     LiquidGlassPill(
         modifier = modifier.semantics(mergeDescendants = true) { contentDescription = "状态：$text" },
-        tint = container,
-        active = tone == StatusTone.SUCCESS,
+        tint = accent,
+        active = tone != StatusTone.NEUTRAL,
         contentColor = content,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp)
     ) {

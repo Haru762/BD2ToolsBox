@@ -55,8 +55,7 @@ fun RedeemAccountResultRow(
             .padding(vertical = 4.dp)
             .semantics { contentDescription = "兑换结果：$description" },
         shape = RoundedCornerShape(16.dp),
-        elevation = GlassElevation.Subtle,
-        tint = scheme.secondaryContainer.copy(alpha = 0.23f)
+        elevation = GlassElevation.Subtle
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

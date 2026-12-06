@@ -37,7 +37,7 @@ fun SelectionRow(label: String, value: String, onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = CompactRowShape,
-        tint = colors.secondaryContainer.copy(alpha = 0.24f)
+        elevation = GlassElevation.Subtle
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -88,12 +88,7 @@ fun InstallJobRow(installJob: InstallJob) {
             .fillMaxWidth()
             .padding(vertical = 4.dp),
         shape = CompactRowShape,
-        elevation = GlassElevation.Subtle,
-        tint = when (status) {
-            is JobStatus.Finished -> colors.tertiaryContainer.copy(alpha = 0.4f)
-            is JobStatus.Failed -> colors.errorContainer.copy(alpha = 0.4f)
-            else -> colors.surfaceContainerLow
-        }
+        elevation = GlassElevation.Subtle
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

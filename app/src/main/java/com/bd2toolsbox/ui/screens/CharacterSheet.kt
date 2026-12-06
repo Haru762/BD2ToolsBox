@@ -46,13 +46,16 @@ import com.bd2toolsbox.data.model.ModKind
 import com.bd2toolsbox.data.model.categoryOf
 import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.ui.components.CharacterAvatar
+import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
 import com.bd2toolsbox.ui.components.SkinThumbnail
+import com.bd2toolsbox.ui.components.glassCardContainerColor
+import com.bd2toolsbox.ui.components.glassPopupContainerColor
+import com.bd2toolsbox.ui.components.glassSheetRim
+import com.bd2toolsbox.ui.components.workbenchGlassSurface
 import com.bd2toolsbox.ui.dialogs.GlassBadge
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSheetDragHandle
-import com.bd2toolsbox.ui.dialogs.GlassSurface
-import com.bd2toolsbox.ui.dialogs.dialogContainerColor
 
 /**
  * 一个可操作的条目 —— 同一套皮肤的「PC 源文件」与「已转换产物」合并后的结果。
@@ -111,10 +114,17 @@ fun CharacterSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         sheetMaxWidth = Dp.Unspecified,
         shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        containerColor = dialogContainerColor(),
+        containerColor = glassPopupContainerColor(),
         contentColor = colors.onSurface,
-        dragHandle = { GlassSheetDragHandle() }
+        tonalElevation = 0.dp,
+        scrimColor = Color.Black.copy(alpha = 0.16f),
+        dragHandle = {
+            Box(Modifier.fillMaxWidth().glassSheetRim(), contentAlignment = Alignment.Center) {
+                GlassSheetDragHandle()
+            }
+        }
     ) {
+        ConfigureGlassPopupWindow(dimAmount = 0f)
         val meta = rememberUiRepositories().characterMetaRepository()
         val nameCn = remember(meta, characterName) {
             meta.forCharacter(characterName)?.nameCn.orEmpty()
@@ -247,12 +257,11 @@ private fun CharacterSheetHeader(
     inlineSummary: Boolean
 ) {
     val colors = MaterialTheme.colorScheme
-    GlassSurface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-        shape = RoundedCornerShape(24.dp),
-        color = lerp(dialogContainerColor(), colors.primaryContainer, 0.24f)
+            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+            .workbenchGlassSurface(RoundedCornerShape(24.dp), tint = colors.primaryContainer)
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -332,13 +341,11 @@ private fun CharacterCountPills(total: Int, installed: Int) {
 private fun CharacterSelectionBar(count: Int, onClear: () -> Unit, onInstall: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(18.dp)
-    GlassSurface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .sheetGlow(shape, colors.primary),
-        shape = shape,
-        color = lerp(dialogContainerColor(), colors.primaryContainer, 0.30f)
+            .workbenchGlassSurface(shape, tint = colors.primary)
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
@@ -409,20 +416,19 @@ private fun SkinEntryCard(
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(18.dp)
     val active = entry.installed || checked
-    val base = dialogContainerColor()
-    val rim = if (active) Modifier.sheetGlow(shape, colors.primary) else Modifier
     val selection = if (!entry.installed) {
         Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
     } else {
         Modifier
     }
-    GlassSurface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .then(rim),
-        shape = shape,
-        color = if (active) lerp(base, colors.primaryContainer, 0.24f) else base
+            .workbenchGlassSurface(
+                shape = shape,
+                tint = if (active) colors.primary else Color.Unspecified,
+            )
     ) {
         Column(
             modifier = Modifier
@@ -548,7 +554,7 @@ private fun SheetPill(label: String, accent: Color, luminous: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     GlassBadge(
         modifier = if (luminous) Modifier.sheetGlow(CircleShape, accent) else Modifier,
-        color = lerp(dialogContainerColor(), accent, if (luminous) 0.16f else 0.07f),
+        color = glassCardContainerColor(colors, tint = lerp(colors.surfaceContainerHigh, accent, 0.16f)),
         contentColor = lerp(colors.onSurface, accent, 0.35f)
     ) {
         Text(

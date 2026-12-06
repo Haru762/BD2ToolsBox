@@ -78,10 +78,14 @@ import com.bd2toolsbox.core.model.PcExclusivePlanState
 import com.bd2toolsbox.core.model.PcExclusiveTarget
 import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.ui.components.CharacterAvatar
+import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
+import com.bd2toolsbox.ui.components.glassPopupContainerColor
+import com.bd2toolsbox.ui.components.glassSheetRim
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private val pcExclusiveContentMaxWidth = 720.dp
+private val pcExclusiveSheetCornerRadius = 30.dp
 
 @Composable
 fun PcExclusiveDialog(
@@ -218,11 +222,27 @@ private fun PcExclusiveSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         sheetMaxWidth = Dp.Unspecified,
-        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        containerColor = dialogContainerColor(),
+        shape = RoundedCornerShape(
+            topStart = pcExclusiveSheetCornerRadius,
+            topEnd = pcExclusiveSheetCornerRadius,
+        ),
+        containerColor = glassPopupContainerColor(),
         contentColor = colors.onSurface,
-        dragHandle = { GlassSheetDragHandle() },
+        tonalElevation = 0.dp,
+        scrimColor = Color.Black.copy(alpha = 0.16f),
+        dragHandle = {
+            // Keep the rim inside the sheet so it moves with the drag handle.
+            Box(
+                modifier = Modifier.fillMaxWidth()
+                    .heightIn(min = pcExclusiveSheetCornerRadius)
+                    .glassSheetRim(),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassSheetDragHandle()
+            }
+        },
     ) {
+        ConfigureGlassPopupWindow(dimAmount = 0f)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -338,7 +358,7 @@ private fun PcExclusiveHeader(state: PcExclusivePlanState.Ready, onDismiss: () -
                 if (state.degraded) {
                     PcExclusivePill(
                         label = "离线缓存",
-                        containerColor = colors.errorContainer,
+                        tint = colors.errorContainer,
                         contentColor = colors.onErrorContainer,
                     )
                 }
@@ -392,7 +412,7 @@ private fun PcExclusiveMetric(label: String, value: String, icon: ImageVector, a
     GlassSurface(
         modifier = modifier.semantics(mergeDescendants = true) {},
         shape = RoundedCornerShape(18.dp),
-        color = colors.surfaceContainerLowest,
+        color = dialogPanelContainerColor(),
     ) {
         Box(
             Modifier.matchParentSize().background(
@@ -466,7 +486,7 @@ private fun PcExclusiveSwitchRow(
     val colors = MaterialTheme.colorScheme
     GlassSurface(
         shape = RoundedCornerShape(20.dp),
-        color = colors.surfaceContainerLowest,
+        color = dialogPanelContainerColor(),
     ) {
         Row(
             modifier = Modifier
@@ -502,9 +522,9 @@ private fun PcExclusiveFilters(
 ) {
     val colors = MaterialTheme.colorScheme
     val chipColors = FilterChipDefaults.filterChipColors(
-        containerColor = colors.surfaceContainerLowest,
+        containerColor = dialogPanelContainerColor(),
         labelColor = colors.onSurfaceVariant,
-        selectedContainerColor = colors.primaryContainer,
+        selectedContainerColor = dialogPanelContainerColor(colors.primaryContainer).copy(alpha = 0.52f),
         selectedLabelColor = colors.onPrimaryContainer,
     )
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -552,7 +572,7 @@ private fun PcExclusiveTargetRow(item: PcExclusiveTarget, characterName: String?
         skippedByConflict -> Triple("保留 Mod", colors.secondaryContainer, colors.onSecondaryContainer)
         item.isInstalled -> Triple("已生效", colors.tertiaryContainer, colors.onTertiaryContainer)
         item.isLocallyCached -> Triple("本地复用", colors.primaryContainer, colors.onPrimaryContainer)
-        else -> Triple(formatBytes(item.sizeBytes), colors.surfaceContainerHigh, colors.onSurfaceVariant)
+        else -> Triple(formatBytes(item.sizeBytes), Color.Unspecified, colors.onSurfaceVariant)
     }
 
     GlassSurface(
@@ -561,7 +581,7 @@ private fun PcExclusiveTargetRow(item: PcExclusiveTarget, characterName: String?
             .semantics(mergeDescendants = true) {}
             .padding(horizontal = 16.dp),
         shape = RoundedCornerShape(18.dp),
-        color = colors.surfaceContainerLowest,
+        color = dialogPanelContainerColor(),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -585,7 +605,7 @@ private fun PcExclusiveTargetRow(item: PcExclusiveTarget, characterName: String?
                     Text(category.label, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     PcExclusivePill(
                         label = statusLabel,
-                        containerColor = statusContainer,
+                        tint = statusContainer,
                         contentColor = statusContent,
                     )
                 }
@@ -653,7 +673,6 @@ private fun PcExclusiveActions(
     onRestore: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(26.dp)
     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
     GlassSurface(
@@ -664,7 +683,7 @@ private fun PcExclusiveActions(
             .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
             .shadow(6.dp, shape, clip = false),
         shape = shape,
-        color = colors.surfaceContainerHigh,
+        color = dialogPanelContainerColor(),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(8.dp)) {
             val stackActions = maxWidth < (232 * LocalDensity.current.fontScale).dp && maxHeight >= 160.dp
@@ -698,10 +717,10 @@ private fun PcExclusiveActions(
 @Composable
 private fun PcExclusivePill(
     label: String,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    tint: Color = Color.Unspecified,
     contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
-    GlassSurface(shape = CircleShape, color = containerColor, contentColor = contentColor) {
+    GlassSurface(shape = CircleShape, color = dialogPanelContainerColor(tint), contentColor = contentColor) {
         Text(
             label,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),

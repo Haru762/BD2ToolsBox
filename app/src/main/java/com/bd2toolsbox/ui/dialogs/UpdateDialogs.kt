@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.bd2toolsbox.data.repository.UpdateRepository
+import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
+import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -180,11 +182,13 @@ fun ImageViewerDialog(
     var selectedIndex by rememberSaveable(imagePaths) { mutableIntStateOf(0) }
     val index = selectedIndex.coerceIn(imagePaths.indices)
     val hasNext = index < imagePaths.lastIndex
+    val colors = MaterialTheme.colorScheme
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        ConfigureGlassPopupWindow()
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             // 宽对话框的透明留白仍在窗口内，保留点框外关闭。
             Box(Modifier.matchParentSize().pointerInput(onDismiss) {
@@ -198,6 +202,8 @@ fun ImageViewerDialog(
                     .fillMaxSize()
                     .pointerInput(Unit) { detectTapGestures { } }
                     .semantics { paneTitle = "贴图预览" },
+                color = glassPopupContainerColor(),
+                contentColor = colors.onSurface,
             ) {
                 Column(
                     modifier = Modifier.fillMaxSize().padding(14.dp),

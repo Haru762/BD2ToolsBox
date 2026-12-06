@@ -2,6 +2,7 @@ package com.bd2toolsbox.ui.screens
 
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,8 +47,8 @@ import com.bd2toolsbox.feature.cdk.CdkViewModel
 import com.bd2toolsbox.feature.cdk.resultLabel
 import com.bd2toolsbox.ui.components.GlassElevation
 import com.bd2toolsbox.ui.components.LiquidGlassCard
-import com.bd2toolsbox.ui.components.LiquidGlassIconButton
 import com.bd2toolsbox.ui.components.LiquidGlassPill
+import com.bd2toolsbox.ui.components.LocalGlassChromePadding
 import com.bd2toolsbox.ui.components.RedeemAccountResultRow
 import com.bd2toolsbox.ui.components.StatusBadge
 import com.bd2toolsbox.ui.components.StatusTone
@@ -170,10 +171,16 @@ fun CdkScreen(viewModel: CdkViewModel) {
     val pendingCount = state.pendingItems().size
     val busy = state.busy || manualRedeeming
     val hasAccounts = state.accounts.isNotEmpty()
+    val chromePadding = LocalGlassChromePadding.current
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = chromePadding.calculateTopPadding() + 10.dp,
+            bottom = chromePadding.calculateBottomPadding() + 16.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(key = "accounts") {
@@ -311,7 +318,7 @@ private fun NicknameCard(
     onRefresh: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    CdkCard(tint = scheme.primaryContainer.copy(alpha = 0.38f)) {
+    CdkCard(tint = scheme.primaryContainer.copy(alpha = 0.24f)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconTile(Icons.Default.Person, scheme.primaryContainer, scheme.onPrimaryContainer)
@@ -323,7 +330,7 @@ private fun NicknameCard(
                         color = scheme.onSurfaceVariant
                     )
                 }
-                LiquidGlassIconButton(onClick = onRefresh, enabled = !busy) {
+                IconButton(onClick = onRefresh, enabled = !busy) {
                     if (refreshing) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
@@ -349,27 +356,43 @@ private fun NicknameCard(
                     singleLine = true,
                     label = "游戏内昵称"
                 )
-                LiquidGlassPill(
+                FilledTonalButton(
                     onClick = onAddAccount,
+                    modifier = Modifier.height(46.dp),
                     enabled = !busy && newAccount.isNotBlank(),
-                    tint = scheme.secondaryContainer.copy(alpha = 0.65f)
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 16.dp)
                 ) { Text("添加", fontWeight = FontWeight.SemiBold, maxLines = 1) }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LiquidGlassPill(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
                     onClick = onRedeemAll,
+                    modifier = Modifier.weight(1f).height(44.dp),
                     enabled = !busy && accounts.isNotEmpty() && pendingCount > 0,
-                    active = true
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp)
                 ) {
                     if (batchRedeeming) {
                         RedeemProgress()
                     } else {
-                        Icon(Icons.Default.CardGiftcard, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Text("一键兑换可用码" + if (pendingCount > 0) " ($pendingCount)" else "",
-                            fontWeight = FontWeight.Bold)
+                        Text(
+                            "一键兑换可用码 ($pendingCount)",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
-                LiquidGlassPill(onClick = onShowHistory) { Text("兑换记录") }
+                OutlinedButton(
+                    onClick = onShowHistory,
+                    modifier = Modifier.height(44.dp),
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) { Text("兑换记录", maxLines = 1) }
             }
         }
     }
@@ -379,8 +402,10 @@ private fun NicknameCard(
 private fun AccountChip(name: String, enabled: Boolean, onRemove: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Row(
-        Modifier.liquidGlass(CircleShape, GlassElevation.Subtle, scheme.secondaryContainer.copy(alpha = 0.65f))
-            .padding(start = 12.dp),
+        Modifier.height(32.dp)
+            .background(scheme.secondaryContainer.copy(alpha = 0.65f), CircleShape)
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -391,13 +416,20 @@ private fun AccountChip(name: String, enabled: Boolean, onRemove: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 145.dp)
         )
-        LiquidGlassIconButton(onClick = onRemove, enabled = enabled, shape = CircleShape) {
+        IconButton(
+            onClick = onRemove,
+            modifier = Modifier.size(24.dp),
+            enabled = enabled,
+            colors = IconButtonDefaults.iconButtonColors(
+                containerColor = scheme.onSurface.copy(alpha = 0.08f),
+                contentColor = scheme.onSurfaceVariant
+            )
+        ) {
             Icon(Icons.Default.Close, contentDescription = "删除账号 $name", modifier = Modifier.size(15.dp))
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ManualRedeemCard(
     input: String,
@@ -409,7 +441,7 @@ private fun ManualRedeemCard(
     redeeming: Boolean
 ) {
     val scheme = MaterialTheme.colorScheme
-    CdkCard(tint = scheme.tertiaryContainer.copy(alpha = 0.24f)) {
+    CdkCard(tint = scheme.tertiaryContainer.copy(alpha = 0.18f)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconTile(Icons.Default.Edit, scheme.tertiaryContainer, scheme.onTertiaryContainer)
@@ -431,15 +463,23 @@ private fun ManualRedeemCard(
                 maxLines = 5,
                 label = "输入或粘贴兑换码"
             )
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                LiquidGlassPill(onClick = onPaste, enabled = !redeeming) { Text("粘贴") }
-                LiquidGlassPill(
+                TextButton(
+                    onClick = onPaste,
+                    modifier = Modifier.height(44.dp),
+                    enabled = !redeeming,
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) { Text("粘贴") }
+                Button(
                     onClick = onRedeem,
+                    modifier = Modifier.height(44.dp),
                     enabled = hasAccounts && input.isNotBlank() && !busy,
-                    active = true
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 16.dp)
                 ) {
                     if (redeeming) RedeemProgress() else Text("立即兑换", fontWeight = FontWeight.Bold)
                 }
@@ -459,39 +499,31 @@ private fun CdkGlassField(
     minLines: Int = 1,
     maxLines: Int = 1
 ) {
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(15.dp)
-    TextField(
+    val container = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.24f)
+    OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label) },
-        modifier = modifier.liquidGlass(shape, GlassElevation.Subtle, colors.surfaceContainerLow),
+        modifier = modifier,
         enabled = enabled,
         singleLine = singleLine,
         minLines = minLines,
         maxLines = maxLines,
-        shape = shape,
-        colors = TextFieldDefaults.colors(
-            focusedContainerColor = Color.Transparent,
-            unfocusedContainerColor = Color.Transparent,
-            disabledContainerColor = Color.Transparent,
-            focusedIndicatorColor = colors.primary.copy(alpha = 0.55f),
-            unfocusedIndicatorColor = Color.Transparent,
-            disabledIndicatorColor = Color.Transparent
+        shape = RoundedCornerShape(15.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = container,
+            unfocusedContainerColor = container
         )
     )
 }
 
 @Composable
 private fun IconTile(icon: ImageVector, color: Color, tint: Color, size: Dp = 36.dp) {
-    LiquidGlassCard(
-        modifier = Modifier.size(size),
-        shape = RoundedCornerShape(13.dp),
-        elevation = GlassElevation.Subtle,
-        tint = color,
-        contentColor = tint
+    Box(
+        modifier = Modifier.size(size).background(color, RoundedCornerShape(13.dp)),
+        contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.align(Alignment.Center).size(20.dp))
+        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = tint)
     }
 }
 
@@ -511,7 +543,7 @@ private fun CdkTicket(
     val settled = status == CdkCodeStatus.REDEEMED || status == CdkCodeStatus.TERMINAL_FAILURE
     val dimmed = settled || cdk.expired
     val accent = if (dimmed) scheme.surfaceContainerHigh else scheme.primaryContainer
-    CdkCard(cornerRadius = 20.dp, tint = accent.copy(alpha = if (dimmed) 0.2f else 0.4f)) {
+    CdkCard(cornerRadius = 20.dp, tint = accent.copy(alpha = if (dimmed) 0.1f else 0.24f)) {
         Column {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp),
@@ -524,19 +556,14 @@ private fun CdkTicket(
                     size = 42.dp
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    LiquidGlassPill(
-                        tint = accent,
-                        contentColor = if (dimmed) scheme.onSurfaceVariant else scheme.onPrimaryContainer,
-                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            cdk.code,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.5.sp
-                        )
-                    }
+                    Text(
+                        cdk.code,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.5.sp,
+                        color = if (dimmed) scheme.onSurfaceVariant else scheme.onSurface
+                    )
                     if (cdk.reward.isNotBlank()) {
                         Text(
                             cdk.reward,
@@ -572,8 +599,9 @@ private fun CdkTicket(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
                 ) {
-                    LiquidGlassPill(onClick = onCopy) {
+                    TextButton(onClick = onCopy) {
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text("复制")
                     }
                     if (!dimmed && hasAccounts) {
@@ -631,8 +659,10 @@ private fun CdkSettlementBadge(status: CdkCodeStatus) {
 
 @Composable
 private fun RedeemProgress() {
-    CircularProgressIndicator(Modifier.size(14.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
-    Text("兑换中…")
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(14.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+        Text("兑换中…", maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 private fun formatDate(epochSeconds: Long): String =

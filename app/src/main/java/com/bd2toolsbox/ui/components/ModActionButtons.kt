@@ -6,7 +6,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -31,7 +30,6 @@ fun ModActionButtons(
     previewEnabled: Boolean = true,
     previewDisabledReason: String? = null
 ) {
-    val colors = MaterialTheme.colorScheme
     Row(modifier = modifier) {
         val previewDescription = if (previewEnabled) {
             "预览"
@@ -41,9 +39,7 @@ fun ModActionButtons(
         LiquidGlassIconButton(
             onClick = onPreview,
             enabled = previewEnabled,
-            modifier = Modifier.semantics { contentDescription = previewDescription },
-            tint = if (previewEnabled) colors.secondaryContainer else colors.surface,
-            contentColor = if (previewEnabled) colors.onSecondaryContainer else colors.onSurfaceVariant
+            modifier = Modifier.semantics { contentDescription = previewDescription }
         ) {
             Icon(
                 Icons.Default.Visibility,
@@ -53,8 +49,7 @@ fun ModActionButtons(
         }
         LiquidGlassIconButton(
             onClick = onMore,
-            modifier = Modifier.semantics { contentDescription = "更多操作" },
-            tint = colors.surfaceContainerHigh.copy(alpha = 0.65f)
+            modifier = Modifier.semantics { contentDescription = "更多操作" }
         ) {
             Icon(
                 Icons.Default.MoreVert,

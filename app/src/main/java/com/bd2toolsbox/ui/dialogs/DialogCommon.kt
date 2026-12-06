@@ -3,7 +3,6 @@ package com.bd2toolsbox.ui.dialogs
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,10 +18,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -38,6 +33,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.bd2toolsbox.data.model.MoveState
+import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
+import com.bd2toolsbox.ui.components.glassCardContainerColor
+import com.bd2toolsbox.ui.components.glassPopupContainerColor
+import com.bd2toolsbox.ui.components.glassSpecularFinish
+import com.bd2toolsbox.ui.components.glassSpecularRim
 import com.bd2toolsbox.ui.viewmodel.MainViewModel
 
 private val glassDialogShape = RoundedCornerShape(28.dp)
@@ -45,53 +45,22 @@ private val moveCardShape = RoundedCornerShape(16.dp)
 private val manualCommandShape = RoundedCornerShape(12.dp)
 
 @Composable
-internal fun dialogContainerColor(): Color = MaterialTheme.colorScheme.surfaceContainerLow
+internal fun dialogContainerColor(): Color = glassPopupContainerColor()
 
-private fun glassRimBrush(colors: ColorScheme): Brush = Brush.linearGradient(
-    0f to lerp(colors.surfaceBright, colors.primary, 0.32f),
-    0.42f to colors.outlineVariant.copy(alpha = 0.56f),
-    0.74f to colors.outlineVariant.copy(alpha = 0.24f),
-    1f to colors.primary.copy(alpha = 0.42f)
-)
-
-private fun Modifier.glassRim(shape: Shape, colors: ColorScheme): Modifier =
-    border(1.dp, glassRimBrush(colors), shape)
-        .clip(shape)
-        .drawWithCache {
-            val highlight = lerp(colors.surfaceBright, colors.primary, 0.25f)
-            val inset = size.width * 0.14f
-            val thickness = 1.dp.toPx()
-            val top = 2.dp.toPx()
-            val catchlight = Brush.horizontalGradient(
-                0f to highlight.copy(alpha = 0f),
-                0.34f to highlight.copy(alpha = 0.8f),
-                1f to highlight.copy(alpha = 0f),
-                startX = inset,
-                endX = size.width - inset
-            )
-            onDrawWithContent {
-                drawContent()
-                if (size.width > 0f && size.height >= top + thickness) {
-                    drawRoundRect(
-                        brush = catchlight,
-                        topLeft = Offset(inset, top),
-                        size = Size(size.width - 2f * inset, thickness),
-                        cornerRadius = CornerRadius(thickness / 2f)
-                    )
-                }
-            }
-        }
+@Composable
+internal fun dialogPanelContainerColor(tint: Color = Color.Unspecified): Color =
+    glassCardContainerColor(MaterialTheme.colorScheme, tint)
 
 @Composable
 internal fun GlassSurface(
     modifier: Modifier = Modifier,
     shape: Shape = glassDialogShape,
-    color: Color = dialogContainerColor(),
+    color: Color = dialogPanelContainerColor(),
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     content: @Composable BoxScope.() -> Unit
 ) {
     Surface(
-        modifier = modifier.glassRim(shape, MaterialTheme.colorScheme),
+        modifier = modifier.glassSpecularFinish(shape, MaterialTheme.colorScheme),
         shape = shape,
         color = color,
         contentColor = contentColor
@@ -113,7 +82,8 @@ internal fun GlassDialog(
         modifier = modifier,
         properties = properties
     ) {
-        GlassSurface(content = content)
+        ConfigureGlassPopupWindow()
+        GlassSurface(color = dialogContainerColor(), content = content)
     }
 }
 
@@ -131,14 +101,18 @@ internal fun GlassAlertDialog(
     val colors = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismissRequest,
-        confirmButton = confirmButton,
-        modifier = modifier.glassRim(glassDialogShape, colors),
+        confirmButton = {
+            ConfigureGlassPopupWindow()
+            confirmButton()
+        },
+        modifier = modifier.glassSpecularFinish(glassDialogShape, colors),
         dismissButton = dismissButton,
         icon = icon,
         title = title,
         text = text,
         shape = glassDialogShape,
         containerColor = dialogContainerColor(),
+        tonalElevation = 0.dp,
         iconContentColor = colors.primary,
         titleContentColor = colors.onSurface,
         textContentColor = colors.onSurfaceVariant,
@@ -190,9 +164,9 @@ internal fun GlassSecondaryButton(
         modifier = modifier,
         enabled = enabled,
         shape = CircleShape,
-        colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.surface),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.onSurface.copy(alpha = 0.08f)),
         border = if (enabled) {
-            BorderStroke(1.dp, glassRimBrush(colors))
+            BorderStroke(1.dp, glassSpecularRim(colors))
         } else {
             BorderStroke(1.dp, colors.onSurface.copy(alpha = 0.12f))
         },

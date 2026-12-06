@@ -20,6 +20,7 @@ import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
  *   文案由调用方给，避免把「重试」按钮和「确定」混为一谈。
  *
  * 配色/文字全部走 [MaterialTheme] 语义色，明暗模式一致。
+ * [GlassAlertDialog] 在弹窗自己的窗口内设置背景模糊。
  */
 @Composable
 fun AppDialog(

@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -31,7 +32,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** 玻璃组件共用的背景层：默认极光色场，自定义壁纸仍保留主题遮罩。 */
+/** 玻璃组件共用的背景层：默认液态棱镜色场，自定义壁纸仍保留主题遮罩。 */
 @Composable
 fun WallpaperBackdrop(uri: Uri?, scrim: Float) {
     val colors = MaterialTheme.colorScheme
@@ -41,7 +42,7 @@ fun WallpaperBackdrop(uri: Uri?, scrim: Float) {
             .background(colors.background)
     ) {
         if (uri == null) {
-            AuroraMesh()
+            LiquidPrismMesh()
             return@Box
         }
 
@@ -63,7 +64,7 @@ fun WallpaperBackdrop(uri: Uri?, scrim: Float) {
 
         val wallpaper = image
         if (wallpaper == null) {
-            AuroraMesh()
+            LiquidPrismMesh()
         } else {
             Image(
                 bitmap = wallpaper,
@@ -71,36 +72,64 @@ fun WallpaperBackdrop(uri: Uri?, scrim: Float) {
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(colors.surfaceContainerLowest.copy(alpha = scrim.coerceIn(0f, 1f)))
-            )
+            val opticalScrim = scrim.coerceIn(0f, 1f) * 0.38f
+            if (opticalScrim > 0f) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(colors.surfaceContainerLowest.copy(alpha = opticalScrim))
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun AuroraMesh() {
+private fun LiquidPrismMesh() {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.luminance() < 0.5f
     Box(
         Modifier.fillMaxSize().drawWithCache {
-            val spread = maxOf(size.width, size.height * 0.68f).coerceAtLeast(1f)
-            fun orb(tint: Color, x: Float, y: Float, radius: Float) = Brush.radialGradient(
-                0f to tint,
-                0.44f to tint.copy(alpha = tint.alpha * 0.54f),
+            val spread = maxOf(size.width, size.height * 0.72f).coerceAtLeast(1f)
+            val azure = lerp(colors.primary, Color(0xFF12D6FF), 0.74f)
+            val rose = lerp(colors.tertiary, Color(0xFFFF379B), 0.74f)
+            fun bloom(tint: Color, x: Float, y: Float, radius: Float, alpha: Float) = Brush.radialGradient(
+                0f to tint.copy(alpha = alpha),
+                0.32f to tint.copy(alpha = alpha * 0.80f),
+                0.68f to tint.copy(alpha = alpha * 0.26f),
                 1f to tint.copy(alpha = 0f),
                 center = Offset(size.width * x, size.height * y),
                 radius = spread * radius
             )
-            val aurora = listOf(
-                orb(colors.primary.copy(alpha = if (dark) 0.28f else 0.20f), 0.04f, 0.09f, 0.74f),
-                orb(colors.tertiary.copy(alpha = if (dark) 0.22f else 0.17f), 0.98f, 0.25f, 0.70f),
-                orb(colors.secondaryContainer.copy(alpha = if (dark) 0.38f else 0.59f), 0.03f, 0.56f, 0.66f),
-                orb(colors.primaryContainer.copy(alpha = if (dark) 0.42f else 0.61f), 0.59f, 0.98f, 0.78f)
+            val blooms = listOf(
+                bloom(colors.primary, 0.10f, 0.10f, 0.63f, if (dark) 0.62f else 0.44f),
+                bloom(azure, 0.94f, 0.35f, 0.58f, if (dark) 0.58f else 0.42f),
+                bloom(colors.tertiary, 0.05f, 0.65f, 0.61f, if (dark) 0.52f else 0.40f),
+                bloom(rose, 0.85f, 0.94f, 0.66f, if (dark) 0.60f else 0.43f)
             )
-            onDrawBehind { aurora.forEach { drawRect(it) } }
+
+            // A single diagonal gradient keeps both soft silk bands in one draw pass.
+            val midpoint = Offset(size.width * 0.50f, size.height * 0.50f)
+            val diagonal = Offset(spread * 0.68f, spread * 0.50f)
+            val glint = if (dark) 0.24f else 0.19f
+            val ribbons = Brush.linearGradient(
+                0.12f to azure.copy(alpha = 0f),
+                0.27f to azure.copy(alpha = glint * 0.48f),
+                0.34f to lerp(azure, Color.White, 0.55f).copy(alpha = glint),
+                0.39f to azure.copy(alpha = glint * 0.30f),
+                0.49f to azure.copy(alpha = 0f),
+                0.54f to rose.copy(alpha = 0f),
+                0.63f to rose.copy(alpha = glint * 0.55f),
+                0.68f to lerp(rose, Color.White, 0.55f).copy(alpha = glint),
+                0.72f to rose.copy(alpha = glint * 0.36f),
+                0.88f to rose.copy(alpha = 0f),
+                start = midpoint - diagonal,
+                end = midpoint + diagonal
+            )
+            onDrawBehind {
+                blooms.forEach { drawRect(it) }
+                drawRect(ribbons)
+            }
         }
     )
 }

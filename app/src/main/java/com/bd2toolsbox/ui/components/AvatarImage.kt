@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -135,14 +136,14 @@ private fun AvatarFrame(
     fallbackText: String?,
     modifier: Modifier = Modifier
 ) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val frame = if (image != null) {
+        Modifier.clip(shape)
+    } else {
+        Modifier.liquidGlass(shape = shape, elevation = GlassElevation.Subtle)
+    }
     Box(
-        modifier = modifier
-            .size(size)
-            .liquidGlass(
-                shape = RoundedCornerShape(cornerRadius),
-                elevation = GlassElevation.Subtle,
-                tint = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
-            ),
+        modifier = modifier.size(size).then(frame),
         contentAlignment = Alignment.Center
     ) {
         when {

@@ -7,7 +7,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,10 +18,14 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -38,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
@@ -47,10 +52,11 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.Badge
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -59,13 +65,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,11 +82,13 @@ import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.PreviewState
 import com.bd2toolsbox.feature.cdk.CdkViewModel
 import com.bd2toolsbox.feature.update.UpdateViewModel
+import com.bd2toolsbox.ui.components.GlassBackdropHost
 import com.bd2toolsbox.ui.components.GlassElevation
 import com.bd2toolsbox.ui.components.LiquidGlassCard
 import com.bd2toolsbox.ui.components.LiquidGlassDropdownMenu
 import com.bd2toolsbox.ui.components.LiquidGlassIconButton
 import com.bd2toolsbox.ui.components.LiquidGlassPill
+import com.bd2toolsbox.ui.components.LocalGlassChromePadding
 import com.bd2toolsbox.ui.components.RecoveryBanner
 import com.bd2toolsbox.ui.components.TaskProgressPanel
 import com.bd2toolsbox.ui.components.WallpaperBackdrop
@@ -104,7 +113,7 @@ import com.bd2toolsbox.utils.SafManager
 /**
  * 根 UI 装配（T33）。
  *
- * 从 `MainActivity` 搬出来的那一大块：主题、壁纸背景层、Scaffold、三个顶层页面
+ * 从 `MainActivity` 搬出来的那一大块：主题、壁纸背景层、三个顶层页面
  * 与全部弹层。**它只做装配** —— 业务状态都在 ViewModel，路由状态在
  * [TopLevelNavState]，需要 Android 系统的动作通过 [AppSystemHandoffs] 回调出去。
  *
@@ -149,11 +158,6 @@ fun AppRoot(
                 theme = appTheme
                 // 主题语义色仍然不透明，透明度由壁纸与玻璃组件各自管理。
             ) {
-                // 壁纸铺在所有内容之下。放在 Theme 之内是为了拿到 colorScheme
-                // 算遮罩色 —— 遮罩必须跟着配色走，否则换了主题色壁纸上会压着一层
-                // 不搭的灰。
-                WallpaperBackdrop(uri = wallpaperUri, scrim = wallpaperScrim)
-
                 var uninstallConfirmationTarget by remember { mutableStateOf<String?>(null) }
                 var removeModTarget by remember { mutableStateOf<ModInfo?>(null) }
                 var removeSkinTarget by remember { mutableStateOf<SkinEntry?>(null) }
@@ -238,8 +242,7 @@ fun AppRoot(
                 val modSourceDirs by viewModel.modSourceDirs.collectAsStateWithLifecycle()
                 val pcExclusiveActiveCount by viewModel.pcExclusiveActiveCount.collectAsStateWithLifecycle()
 
-                // T43：进行中任务的「收起」开关与进度源。声明在 Scaffold **之前** ——
-                // 内容区顶部的重开横幅（Scaffold 的 content lambda 里）要看得见它们。
+                // T43：进行中任务的「收起」开关与进度源，供弹窗和重开横幅共用。
                 val prepackProgress by viewModel.prepackProgress.collectAsStateWithLifecycle()
                 val previewState by viewModel.previewState.collectAsStateWithLifecycle()
                 val bundleScanState by viewModel.bundleScanState.collectAsStateWithLifecycle()
@@ -257,181 +260,204 @@ fun AppRoot(
                 val recovery by viewModel.recoveryDispositions.collectAsStateWithLifecycle()
                 var recoveryDismissed by rememberSaveable { mutableStateOf(false) }
 
-                Scaffold(
-                    containerColor = Color.Transparent,
-                    contentColor = MaterialTheme.colorScheme.onBackground,
-                    contentWindowInsets = WindowInsets.safeDrawing,
-                    topBar = {
-                        if (!hidePrimaryChrome) AppTopBar {
-                            when (nav.tab) {
-                                TopLevelTab.GUIDES -> PageTopBar(
-                                    title = "Wiki",
-                                    subtitle = "来自 GameKee 棕色尘埃2分区",
-                                    onSettings = openSettings
-                                )
-                                TopLevelTab.CDK -> PageTopBar(
-                                    title = "兑换码",
-                                    subtitle = "来自 GameKee · 兑换奖励直发游戏邮箱",
-                                    onSettings = openSettings
-                                )
-                                TopLevelTab.MODS -> ModsTopBar(
-                                    viewModel = viewModel,
-                                    searchQuery = searchQuery,
-                                    byCharacter = byCharacter,
-                                    onViewChange = { byCharacter = it },
-                                    onSettings = openSettings
-                                ) {
-                                    ModFolderMenu(
-                                        directoryCount = modSourceDirs.size,
-                                        onAdd = { modSourceDirLauncher.launch(Unit) },
-                                        onManage = { showDirsManage = true },
-                                        onRescan = { viewModel.rescanAllModSources() }
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    bottomBar = {
-                        if (!hidePrimaryChrome) AppBottomBar(nav)
-                    }
-                    ) { padding ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(padding)
-                                .consumeWindowInsets(padding)
-                                // T46：软键盘弹出时把内容顶上去，否则底部的
-                                // 「添加账号」「提交」这类输入与按钮会被键盘盖住。
-                                // 用 imePadding 而不是 adjustResize：本 Activity 是
-                                // edge-to-edge，窗口不会自己缩，得由 insets 驱动。
-                                .imePadding()
-                        ) {
-                            val scan = bundleScanState as? BundleScanState.Scanning
-                            val hiddenTaskTitle = when {
-                                bundleScanHidden && scan != null ->
-                                    if (scan.totalCount > 0 && scan.currentIndex >= 0) {
-                                        "正在建立文件索引 (${scan.currentIndex + 1}/${scan.totalCount})"
-                                    } else "正在建立文件索引"
-                                prepackHidden && prepackProgress != null -> "预解包进行中"
-                                previewHidden && previewState is PreviewState.Preparing -> "预览准备中"
-                                else -> null
-                            }
-                            if (!hidePrimaryChrome && !recoveryDismissed) {
-                                RecoveryBanner(
-                                    dispositions = recovery,
-                                    onDismiss = { recoveryDismissed = true },
-                                    // T25：正文一直让用户去用「核对并修复记录」，此前却没有入口。
-                                    // 不在点击瞬间把 recoveryDismissed 置 true：修复成功后
-                                    // recoveryDispositions 清空横幅会自然消失；若因未启动 Shizuku
-                                    // 等原因失败，保留横幅以便用户启动 Shizuku 后再次点击。
-                                    onReconcile = {
-                                        viewModel.reconcilePendingInstalls()
-                                    }
-                                )
-                            }
-                            if (!hidePrimaryChrome && hiddenTaskTitle != null) {
-                                TaskProgressPanel(
-                                    title = hiddenTaskTitle,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                    collapsed = true,
-                                    onToggleCollapse = {
-                                        bundleScanHidden = false
-                                        prepackHidden = false
-                                        previewHidden = false
-                                    }
-                                )
-                            }
-                            when (nav.tab) {
-                                TopLevelTab.GUIDES -> GuideScreen(guideViewModel)
-                                TopLevelTab.CDK -> CdkScreen(cdkViewModel)
-                                TopLevelTab.MODS -> Column(modifier = Modifier.fillMaxSize()) {
-                                    val allMods by viewModel.modsList.collectAsStateWithLifecycle()
+                var topChromeHeightPx by remember { mutableIntStateOf(0) }
+                var bottomChromeHeightPx by remember { mutableIntStateOf(0) }
+                val safeDrawing = WindowInsets.safeDrawing
+                val safePadding = safeDrawing.asPaddingValues()
+                val ime = WindowInsets.ime
+                val density = LocalDensity.current
+                val chromePadding = if (hidePrimaryChrome) safePadding else remember(safePadding, density, ime) {
+                    object : PaddingValues by PaddingValues(0.dp) {
+                        override fun calculateTopPadding() =
+                            maxOf(safePadding.calculateTopPadding(), with(density) { topChromeHeightPx.toDp() })
 
-                                    // 左右滑切换 按角色 ↔ 全部：HorizontalPager 自带平滑翻页
-                                    // 动画 + 手势，跟引导页同一套组件。0=按角色 1=全部。
-                                    val pagerState = rememberPagerState(
-                                        initialPage = if (byCharacter) 0 else 1,
-                                        pageCount = { 2 }
-                                    )
-                                    // 页面滑完同步 byCharacter（分段控件的高亮跟着走）
-                                    LaunchedEffect(pagerState.currentPage) {
-                                        byCharacter = pagerState.currentPage == 0
-                                    }
-                                    // 点分段控件时驱动 pager 滑过去（动画）
-                                    LaunchedEffect(byCharacter) {
-                                        val target = if (byCharacter) 0 else 1
-                                        if (pagerState.currentPage != target) {
-                                            pagerState.animateScrollToPage(target)
+                        // The scene already ends above the keyboard when it is open.
+                        override fun calculateBottomPadding() = with(density) {
+                            val bottom = maxOf(safePadding.calculateBottomPadding(), bottomChromeHeightPx.toDp())
+                            (bottom - ime.getBottom(this).toDp()).coerceAtLeast(0.dp)
+                        }
+                    }
+                }
+
+                CompositionLocalProvider(
+                    LocalGlassChromePadding provides chromePadding,
+                    LocalContentColor provides MaterialTheme.colorScheme.onBackground
+                ) {
+                    GlassBackdropHost(
+                        modifier = Modifier.fillMaxSize(),
+                        wallpaper = { WallpaperBackdrop(uri = wallpaperUri, scrim = wallpaperScrim) },
+                        scene = {
+                            val sceneInsets = if (hidePrimaryChrome) Modifier else Modifier
+                                .windowInsetsPadding(safeDrawing.only(WindowInsetsSides.Horizontal))
+                                .imePadding()
+                            Box(Modifier.fillMaxSize().then(sceneInsets).consumeWindowInsets(chromePadding)) {
+                                when (nav.tab) {
+                                    TopLevelTab.GUIDES -> GuideScreen(guideViewModel, onOpenSettings = openSettings)
+                                    TopLevelTab.CDK -> CdkScreen(cdkViewModel)
+                                    TopLevelTab.MODS -> Column(modifier = Modifier.fillMaxSize()) {
+                                        val allMods by viewModel.modsList.collectAsStateWithLifecycle()
+
+                                        // 左右滑切换 按角色 ↔ 全部：HorizontalPager 自带平滑翻页
+                                        // 动画 + 手势，跟引导页同一套组件。0=按角色 1=全部。
+                                        val pagerState = rememberPagerState(
+                                            initialPage = if (byCharacter) 0 else 1,
+                                            pageCount = { 2 }
+                                        )
+                                        // 页面滑完同步 byCharacter（分段控件的高亮跟着走）
+                                        LaunchedEffect(pagerState.currentPage) {
+                                            byCharacter = pagerState.currentPage == 0
                                         }
-                                    }
-                                    HorizontalPager(
-                                        state = pagerState,
-                                        modifier = Modifier.fillMaxSize()
-                                    ) { page ->
-                                    if (page == 0) {
-                                        val characters by viewModel.allCharacterNames.collectAsStateWithLifecycle()
-                                        val npcCharacters by viewModel.npcCharacterNames.collectAsStateWithLifecycle()
-                                        val avatarSyncFailed by viewModel.avatarSyncFailed.collectAsStateWithLifecycle()
-                                        val entries = remember(characters, npcCharacters, allMods) {
-                                            buildCharacterEntries(characters, npcCharacters, allMods)
+                                        // 点分段控件时驱动 pager 滑过去（动画）
+                                        LaunchedEffect(byCharacter) {
+                                            val target = if (byCharacter) 0 else 1
+                                            if (pagerState.currentPage != target) {
+                                                pagerState.animateScrollToPage(target)
+                                            }
                                         }
-                                        val costumeNames = remember(allMods) {
-                                            buildMap<String, MutableSet<String>> {
-                                                allMods.forEach { mod ->
-                                                    val name = mod.character.trim()
-                                                    if (mod.costume.isNotBlank()) {
-                                                        getOrPut(name) { mutableSetOf() }.add(mod.costume)
+                                        HorizontalPager(
+                                            state = pagerState,
+                                            modifier = Modifier.fillMaxSize()
+                                        ) { page ->
+                                            if (page == 0) {
+                                                val characters by viewModel.allCharacterNames.collectAsStateWithLifecycle()
+                                                val npcCharacters by viewModel.npcCharacterNames.collectAsStateWithLifecycle()
+                                                val avatarSyncFailed by viewModel.avatarSyncFailed.collectAsStateWithLifecycle()
+                                                val entries = remember(characters, npcCharacters, allMods) {
+                                                    buildCharacterEntries(characters, npcCharacters, allMods)
+                                                }
+                                                val costumeNames = remember(allMods) {
+                                                    buildMap<String, MutableSet<String>> {
+                                                        allMods.forEach { mod ->
+                                                            val name = mod.character.trim()
+                                                            if (mod.costume.isNotBlank()) {
+                                                                getOrPut(name) { mutableSetOf() }.add(mod.costume)
+                                                            }
+                                                        }
                                                     }
                                                 }
+                                                CharacterScreen(
+                                                    entries = entries,
+                                                    filter = CharacterFilter.ALL,
+                                                    onPickCharacter = { openedCharacter = it },
+                                                    searchQuery = searchQuery,
+                                                    costumeNamesByCharacter = costumeNames,
+                                                    avatarSyncFailed = avatarSyncFailed,
+                                                    onRetryAvatarSync = { viewModel.retryAvatarSync() },
+                                                    onOpenPcExclusive = null
+                                                )
+                                            } else {  // page == 1，全部视图
+                                                // T28：Route 负责采集与装配，Screen 只读 state + 发 events。
+                                                ModRoute(
+                                                    viewModel = viewModel,
+                                                    // 不按加工阶段过滤：两类混排，与「按角色」视图口径一致
+                                                    kindFilter = null,
+                                                    onSelectModSource = { modSourceDirLauncher.launch(Unit) },
+                                                    onUninstallRequest = { hash -> uninstallConfirmationTarget = hash },
+                                                    onRemoveModRequest = { mod ->
+                                                        removeSkinTarget = null
+                                                        removeModTarget = mod
+                                                    },
+                                                    onRenameRequest = { mod -> renameTarget = mod },
+                                                    onDeleteFolderRequest = { mod -> deleteFolderTarget = mod },
+                                                    onInstallConverted = { mods ->
+                                                        // 转换/装入现在挂在前台服务上（防止放着不管被系统回收），
+                                                        // 前台服务要有通知才看得见进度，所以这里顺手请求一次。
+                                                        // 拒绝也不拦：任务照跑，只是通知栏里看不到。
+                                                        ensureNotificationPermission()
+                                                        viewModel.installConvertedBundles(context, mods)
+                                                    },
+                                                    onRequestNotification = { ensureNotificationPermission() },
+                                                    onBackupManageRequest = {
+                                                        viewModel.refreshBackupUsage()
+                                                        showBackupManage = true
+                                                    }
+                                                )
                                             }
                                         }
-                                        CharacterScreen(
-                                            entries = entries,
-                                            filter = CharacterFilter.ALL,
-                                            onPickCharacter = { openedCharacter = it },
-                                            searchQuery = searchQuery,
-                                            costumeNamesByCharacter = costumeNames,
-                                            avatarSyncFailed = avatarSyncFailed,
-                                            onRetryAvatarSync = { viewModel.retryAvatarSync() },
-                                            pcExclusiveActiveCount = pcExclusiveActiveCount,
-                                            onOpenPcExclusive = {
-                                                ensureNotificationPermission()
-                                                viewModel.openPcExclusiveDialog()
-                                            }
-                                        )
-                                    } else {  // page == 1，全部视图
-                                        // T28：Route 负责采集与装配，Screen 只读 state + 发 events。
-                                        ModRoute(
-                                            viewModel = viewModel,
-                                            // 不按加工阶段过滤：两类混排，与「按角色」视图口径一致
-                                            kindFilter = null,
-                                            onSelectModSource = { modSourceDirLauncher.launch(Unit) },
-                                            onUninstallRequest = { hash -> uninstallConfirmationTarget = hash },
-                                            onRemoveModRequest = { mod ->
-                                                removeSkinTarget = null
-                                                removeModTarget = mod
-                                            },
-                                            onRenameRequest = { mod -> renameTarget = mod },
-                                            onDeleteFolderRequest = { mod -> deleteFolderTarget = mod },
-                                            onInstallConverted = { mods ->
-                                                // 转换/装入现在挂在前台服务上（防止放着不管被系统回收），
-                                                // 前台服务要有通知才看得见进度，所以这里顺手请求一次。
-                                                // 拒绝也不拦：任务照跑，只是通知栏里看不到。
-                                                ensureNotificationPermission()
-                                                viewModel.installConvertedBundles(context, mods)
-                                            },
-                                            onRequestNotification = { ensureNotificationPermission() },
-                                            onBackupManageRequest = {
-                                                viewModel.refreshBackupUsage()
-                                                showBackupManage = true
-                                            }
-                                        )
-                                    }
                                     }
                                 }
                             }
+                        },
+                        overlays = {
+                            if (!hidePrimaryChrome) {
+                                Column(
+                                    Modifier.align(Alignment.TopCenter)
+                                        .fillMaxWidth()
+                                        .onSizeChanged { topChromeHeightPx = it.height }
+                                        .windowInsetsPadding(
+                                            WindowInsets.safeDrawing.only(
+                                                WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                                            )
+                                        )
+                                ) {
+                                    when (nav.tab) {
+                                        TopLevelTab.GUIDES -> Unit // GuideScreen owns its browse header.
+                                        TopLevelTab.CDK -> AppTopBar { PageTopBar(onSettings = openSettings) }
+                                        TopLevelTab.MODS -> AppTopBar {
+                                            ModsTopBar(
+                                                viewModel = viewModel,
+                                                searchQuery = searchQuery,
+                                                byCharacter = byCharacter,
+                                                onViewChange = { byCharacter = it },
+                                                onSettings = openSettings,
+                                                directoryCount = modSourceDirs.size,
+                                                onAddFolder = { modSourceDirLauncher.launch(Unit) },
+                                                onManageFolders = { showDirsManage = true },
+                                                onRescan = { viewModel.rescanAllModSources() },
+                                                pcExclusiveActiveCount = pcExclusiveActiveCount,
+                                                onOpenPcExclusive = {
+                                                    ensureNotificationPermission()
+                                                    viewModel.openPcExclusiveDialog()
+                                                }
+                                            )
+                                        }
+                                    }
+
+                                    if (!recoveryDismissed) {
+                                        RecoveryBanner(
+                                            dispositions = recovery,
+                                            onDismiss = { recoveryDismissed = true },
+                                            // T25：正文一直让用户去用「核对并修复记录」，此前却没有入口。
+                                            // 不在点击瞬间把 recoveryDismissed 置 true：修复成功后
+                                            // recoveryDispositions 清空横幅会自然消失；若因未启动 Shizuku
+                                            // 等原因失败，保留横幅以便用户启动 Shizuku 后再次点击。
+                                            onReconcile = {
+                                                viewModel.reconcilePendingInstalls()
+                                            }
+                                        )
+                                    }
+                                    val scan = bundleScanState as? BundleScanState.Scanning
+                                    val hiddenTaskTitle = when {
+                                        bundleScanHidden && scan != null ->
+                                            if (scan.totalCount > 0 && scan.currentIndex >= 0) {
+                                                "正在建立文件索引 (${scan.currentIndex + 1}/${scan.totalCount})"
+                                            } else "正在建立文件索引"
+                                        prepackHidden && prepackProgress != null -> "预解包进行中"
+                                        previewHidden && previewState is PreviewState.Preparing -> "预览准备中"
+                                        else -> null
+                                    }
+                                    if (hiddenTaskTitle != null) {
+                                        TaskProgressPanel(
+                                            title = hiddenTaskTitle,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                            collapsed = true,
+                                            onToggleCollapse = {
+                                                bundleScanHidden = false
+                                                prepackHidden = false
+                                                previewHidden = false
+                                            }
+                                        )
+                                    }
+                                }
+                                AppBottomBar(
+                                    nav = nav,
+                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                        .onSizeChanged { bottomChromeHeightPx = it.height }
+                                )
+                            }
                         }
-                    }
+                    )
+                }
 
                 // 角色卡片
                 openedCharacter?.let { name ->
@@ -795,12 +821,9 @@ fun AppRoot(
 @Composable
 private fun AppTopBar(content: @Composable () -> Unit) {
     LiquidGlassCard(
-        modifier = Modifier.fillMaxWidth()
-            .windowInsetsPadding(
-                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-            )
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        tint = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.6f)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(22.dp),
+        elevation = GlassElevation.Floating
     ) {
         Box(Modifier.padding(horizontal = 6.dp)) {
             content()
@@ -811,33 +834,26 @@ private fun AppTopBar(content: @Composable () -> Unit) {
 @Composable
 private fun TopBarRow(content: @Composable RowScope.() -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+        modifier = Modifier.fillMaxWidth().height(50.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content
     )
 }
 
 @Composable
-private fun PageTopBar(
-    title: String,
-    subtitle: String,
-    onSettings: () -> Unit
-) {
+private fun PageTopBar(onSettings: () -> Unit) {
     TopBarRow {
-        Column(
-            modifier = Modifier.weight(1f).padding(
-                start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp
-            )
-        ) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+        Text(
+            "兑换码",
+            modifier = Modifier.padding(start = 8.dp, end = 8.dp),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+        LiquidGlassPill(contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
+            Text("自动兑换", style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
+        Spacer(Modifier.weight(1f))
         SettingsGear(onSettings)
     }
 }
@@ -845,35 +861,53 @@ private fun PageTopBar(
 @Composable
 private fun ModFolderMenu(
     directoryCount: Int,
+    unverifiedCount: Int,
     onAdd: () -> Unit,
     onManage: () -> Unit,
-    onRescan: () -> Unit
+    onRescan: () -> Unit,
+    onRetryValidation: () -> Unit
 ) {
     val hasDirectories = directoryCount > 0
-    var expanded by remember(hasDirectories) { mutableStateOf(false) }
+    val hasUnverified = unverifiedCount > 0
+    var expanded by remember(hasDirectories, hasUnverified) { mutableStateOf(false) }
     Box {
         ToolbarButton(
             icon = Icons.Default.FolderOpen,
             label = "mod 文件夹",
             active = expanded,
-            onClick = { if (hasDirectories) expanded = true else onAdd() }
+            onClick = { if (hasDirectories || hasUnverified) expanded = true else onAdd() }
         )
+        if (hasUnverified) {
+            Badge(
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp),
+                containerColor = MaterialTheme.colorScheme.tertiary
+            )
+        }
         LiquidGlassDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text("添加 Mod 文件夹") },
                 leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
                 onClick = { expanded = false; onAdd() }
             )
-            DropdownMenuItem(
-                text = { Text("管理文件夹（$directoryCount）") },
-                leadingIcon = { Icon(Icons.Default.Tune, null) },
-                onClick = { expanded = false; onManage() }
-            )
-            DropdownMenuItem(
-                text = { Text("重新扫描目录") },
-                leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                onClick = { expanded = false; onRescan() }
-            )
+            if (hasDirectories) {
+                DropdownMenuItem(
+                    text = { Text("管理文件夹（$directoryCount）") },
+                    leadingIcon = { Icon(Icons.Default.Tune, null) },
+                    onClick = { expanded = false; onManage() }
+                )
+                DropdownMenuItem(
+                    text = { Text("重新扫描目录") },
+                    leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                    onClick = { expanded = false; onRescan() }
+                )
+            }
+            if (hasUnverified) {
+                DropdownMenuItem(
+                    text = { Text("重试联网校验（$unverifiedCount）") },
+                    leadingIcon = { Icon(Icons.Default.WifiOff, null) },
+                    onClick = { expanded = false; onRetryValidation() }
+                )
+            }
         }
     }
 }
@@ -885,55 +919,41 @@ private fun ModsTopBar(
     byCharacter: Boolean,
     onViewChange: (Boolean) -> Unit,
     onSettings: () -> Unit,
-    folderMenu: @Composable () -> Unit
+    directoryCount: Int,
+    onAddFolder: () -> Unit,
+    onManageFolders: () -> Unit,
+    onRescan: () -> Unit,
+    pcExclusiveActiveCount: Int,
+    onOpenPcExclusive: () -> Unit
 ) {
     val searchActive by viewModel.isSearchActive.collectAsStateWithLifecycle()
     val unverifiedCount by viewModel.unverifiedModCount.collectAsStateWithLifecycle()
-    val offlineLabel = if (unverifiedCount > 999) "999+" else unverifiedCount.toString()
 
     BoxWithConstraints {
         val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val offlineWidth = if (unverifiedCount > 0) {
-            maxOf(48.dp, 36.dp + 8.dp * (offlineLabel.length * fontScale))
-        } else 0.dp
-        val switchWidth = 44.dp + 68.dp * fontScale
-        val buttonsWidth = 48.dp * 3
-        val inlineOffline = maxWidth >= buttonsWidth + offlineWidth
-        val inlineSwitch = maxWidth >= buttonsWidth + offlineWidth + switchWidth
+        val showPcLabel = maxWidth >= 196.dp + 120.dp * fontScale
 
         Column(Modifier.fillMaxWidth()) {
             TopBarRow {
-                folderMenu()
-                if (unverifiedCount > 0 && inlineOffline) {
-                    OfflineValidationPill(unverifiedCount, offlineLabel) {
-                        viewModel.retryCatalogValidation()
-                    }
-                }
+                ModFolderMenu(
+                    directoryCount = directoryCount,
+                    unverifiedCount = unverifiedCount,
+                    onAdd = onAddFolder,
+                    onManage = onManageFolders,
+                    onRescan = onRescan,
+                    onRetryValidation = viewModel::retryCatalogValidation
+                )
                 ToolbarButton(
                     icon = if (searchActive) Icons.Default.Close else Icons.Default.Search,
                     label = if (searchActive) "收起搜索" else "搜索",
                     active = searchActive,
                     onClick = { viewModel.setSearchActive(!searchActive) }
                 )
-                Spacer(Modifier.weight(1f))
-                if (inlineSwitch) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                     ModsViewSwitch(byCharacter, onViewChange)
                 }
+                PcExclusiveAction(pcExclusiveActiveCount, showPcLabel, onOpenPcExclusive)
                 SettingsGear(onSettings)
-            }
-            if (!inlineSwitch) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (unverifiedCount > 0 && !inlineOffline) {
-                        OfflineValidationPill(unverifiedCount, offlineLabel) {
-                            viewModel.retryCatalogValidation()
-                        }
-                    }
-                    ModsViewSwitch(byCharacter, onViewChange)
-                }
             }
             if (searchActive) {
                 ModSearchField(
@@ -948,20 +968,38 @@ private fun ModsTopBar(
 }
 
 @Composable
-private fun OfflineValidationPill(count: Int, label: String, onRetry: () -> Unit) {
+private fun PcExclusiveAction(activeCount: Int, showLabel: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    LiquidGlassPill(
-        tint = colors.tertiaryContainer,
-        contentColor = colors.onTertiaryContainer,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-        onClick = onRetry
-    ) {
-        Icon(
-            Icons.Default.WifiOff,
-            contentDescription = "$count 个 mod 未联网校验，点按重试",
-            modifier = Modifier.size(14.dp)
-        )
-        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    if (showLabel && activeCount == 0) {
+        LiquidGlassPill(active = true, contentColor = colors.primary, onClick = onClick) {
+            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text("PC独占", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        }
+    } else {
+        Box {
+            LiquidGlassIconButton(
+                onClick = onClick,
+                modifier = Modifier.size(44.dp),
+                shape = CircleShape,
+                active = true,
+                contentColor = colors.primary
+            ) {
+                Icon(
+                    Icons.Default.AutoAwesome,
+                    contentDescription = if (activeCount > 0) "PC独占，已生效 $activeCount" else "PC独占",
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            if (activeCount > 0) {
+                Badge(
+                    modifier = Modifier.align(Alignment.TopEnd).clearAndSetSemantics {},
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary
+                ) {
+                    Text(if (activeCount > 99) "99+" else activeCount.toString())
+                }
+            }
+        }
     }
 }
 
@@ -1010,9 +1048,13 @@ private fun ModSearchField(
 
 @Composable
 private fun ModsViewSwitch(byCharacter: Boolean, onViewChange: (Boolean) -> Unit) {
-    LiquidGlassCard(shape = CircleShape, elevation = GlassElevation.Subtle) {
+    Box {
+        Box(
+            Modifier.matchParentSize().padding(vertical = 5.dp)
+                .liquidGlass(CircleShape, GlassElevation.Subtle)
+        )
         Row(
-            modifier = Modifier.selectableGroup().padding(horizontal = 3.dp),
+            modifier = Modifier.selectableGroup().padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ModsViewOption("按角色", selected = byCharacter, onClick = { onViewChange(true) })
@@ -1026,15 +1068,15 @@ private fun ModsViewOption(label: String, selected: Boolean, onClick: () -> Unit
     val colors = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
-            .widthIn(min = 48.dp).heightIn(min = 48.dp)
+            .widthIn(min = 44.dp).height(44.dp)
             .clip(CircleShape)
             .selectable(selected = selected, onClick = onClick, role = Role.Tab),
         contentAlignment = Alignment.Center
     ) {
-        ActiveGlassPlate(selected, Modifier.matchParentSize().padding(horizontal = 1.dp, vertical = 5.dp))
+        ActiveGlassPlate(selected, Modifier.matchParentSize().padding(horizontal = 1.dp, vertical = 6.dp))
         Text(
             label,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 7.dp),
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
@@ -1046,18 +1088,16 @@ private fun ModsViewOption(label: String, selected: Boolean, onClick: () -> Unit
 
 @Composable
 private fun ActiveGlassPlate(selected: Boolean, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
-    val tint by animateColorAsState(
-        if (selected) colors.primaryContainer else colors.surfaceContainerLow.copy(alpha = 0f),
+    val reveal by animateFloatAsState(
+        if (selected) 1f else 0f,
         label = "glassSelection"
     )
-    if (tint.alpha > 0f) {
+    if (selected || reveal > 0f) {
         Box(
-            modifier.graphicsLayer { alpha = tint.alpha }
+            modifier.graphicsLayer { alpha = reveal }
                 .liquidGlass(
                     shape = CircleShape,
                     elevation = GlassElevation.Subtle,
-                    tint = tint.copy(alpha = 0.82f),
                     active = true
                 )
         )
@@ -1071,7 +1111,12 @@ private fun ToolbarButton(
     active: Boolean = false,
     onClick: () -> Unit
 ) {
-    LiquidGlassIconButton(onClick = onClick, active = active) {
+    LiquidGlassIconButton(
+        onClick = onClick,
+        modifier = Modifier.size(44.dp),
+        shape = CircleShape,
+        active = active
+    ) {
         Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp))
     }
 }
@@ -1082,22 +1127,22 @@ internal fun SettingsGear(onClick: () -> Unit = {}) {
 }
 
 @Composable
-private fun AppBottomBar(nav: TopLevelNavState) {
+private fun AppBottomBar(nav: TopLevelNavState, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Box(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .windowInsetsPadding(
                 WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
             )
-            .padding(horizontal = 24.dp, vertical = 8.dp),
+            .padding(horizontal = 32.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         LiquidGlassCard(
-            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(min = 62.dp),
-            shape = RoundedCornerShape(32.dp),
+            modifier = Modifier.widthIn(max = 316.dp).fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(26.dp),
             elevation = GlassElevation.Floating
         ) {
-            Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp, vertical = 5.dp)) {
+            Row(Modifier.fillMaxSize().selectableGroup().padding(horizontal = 4.dp)) {
                 TopLevelTab.entries.forEach { tab ->
                     val (label, icon) = when (tab) {
                         TopLevelTab.MODS -> "Mods" to Icons.Default.GridView
@@ -1107,18 +1152,20 @@ private fun AppBottomBar(nav: TopLevelNavState) {
                     val selected = nav.tab == tab
                     val ink = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
                     Box(
-                        modifier = Modifier.weight(1f).heightIn(min = 52.dp)
+                        modifier = Modifier.weight(1f).fillMaxHeight()
                             .clip(CircleShape)
                             .selectable(selected = selected, onClick = { nav.select(tab) }, role = Role.Tab),
                         contentAlignment = Alignment.Center
                     ) {
-                        ActiveGlassPlate(selected, Modifier.matchParentSize().padding(horizontal = 2.dp))
-                        Column(
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        ActiveGlassPlate(
+                            selected, Modifier.matchParentSize().padding(horizontal = 2.dp, vertical = 5.dp)
+                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(21.dp))
+                            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
                             Text(
                                 label,
                                 style = MaterialTheme.typography.labelMedium,

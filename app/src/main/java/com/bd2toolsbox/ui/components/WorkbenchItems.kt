@@ -1,5 +1,10 @@
 package com.bd2toolsbox.ui.components
 
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.Window
+import android.view.WindowManager
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,14 +20,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -30,41 +39,142 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+
+// Sheets pass zero dim because Material3 already draws their scrim.
+@Composable
+internal fun ConfigureGlassPopupWindow(
+    blurBehindDp: Int = 26,
+    backgroundBlurDp: Int = 34,
+    dimAmount: Float = 0.16f,
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+
+    val window = generateSequence(LocalView.current.parent) { it.parent }
+        .filterIsInstance<DialogWindowProvider>()
+        .firstOrNull()
+        ?.window ?: return
+    val density = LocalDensity.current
+    val blurBehindPx = with(density) { blurBehindDp.dp.roundToPx() }
+    val backgroundBlurPx = with(density) { backgroundBlurDp.dp.roundToPx() }
+    val background = remember(window) { ColorDrawable(android.graphics.Color.TRANSPARENT) }
+
+    SideEffect {
+        runCatching {
+            window.configureGlassBlur(background, blurBehindPx, backgroundBlurPx, dimAmount)
+        }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun Window.configureGlassBlur(
+    background: ColorDrawable,
+    blurBehindPx: Int,
+    backgroundBlurPx: Int,
+    dimAmount: Float,
+) {
+    setBackgroundDrawable(background)
+    val blurFlags = WindowManager.LayoutParams.FLAG_BLUR_BEHIND or WindowManager.LayoutParams.FLAG_DIM_BEHIND
+    if ((attributes.flags and blurFlags) != blurFlags) addFlags(blurFlags)
+    if (attributes.dimAmount != dimAmount) setDimAmount(dimAmount)
+    if (attributes.blurBehindRadius != blurBehindPx) {
+        attributes = attributes.apply { blurBehindRadius = blurBehindPx }
+    }
+    setBackgroundBlurRadius(backgroundBlurPx)
+}
+
+@Composable
+internal fun glassPopupContainerColor(): Color {
+    val colors = MaterialTheme.colorScheme
+    return when {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> colors.surfaceContainerLow.copy(alpha = 0.90f)
+        colors.surface.luminance() < 0.5f -> colors.surfaceContainerLow.copy(alpha = 0.56f)
+        else -> lerp(Color.White, colors.surface, 0.15f).copy(alpha = 0.62f)
+    }
+}
+
+@Composable
+internal fun Modifier.glassSheetRim(): Modifier {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.5f
+    return drawWithCache {
+        val inset = minOf(28.dp.toPx(), size.width * 0.2f)
+        val rimHeight = minOf(1.dp.toPx(), size.height)
+        val rim = Brush.horizontalGradient(
+            0f to Color.Transparent,
+            0.24f to Color.White.copy(alpha = if (dark) 0.44f else 0.88f),
+            0.72f to Color.White.copy(alpha = if (dark) 0.16f else 0.40f),
+            1f to Color.Transparent,
+            startX = inset,
+            endX = size.width - inset,
+        )
+        onDrawWithContent {
+            drawContent()
+            if (rimHeight > 0f && size.width > 0f) {
+                drawRect(
+                    brush = rim,
+                    topLeft = Offset(inset, 0f),
+                    size = Size(size.width - 2f * inset, rimHeight),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 internal fun Modifier.workbenchGlassSurface(
     shape: Shape,
-    tint: Color = MaterialTheme.colorScheme.primary,
+    tint: Color = Color.Unspecified,
 ): Modifier {
     val colors = MaterialTheme.colorScheme
+    val rimTint = if (tint == Color.Unspecified) colors.primary else tint
+    return glassSpecularFinish(shape, colors, rimTint)
+        .background(glassCardContainerColor(colors, tint))
+}
+
+internal fun glassCardContainerColor(colors: ColorScheme, tint: Color = Color.Unspecified): Color =
+    when {
+        colors.surface.luminance() >= 0.5f -> Color.White.copy(alpha = 0.44f)
+        tint != Color.Unspecified -> tint.copy(alpha = 0.32f)
+        else -> colors.surfaceContainerHigh.copy(alpha = 0.36f)
+    }
+
+internal fun glassSpecularRim(colors: ColorScheme, tint: Color = colors.primary): Brush {
     val dark = colors.surface.luminance() < 0.5f
-    val face = Brush.verticalGradient(
-        0f to lerp(colors.surfaceContainerLow, tint, if (dark) 0.12f else 0.06f).copy(alpha = 0.96f),
-        0.52f to colors.surface.copy(alpha = 0.91f),
-        1f to lerp(colors.surfaceContainer, tint, if (dark) 0.10f else 0.06f).copy(alpha = 0.94f),
+    return Brush.linearGradient(
+        0f to Color.White.copy(alpha = if (dark) 0.34f else 0.82f),
+        0.54f to Color.White.copy(alpha = if (dark) 0.06f else 0.20f),
+        1f to tint.copy(alpha = if (dark) 0.24f else 0.35f),
     )
-    val rim = Brush.linearGradient(
-        0f to Color.White.copy(alpha = if (dark) 0.39f else 0.96f),
-        0.36f to colors.outlineVariant.copy(alpha = if (dark) 0.42f else 0.60f),
-        0.68f to tint.copy(alpha = if (dark) 0.24f else 0.18f),
-        1f to Color.White.copy(alpha = if (dark) 0.29f else 0.9f),
-    )
-    return clip(shape)
-        .background(face)
+}
+
+internal fun Modifier.glassSpecularFinish(
+    shape: Shape,
+    colors: ColorScheme,
+    tint: Color = colors.primary,
+): Modifier {
+    val dark = colors.surface.luminance() < 0.5f
+    return border(1.dp, glassSpecularRim(colors, tint), shape)
+        .clip(shape)
         .drawWithCache {
-            val sheenHeight = minOf(32.dp.toPx(), size.height * 0.44f)
-            val sheen = Brush.verticalGradient(
-                colors = listOf(Color.White.copy(alpha = if (dark) 0.12f else 0.64f), Color.Transparent),
-                endY = sheenHeight.coerceAtLeast(1f),
+            val gleamHeight = minOf(2.dp.toPx(), size.height)
+            val gleam = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (dark) 0.16f else 0.42f),
+                1f to Color.White.copy(alpha = 0f),
+                endY = gleamHeight.coerceAtLeast(1f),
             )
-            onDrawBehind {
-                drawRect(sheen, size = Size(size.width, sheenHeight))
+            onDrawWithContent {
+                drawContent()
+                if (gleamHeight > 0f) {
+                    drawRect(gleam, size = Size(size.width, gleamHeight))
+                }
             }
         }
-        .border(1.dp, rim, shape)
 }
 
 internal val WorkbenchIconSize = 32.dp
@@ -80,7 +190,7 @@ internal fun WorkbenchIconBadge(
     val dark = colors.surface.luminance() < 0.5f
     val foreground = if (dark) lerp(tint, colors.onSurface, 0.64f) else tint
     val intensity = if (enabled) 1f else 0.54f
-    val glow = if (dark) 0.42f else 0.24f
+    val glow = if (dark) 0.20f else 0.14f
     Box(
         modifier = Modifier
             .size(WorkbenchIconSize)

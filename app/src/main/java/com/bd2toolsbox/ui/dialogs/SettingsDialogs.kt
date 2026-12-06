@@ -499,7 +499,7 @@ internal fun GlassDetailPanel(
     GlassSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = color.copy(alpha = 0.56f),
+        color = dialogPanelContainerColor(if (tone == GlassDetailTone.Neutral) Color.Unspecified else color),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -528,7 +528,12 @@ internal fun GlassDetailPill(
     tone: GlassDetailTone = GlassDetailTone.Neutral,
 ) {
     val (color, ink) = tone.badgeColors()
-    GlassSurface(modifier = modifier, shape = CircleShape, color = color, contentColor = ink) {
+    GlassSurface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = dialogPanelContainerColor(if (tone == GlassDetailTone.Neutral) Color.Unspecified else color),
+        contentColor = ink,
+    ) {
         Text(
             text,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

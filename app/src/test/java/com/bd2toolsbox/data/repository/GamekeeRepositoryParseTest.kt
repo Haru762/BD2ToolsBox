@@ -10,13 +10,25 @@ import org.junit.Test
 class GamekeeRepositoryParseTest {
 
     @Test
-    fun wikiCacheRebuildsPreMobileLayoutPages() {
+    fun wikiCacheRebuildsPreViewportFitPages() {
         val html = renderWikiDocument("<p>Guide</p>", contentVersion = "42", roles = "catalog-1")
-        assertTrue(html.startsWith("<!doctype html>\n<!--renderer:v9|v=42|roles=catalog-1-->"))
-        assertEquals("v9_", GamekeeRepository.BATTLE_CACHE_PREFIX)
+        assertTrue(html.startsWith("<!doctype html>\n<!--renderer:v11|v=42|roles=catalog-1-->"))
+        assertEquals("v11_", GamekeeRepository.BATTLE_CACHE_PREFIX)
         assertEquals("catalog-1", GamekeeRepository.catalogRevision(html))
         assertTrue(GamekeeRepository.canReuseArticle(html, "42", "catalog-1"))
-        assertFalse(GamekeeRepository.canReuseArticle(html.replace("renderer:v9", "renderer:v8"), "42", "catalog-1"))
+        assertFalse(GamekeeRepository.canReuseArticle(html.replace("renderer:v11", "renderer:v10"), "42", "catalog-1"))
+    }
+
+    @Test
+    fun wikiDocumentUsesFixedAuroraAndBackdropGlass() {
+        val html = renderWikiDocument(renderBattleV3(5), contentVersion = "42")
+        assertTrue(html.contains("background-image: radial-gradient("))
+        assertTrue(html.contains("background-attachment: fixed;"))
+        assertTrue(html.contains("-webkit-backdrop-filter: blur(20px) saturate(165%);"))
+        assertTrue(html.contains("\n    backdrop-filter: blur(20px) saturate(165%);"))
+        assertTrue(html.contains("border-top-color: var(--wiki-glass-specular);"))
+        assertTrue(html.contains("border-left-color: var(--wiki-glass-specular);"))
+        assertTrue(html.contains(":has(.bv3-modal-toggle:checked) {\n    -webkit-backdrop-filter: none;"))
     }
 
     @Test
@@ -32,14 +44,32 @@ class GamekeeRepositoryParseTest {
         assertTrue(html.contains("""<div class="table-scroll"><table class="gktable">"""))
         assertFalse(html.contains("min-width: 108px"))
         assertTrue(html.contains("min-width: 0; padding: 6px 6px; font-size: .82rem"))
-        assertTrue(html.contains("autoFitNearWidthBlocks"))
-        assertTrue(html.contains("scroll <= width * 1.28"))
         assertTrue(GuideHtmlRenderer.isWikiAutoFitDocument(html))
 
         val scriptNonce = requireNotNull(Regex("""<script nonce="([a-f0-9-]+)">""").find(html)).groupValues[1]
         val policy = html.indexOf("script-src 'nonce-$scriptNonce'")
         assertTrue(policy in 0 until html.indexOf("<script"))
-        assertTrue(html.contains("addEventListener('change'"))
+    }
+
+    @Test
+    fun wikiDocumentFitsNearWidthTablesAndContentOnLayoutChanges() {
+        val html = renderWikiDocument("<p>Guide</p>", contentVersion = "42")
+        assertTrue(html.contains("font-size: clamp(12.5px, 3.6vw, 15px);"))
+        assertTrue(html.contains("padding: 8px clamp(8px, 2.5vw, 14px) 36px;"))
+        assertTrue(html.contains("font: 1rem/1.62"))
+        assertTrue(html.contains("autoFitNearWidthBlocks"))
+        listOf(".table-scroll > *", ".bv3-matrix-wrap > table", ".tj-dossier table", ".wiki-content > *", ".tp > *").forEach {
+            assertTrue("Missing fit candidate: $it", html.contains(it))
+        }
+        assertTrue(html.contains("scrollWidth <= clientWidth + 1"))
+        assertTrue(html.contains("scrollWidth <= clientWidth * 1.70"))
+        assertTrue(html.contains("Math.max(0.60, (clientWidth - 1) / scrollWidth)"))
+        assertTrue(html.contains("new ResizeObserver("))
+        assertTrue(html.contains(".observe(page)"))
+        assertTrue(html.contains("document.addEventListener('DOMContentLoaded'"))
+        assertTrue(html.contains("window.addEventListener('load', scheduleAutoFit)"))
+        assertTrue(html.contains("document.addEventListener('change', scheduleAutoFit)"))
+        assertTrue(html.contains("if (event.target.tagName === 'IMG') scheduleAutoFit();\n    }, true);"))
     }
 
     @Test
@@ -56,11 +86,11 @@ class GamekeeRepositoryParseTest {
         assertEquals(5, portraitCount(v3, "bv3-roster"))
         assertEquals(10, portraitCount(v2, "bv2-roster"))
         assertTrue(html.contains(".bv3-roster, .bv2-roster"))
-        assertTrue(html.contains("grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px"))
+        assertTrue(html.contains("grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .36rem"))
         assertTrue(html.contains("""class="bv3-matrix-wrap" style="--bv3-round-count:5""""))
         assertTrue(html.contains("table-layout: fixed; border-collapse: collapse; width: 100%"))
-        assertTrue(html.contains("--bv3-role-width: 54px"))
-        assertTrue(html.contains("padding: 4px 3px; min-width: 44px"))
+        assertTrue(html.contains("--bv3-role-width: 3.85rem; --bv3-round-width: 3.15rem"))
+        assertTrue(html.contains("min-width: var(--bv3-round-width)"))
         assertTrue(renderBattleV3(9).contains("""class="bv3-matrix-wrap is-wide""""))
     }
 

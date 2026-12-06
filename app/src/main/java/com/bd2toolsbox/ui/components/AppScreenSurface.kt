@@ -18,7 +18,8 @@ fun AppScreenSurface(
         modifier = modifier.fillMaxSize(),
         shape = RectangleShape,
         elevation = GlassElevation.Sheet,
-        tint = color
+        tint = color,
+        contentColor = MaterialTheme.colorScheme.onBackground
     ) {
         content()
     }

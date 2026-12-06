@@ -1,6 +1,6 @@
 package com.bd2toolsbox.ui.screens
 
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -21,8 +21,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -32,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.bd2toolsbox.data.model.ModCategory
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.ModInstallState
@@ -40,10 +39,14 @@ import com.bd2toolsbox.data.model.isUnknownCharacter
 import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.ui.components.CharacterAvatar
 import com.bd2toolsbox.ui.components.GlassElevation
+import com.bd2toolsbox.ui.components.GlassSubSceneHost
 import com.bd2toolsbox.ui.components.LiquidGlassCard
 import com.bd2toolsbox.ui.components.LiquidGlassPill
-import com.bd2toolsbox.ui.components.liquidGlass
+import com.bd2toolsbox.ui.components.LocalGlassChromePadding
 import kotlinx.coroutines.launch
+
+private val CharacterFilterHeight = 44.dp
+private val CharacterDisplayCategories = listOf(ModCategory.CUTSCENE, ModCategory.ILLUST, ModCategory.DATING)
 
 /**
  * 一个角色在列表里的呈现数据。
@@ -140,7 +143,7 @@ private enum class CharacterModStatus {
 }
 
 private enum class CharacterCategory(val label: String) {
-    ALL("全部"), FEMALE("♀ 女性"), MALE("♂ 男性"), COLLAB("✦ 联动"), NPC("NPC·特殊");
+    ALL("全部"), FEMALE("♀ 女"), MALE("♂ 男"), COLLAB("✦ 联动"), NPC("NPC");
 
     fun matches(profile: CharacterProfile): Boolean = when (this) {
         ALL -> true
@@ -164,9 +167,6 @@ private data class CharacterProfile(
             costumeNamesByCharacter[entry.name].orEmpty().any { it.contains(query, ignoreCase = true) }
 }
 
-private const val CharacterFilterKey = "character-filters"
-
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CharacterScreen(
     entries: List<CharacterEntry>,
@@ -210,7 +210,7 @@ fun CharacterScreen(
             profile.matchesQuery(query, costumeNamesByCharacter)
         }
     }
-    // Each row counts matches after applying search and the other row, not its own selection.
+    // Each filter group counts matches for the search and the other group, not its own selection.
     val byCategory = remember(searched, category) { searched.filter(category::matches) }
     val byStatus = remember(searched, status) { searched.filter { status.matches(it.entry) } }
     val shown = remember(byStatus, category) { byStatus.filter(category::matches) }
@@ -218,9 +218,14 @@ fun CharacterScreen(
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val filterPosition = if (onOpenPcExclusive != null) 1 else 0
+    val density = LocalDensity.current
+    val chromePadding = LocalGlassChromePadding.current
+    val filterTop = chromePadding.calculateTopPadding() + 8.dp
+    val listTop = filterTop + CharacterFilterHeight + 8.dp
+    val listBottom = chromePadding.calculateBottomPadding() + 8.dp
+    val firstContentItem = if (onOpenPcExclusive != null) 1 else 0
     val showAvatarHint = avatarSyncFailed && shown.isNotEmpty()
-    val firstRow = filterPosition + 1 + if (showAvatarHint) 1 else 0
+    val firstRow = firstContentItem + if (showAvatarHint) 1 else 0
     val initialsByRow = remember(playable, npc, firstRow) {
         buildMap {
             playable.forEachIndexed { index, profile -> put(firstRow + index, initialOf(profile.entry.name)) }
@@ -233,101 +238,106 @@ fun CharacterScreen(
         initialsByRow.entries.distinctBy { it.value }.associate { it.value to it.key }
     }
     val letters = remember(letterTargets) { letterTargets.keys.sortedBy { if (it == '#') Int.MAX_VALUE else it.code } }
-    val showIndex = shown.size >= 12 && letters.size > 1 && LocalDensity.current.fontScale <= 1.3f
+    val showIndex = shown.size >= 12 && letters.size > 1 && density.fontScale <= 1.3f
     val filterSelection = Triple(query, status, category)
     var lastSelection by remember { mutableStateOf(filterSelection) }
     LaunchedEffect(filterSelection) {
         if (lastSelection != filterSelection) {
             lastSelection = filterSelection
-            if (listState.firstVisibleItemIndex >= filterPosition) listState.scrollToItem(filterPosition)
+            if (listState.firstVisibleItemIndex >= firstContentItem) listState.scrollToItem(firstContentItem)
         }
     }
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().padding(end = if (showIndex) 26.dp else 0.dp),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (onOpenPcExclusive != null) {
-                item(key = "pc-exclusive-banner") {
-                    PcExclusiveBanner(activeCount = pcExclusiveActiveCount, onClick = onOpenPcExclusive)
+        GlassSubSceneHost(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        top = listTop,
+                        end = if (showIndex) 38.dp else 12.dp,
+                        bottom = listBottom
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onOpenPcExclusive != null) {
+                        item(key = "pc-exclusive-strip") {
+                            PcExclusiveStrip(activeCount = pcExclusiveActiveCount, onClick = onOpenPcExclusive)
+                        }
+                    }
+                    if (showAvatarHint) {
+                        item(key = "avatar-hint") { AvatarSyncHint(onRetryAvatarSync) }
+                    }
+                    if (shown.isEmpty()) {
+                        item(key = "empty-characters") {
+                            LiquidGlassCard(modifier = Modifier.fillMaxWidth(), elevation = GlassElevation.Subtle) {
+                                Text(
+                                    text = when {
+                                        entries.isEmpty() -> "角色表读取失败，请重启应用重试"
+                                        query.isNotEmpty() -> "没有与「$query」匹配且符合当前筛选的角色"
+                                        category != CharacterCategory.ALL -> "当前分类下没有符合条件的角色"
+                                        status == CharacterModStatus.INSTALLED -> "还没有已装入游戏的角色 Mod"
+                                        status == CharacterModStatus.LOCAL -> "还没有本地 Mod 包，添加文件夹后会自动按角色整理"
+                                        else -> "没有符合条件的角色"
+                                    },
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp),
+                                    textAlign = TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    items(playable, key = { "playable:${it.entry.name}" }) { profile ->
+                        CharacterRow(profile = profile, onClick = { onPickCharacter(profile.entry.name) })
+                    }
+                    if (npc.isNotEmpty()) {
+                        item(key = "npc-header") {
+                            Text(
+                                "NPC 与剧情插画",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 8.dp, top = 8.dp).semantics { heading() }
+                            )
+                        }
+                        items(npc, key = { "npc:${it.entry.name}" }) { profile ->
+                            CharacterRow(profile = profile, onClick = { onPickCharacter(profile.entry.name) })
+                        }
+                    }
                 }
-            }
-            stickyHeader(key = CharacterFilterKey) {
+            },
+            floatingHeader = {
                 CharacterFilters(
                     status = status,
                     category = category,
                     statusResults = byCategory,
                     categoryResults = byStatus,
-                    resultCount = shown.size,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                        .padding(start = 12.dp, top = filterTop, end = 12.dp),
                     onStatus = { status = if (it == status) CharacterModStatus.ALL else it },
                     onCategory = { category = it }
                 )
             }
-            if (showAvatarHint) {
-                item(key = "avatar-hint") { AvatarSyncHint(onRetryAvatarSync) }
-            }
-            if (shown.isEmpty()) {
-                item(key = "empty-characters") {
-                    LiquidGlassCard(modifier = Modifier.fillMaxWidth(), elevation = GlassElevation.Subtle) {
-                        Text(
-                            text = when {
-                                entries.isEmpty() -> "角色表读取失败，请重启应用重试"
-                                query.isNotEmpty() -> "没有与「$query」匹配且符合当前筛选的角色"
-                                category != CharacterCategory.ALL -> "当前分类下没有符合条件的角色"
-                                status == CharacterModStatus.INSTALLED -> "还没有已装入游戏的角色 Mod"
-                                status == CharacterModStatus.LOCAL -> "还没有本地 Mod 包，添加文件夹后会自动按角色整理"
-                                else -> "没有符合条件的角色"
-                            },
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp),
-                            textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-            items(playable, key = { "playable:${it.entry.name}" }) { profile ->
-                CharacterRow(profile = profile, onClick = { onPickCharacter(profile.entry.name) })
-            }
-            if (npc.isNotEmpty()) {
-                item(key = "npc-header") {
-                    Text(
-                        "NPC 与剧情插画",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 8.dp, top = 8.dp).semantics { heading() }
-                    )
-                }
-                items(npc, key = { "npc:${it.entry.name}" }) { profile ->
-                    CharacterRow(profile = profile, onClick = { onPickCharacter(profile.entry.name) })
-                }
-            }
-        }
+        )
         if (showIndex) {
             val activeLetter by remember(listState, initialsByRow) {
                 derivedStateOf {
-                    val visible = listState.layoutInfo.visibleItemsInfo
-                    val filterEnd = visible.firstOrNull { it.key == CharacterFilterKey }?.let {
-                        it.offset + it.size
-                    } ?: 0
-                    visible.firstNotNullOfOrNull { item ->
-                        initialsByRow[item.index]?.takeIf { item.offset + item.size > filterEnd }
+                    // Item offsets are relative to the end of the leading content padding.
+                    listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { item ->
+                        initialsByRow[item.index]?.takeIf { item.offset + item.size > 0 }
                     }
                 }
             }
             AlphabetIndex(
                 letters = letters,
                 activeLetter = activeLetter,
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 5.dp, top = 12.dp, bottom = 12.dp),
+                modifier = Modifier.align(Alignment.CenterEnd)
+                    .padding(top = listTop + 4.dp, end = 5.dp, bottom = listBottom + 4.dp),
                 onPick = { letter ->
                     letterTargets[letter]?.let { target ->
-                        scope.launch {
-                            val filterHeight = listState.layoutInfo.visibleItemsInfo
-                                .firstOrNull { it.key == CharacterFilterKey }?.size ?: 0
-                            listState.scrollToItem(target, scrollOffset = -filterHeight)
-                        }
+                        scope.launch { listState.scrollToItem(target) }
                     }
                 }
             )
@@ -341,43 +351,45 @@ private fun CharacterFilters(
     category: CharacterCategory,
     statusResults: List<CharacterProfile>,
     categoryResults: List<CharacterProfile>,
-    resultCount: Int,
+    modifier: Modifier,
     onStatus: (CharacterModStatus) -> Unit,
     onCategory: (CharacterCategory) -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
     val installedRoleCount = statusResults.count { it.entry.installedCount > 0 }
     val hasModsRoleCount = statusResults.count { it.entry.hasMods }
+    val spacing = Arrangement.spacedBy(4.dp)
     LiquidGlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        elevation = GlassElevation.Sheet,
-        tint = colors.surfaceContainerLow
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        elevation = GlassElevation.Floating
     ) {
-        Column(Modifier.padding(vertical = 4.dp)) {
-            FilterPills {
-                CharacterFilterPill(
-                    "⚡ 已打 Mod ($installedRoleCount)",
-                    selected = status == CharacterModStatus.INSTALLED,
-                    tint = colors.primaryContainer.copy(alpha = 0.5f)
-                ) { onStatus(CharacterModStatus.INSTALLED) }
-                CharacterFilterPill("📦 有本地包 ($hasModsRoleCount)", status == CharacterModStatus.LOCAL) {
-                    onStatus(CharacterModStatus.LOCAL)
-                }
-                CharacterFilterPill("全部状态", status == CharacterModStatus.ALL) {
-                    onStatus(CharacterModStatus.ALL)
-                }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(CharacterFilterHeight)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = spacing,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CharacterFilterPill("⚡ 已装 $installedRoleCount", status == CharacterModStatus.INSTALLED) {
+                onStatus(CharacterModStatus.INSTALLED)
             }
+            CharacterFilterPill("📦 有包 $hasModsRoleCount", status == CharacterModStatus.LOCAL) {
+                onStatus(CharacterModStatus.LOCAL)
+            }
+            Spacer(
+                Modifier.size(width = 1.dp, height = 16.dp)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f))
+            )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier.selectableGroup(),
+                horizontalArrangement = spacing,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("按性别划分", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                Text("显示 $resultCount 个", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-            }
-            FilterPills {
                 CharacterCategory.entries.forEach { option ->
                     val count = categoryResults.count(option::matches)
-                    CharacterFilterPill("${option.label} ($count)", category == option) { onCategory(option) }
+                    CharacterFilterPill("${option.label} $count", category == option) { onCategory(option) }
                 }
             }
         }
@@ -385,24 +397,16 @@ private fun CharacterFilters(
 }
 
 @Composable
-private fun FilterPills(content: @Composable RowScope.() -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-            .selectableGroup().padding(horizontal = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        content = content
-    )
-}
-
-@Composable
 private fun CharacterFilterPill(
     label: String,
     selected: Boolean,
-    tint: Color = Color.Unspecified,
     onClick: () -> Unit
 ) {
-    LiquidGlassPill(selected = selected, tint = if (selected) Color.Unspecified else tint, onClick = onClick) {
+    LiquidGlassPill(
+        selected = selected,
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+    ) {
         Text(
             label,
             style = MaterialTheme.typography.labelMedium,
@@ -413,45 +417,43 @@ private fun CharacterFilterPill(
 }
 
 @Composable
-private fun PcExclusiveBanner(activeCount: Int, onClick: () -> Unit) {
+private fun PcExclusiveStrip(activeCount: Int, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val active = activeCount > 0
-    LiquidGlassCard(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        active = true,
-        tint = lerp(colors.primaryContainer, colors.tertiaryContainer, 0.28f).copy(alpha = 0.72f)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+        LiquidGlassCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(19.dp),
+            elevation = GlassElevation.Subtle,
+            active = active
         ) {
-            Box(
-                Modifier.size(38.dp).liquidGlass(RoundedCornerShape(13.dp), GlassElevation.Subtle, active = true),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(20.dp))
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Icon(Icons.Default.AutoAwesome, null, Modifier.size(16.dp), tint = colors.primary)
                 Text(
                     "官方 PC 独占与反和谐",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    if (active) "已生效 $activeCount 项 · 可管理或还原"
-                    else "启用官方独占动画与去迷雾",
-                    style = MaterialTheme.typography.bodySmall
+                    if (active) "生效 $activeCount 项" else "开启",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) colors.primary else colors.onSurfaceVariant,
+                    maxLines = 1
                 )
-            }
-            LiquidGlassPill(
-                active = true,
-                tint = colors.primaryContainer,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Text(if (active) "管理" else "开启", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Icon(Icons.Default.ChevronRight, null, Modifier.size(14.dp))
+                Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
             }
         }
     }
@@ -492,13 +494,13 @@ private fun initialOf(name: String): Char {
     return if (c.isLetter()) c.uppercaseChar() else '#'
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CharacterRow(profile: CharacterProfile, onClick: () -> Unit) {
     val entry = profile.entry
     val colors = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
     val installed = entry.installedCount > 0
-    val dark = colors.background.luminance() < 0.5f
+    val name = profile.nameCn.ifBlank { entry.name }
 
     LiquidGlassCard(
         onClick = onClick,
@@ -507,99 +509,107 @@ private fun CharacterRow(profile: CharacterProfile, onClick: () -> Unit) {
         active = installed
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CharacterAvatar(characterName = entry.name, size = 52.dp, cornerRadius = 16.dp)
+            CharacterAvatar(characterName = entry.name, size = 46.dp, cornerRadius = 14.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    profile.nameCn.ifBlank { entry.name },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (profile.nameCn.isNotBlank() && profile.nameCn != entry.name) {
-                    Text(
-                        entry.name,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (installed) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                FlowRow(
+                Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (installed) {
-                        CharacterBadge(
-                            "已装 ${entry.installedCount}", colors.primaryContainer,
-                            colors.onPrimaryContainer, active = true
+                    Row(
+                        modifier = Modifier.weight(1f, fill = false),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            name,
+                            style = typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    }
-                    if (profile.isFemale) {
-                        CharacterBadge("♀ 女性", characterTagTint(colors.errorContainer, 345f, dark), colors.onSurface)
-                    }
-                    if (profile.isMale) {
-                        CharacterBadge("♂ 男性", characterTagTint(colors.secondaryContainer, 204f, dark), colors.onSurface)
+                        if (profile.nameCn.isNotBlank() && profile.nameCn != entry.name) {
+                            Text(
+                                entry.name,
+                                modifier = Modifier.weight(1f, fill = false),
+                                style = typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     if (profile.isCollab) {
-                        CharacterBadge("✦ 联动", characterTagTint(colors.tertiaryContainer, 40f, dark), colors.onSurface)
+                        CharacterMicroBadge("✦ 联动", colors.tertiaryContainer, colors.onTertiaryContainer)
                     }
-                    if (entry.isNpc) {
-                        CharacterBadge("NPC", colors.surfaceContainerHigh, colors.onSurfaceVariant)
-                    }
-                    if (entry.hasMods) {
-                        ModCategory.entries.forEach { category ->
+                }
+                if (entry.hasMods) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        CharacterDisplayCategories.forEach { category ->
                             val count = entry.counts[category] ?: 0
-                            if (count > 0) CategoryBadge(category, count)
+                            if (count > 0) {
+                                CategoryBadge(category, count, Modifier.weight(1f, fill = false))
+                            }
                         }
                     }
                 }
             }
-            Icon(
-                Icons.Default.ChevronRight,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = if (installed) colors.onPrimaryContainer else colors.onSurfaceVariant
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (installed || entry.hasMods) {
+                    LiquidGlassPill(
+                        active = installed,
+                        contentColor = if (installed) colors.primary else colors.onSurfaceVariant
+                    ) {
+                        Text(
+                            if (installed) "生效 ${entry.installedCount}" else "${entry.total} 套",
+                            style = typography.labelSmall,
+                            fontWeight = if (installed) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.7f)
+                )
+            }
         }
     }
 }
 
-private fun characterTagTint(container: Color, hue: Float, dark: Boolean): Color {
-    val accent = if (dark) Color.hsv(hue, 0.53f, 0.35f) else Color.hsv(hue, 0.25f, 1f)
-    return lerp(container, accent, 0.62f)
-}
-
 @Composable
-private fun CategoryBadge(category: ModCategory, count: Int) {
+private fun CategoryBadge(category: ModCategory, count: Int, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val (label, background, foreground) = when (category) {
         ModCategory.CUTSCENE -> Triple("过场", colors.primaryContainer, colors.onPrimaryContainer)
         ModCategory.ILLUST -> Triple("立绘", colors.tertiaryContainer, colors.onTertiaryContainer)
         ModCategory.DATING -> Triple("心契", colors.secondaryContainer, colors.onSecondaryContainer)
-        ModCategory.OTHER -> Triple("其他", colors.surfaceContainerHigh, colors.onSurfaceVariant)
+        ModCategory.OTHER -> return
     }
-    CharacterBadge("$label $count", background, foreground)
+    CharacterMicroBadge("$label $count", background, foreground, modifier)
 }
 
 @Composable
-private fun CharacterBadge(label: String, tint: Color, textColor: Color, active: Boolean = false) {
-    LiquidGlassPill(
-        tint = tint,
-        contentColor = textColor,
-        active = active,
-        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+private fun CharacterMicroBadge(label: String, tint: Color, textColor: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.heightIn(min = 19.dp).background(tint, CircleShape).padding(horizontal = 5.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
+            color = textColor,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 15.sp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -660,7 +670,7 @@ private fun AlphabetIndex(
                     Text(
                         letter.toString(),
                         modifier = if (active) {
-                            Modifier.liquidGlass(CircleShape, GlassElevation.Subtle, active = true)
+                            Modifier.background(colors.primaryContainer, CircleShape)
                                 .padding(horizontal = 3.dp)
                         } else Modifier,
                         style = MaterialTheme.typography.labelSmall,

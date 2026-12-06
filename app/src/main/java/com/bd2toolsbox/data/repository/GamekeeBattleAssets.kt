@@ -108,31 +108,27 @@ internal object GamekeeBattleAssets {
 
     val css = """
 .bv3-lineup { margin: 14px 0; min-width: 0; }
-.bv3-card, .bv2-card, .bv3-matrix-wrap {
-    background: linear-gradient(145deg,var(--wiki-glass-highlight),transparent 58%),var(--wiki-glass-fill);
-    border: 1px solid var(--wiki-glass-rim); border-radius: 18px; box-shadow: var(--wiki-glass-shadow);
-    -webkit-backdrop-filter: blur(12px) saturate(140%); backdrop-filter: blur(12px) saturate(140%);
-}
+.bv3-card, .bv2-card, .bv3-matrix-wrap { border-radius: 18px; }
 .bv3-summary {
     padding: clamp(9px,3vw,16px); min-width: 0; max-width: 760px; margin-inline: auto;
 }
 .bv3-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .bv3-heading { min-width: 0; overflow-wrap: anywhere; }
-.bv3-kicker { font: 750 10px/1.3 Georgia,'Noto Serif SC',serif; letter-spacing: .11em; color: var(--wiki-link); }
+.bv3-kicker { font: 750 .72rem/1.3 Georgia,'Noto Serif SC',serif; letter-spacing: .11em; color: var(--wiki-link); }
 .bv3-kicker span { color: var(--wiki-gold); }
-.bv3-summary h3 { margin: 4px 0; font-size: clamp(15px,4.4vw,21px); }
+.bv3-summary h3 { margin: 4px 0; font-size: clamp(1.07rem,4.4vw,1.5rem); }
 .bv3-byline { display: flex; align-items: center; gap: 5px; font-size: .8rem; color: var(--wiki-muted); }
 .bv3-byline .bv3-author { width: 19px; height: 19px; border-radius: 50%; object-fit: cover; flex: none; }
 .bv3-open-btn, .bv3-close-btn {
     flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 38px; min-width: 38px;
     padding: 6px 10px; border: 1px solid var(--wiki-accent); border-radius: 999px;
-    background: var(--wiki-accent); color: var(--wiki-on-accent); white-space: nowrap; font-size: 12px; font-weight: 750;
+    background: var(--wiki-accent); color: var(--wiki-on-accent); white-space: nowrap; font-size: .86rem; font-weight: 750;
     cursor: pointer; user-select: none;
 }
 .bv3-team-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .bv3-team-toggle, .bv3-team-panel, .bv3-modal-toggle { display: none; }
 .bv3-roster, .bv2-roster {
-    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; margin-top: 8px; max-width: 560px;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .36rem; margin-top: 8px; max-width: 560px;
 }
 .bv3-portrait {
     display: block; position: relative; aspect-ratio: 3/4; min-width: 0; overflow: hidden;
@@ -148,7 +144,7 @@ internal object GamekeeBattleAssets {
 .bv3-portrait-name, .bv3-action-caption {
     position: absolute; inset-inline: 0; bottom: 0; padding: 13px 3px 4px;
     background: linear-gradient(transparent,rgba(13,21,25,.9) 75%); color: #fff;
-    font-size: clamp(9px,2.8vw,13px); line-height: 1.25; text-align: center; font-weight: 700;
+    font-size: clamp(.68rem,2.8vw,.93rem); line-height: 1.25; text-align: center; font-weight: 700;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .wiki-page .bv3-element {
@@ -157,7 +153,7 @@ internal object GamekeeBattleAssets {
 }
 .bv3-rank, .bv3-order, .bv3-chain {
     position: absolute; top: 3px; right: 3px; padding: 1px 4px; border-radius: 4px;
-    font-size: 10px; line-height: 1.35; font-weight: 800; color: #ffe09c; background: #1b252d;
+    font-size: .72rem; line-height: 1.35; font-weight: 800; color: #ffe09c; background: #1b252d;
     font-variant-numeric: tabular-nums; z-index: 1;
 }
 .bv3-order { left: 3px; right: auto; min-width: 15px; text-align: center; color: #fff; }
@@ -165,15 +161,15 @@ internal object GamekeeBattleAssets {
 .bv3-summary-meta, .wiki-page .bv3-excerpt { font-size: .8rem; color: var(--wiki-muted); margin: 6px 0 0; }
 .bv3-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .bv3-modal {
-    display: none; position: fixed; inset: 0; z-index: 9999; overflow-y: auto;
+    display: none; position: fixed; inset: 0; z-index: 9999; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable;
     -webkit-overflow-scrolling: touch; overscroll-behavior: contain; background: var(--wiki-veil);
 }
 .bv3-lineup > .bv3-modal-toggle:checked ~ .bv3-modal { display: block; }
-html:has(.bv3-modal-toggle:checked) { overflow: hidden; scrollbar-gutter: stable; }
+html:has(.bv3-modal-toggle:checked) { overflow: hidden; }
 .bv3-backdrop { position: absolute; inset: 0; cursor: pointer; }
 .bv3-dialog {
     position: relative; margin-inline: auto; min-height: 100%; max-width: 820px;
-    background: var(--wiki-modal); color: var(--wiki-text);
+    color: var(--wiki-text);
 }
 .bv3-nav {
     position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 9px;
@@ -183,21 +179,24 @@ html:has(.bv3-modal-toggle:checked) { overflow: hidden; scrollbar-gutter: stable
 .bv3-nav-title { flex: 1; min-width: 0; line-height: 1.22; overflow-wrap: anywhere; }
 .bv3-nav-title small, .bv3-nav-title strong { display: block; }
 .bv3-nav-title small { color: var(--wiki-muted); font-size: .72rem; }
-.bv3-nav-title strong { margin-top: 2px; font-size: clamp(14px,4.5vw,19px); }
+.bv3-nav-title strong { margin-top: 2px; font-size: clamp(1rem,4.5vw,1.36rem); }
 .bv3-close-btn { background: var(--wiki-soft); color: var(--wiki-text); border-color: var(--wiki-line); }
 .bv3-dialog-content { padding: 4px clamp(10px,3vw,20px) 26px; min-width: 0; }
 @media (min-width: 680px) {
     .bv3-dialog { margin: 20px auto; min-height: calc(100% - 40px); width: calc(100% - 46px);
-                  border: 1px solid var(--wiki-line); border-radius: 20px; }
+                  border-radius: 20px; }
     .bv3-nav { border-radius: 19px 19px 0 0; }
 }
 .bv3-modes, .bv3-round-tabs { margin: 8px 0; }
 .wiki-page .bv3-round-tabs { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .wiki-page .bv3-round-tabs > .tl { white-space: nowrap; padding: 5px 10px; font-size: .78rem; }
 .bv3-modes > .tp, .bv3-round-tabs > .tp { box-sizing: border-box; min-width: 0; }
-.bv3-tactics { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; align-items: start; }
+.bv3-tactics {
+    display: grid; grid-template-columns: clamp(3.8rem,16vw,5.4rem) minmax(0, 1fr);
+    gap: clamp(.5rem,2.5vw,.72rem); align-items: start;
+}
 @media (max-width: 600px) {
-    .bv3-tactics { grid-template-columns: 58px minmax(0, 1fr); gap: 8px; padding: 8px; }
+    .bv3-tactics { padding: .55rem; }
 }
 .bv3-action-column, .bv3-board-column { min-width: 0; overflow-wrap: anywhere; }
 .bv3-tactics h4 { margin: 0 0 6px; font-size: .84rem; line-height: 1.3; }
@@ -215,7 +214,7 @@ html:has(.bv3-modal-toggle:checked) { overflow: hidden; scrollbar-gutter: stable
 .bv3-tile.is-empty {
     background: repeating-linear-gradient(135deg,transparent 0 6px,rgba(98,129,138,.12) 6px 7px),var(--wiki-soft);
 }
-.bv3-slot { color: var(--wiki-muted); font-size: 10px; }
+.bv3-slot { color: var(--wiki-muted); font-size: .72rem; }
 .wiki-page .bv3-tile-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
     object-position: center 24%; border-radius: 0; }
 .wiki-page .bv3-board-range {
@@ -237,9 +236,9 @@ html:has(.bv3-modal-toggle:checked) { overflow: hidden; scrollbar-gutter: stable
 .wiki-page .bv3-action-icon { position: absolute; top: 3px; right: 3px; width: 18px; height: 18px; border-radius: 50%; object-fit: contain; }
 .bv3-actions .bv3-action-tile .bv3-rank { top: 22px; }
 .bv3-actions .bv3-action-tile.is-burst .bv3-rank { left: 3px; right: auto; top: 17px; }
-.bv3-action-fallback { font-size: 14px; font-weight: 800; }
+.bv3-action-fallback { font-size: 1rem; font-weight: 800; }
 .bv3-burst-pill { position: absolute; bottom: 17px; right: 2px; z-index: 2; padding: 1px 3px; border-radius: 3px;
-    background: #ffe4a0; color: #3b260d; font: 800 8px/1.15 Georgia,serif; letter-spacing: .04em; white-space: nowrap; }
+    background: #ffe4a0; color: #3b260d; font: 800 .57rem/1.15 Georgia,serif; letter-spacing: .04em; white-space: nowrap; }
 .bv3-round-info { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
 .wiki-page .bv3-note, .wiki-page .bv3-notes { font-size: .83rem; color: var(--wiki-muted); }
 .bv3-notes { margin-top: 14px; border-inline-start: 3px solid var(--wiki-accent); border-radius: 8px;
@@ -248,16 +247,16 @@ html:has(.bv3-modal-toggle:checked) { overflow: hidden; scrollbar-gutter: stable
 .bv3-skill-note + .bv3-skill-note { border-top: 1px solid var(--wiki-line); }
 .bv3-skill-note .bv3-range { width: 44px; height: 44px; object-fit: contain; flex: none; }
 .bv3-matrix-wrap {
-    --bv3-role-width: 54px;
+    --bv3-role-width: 3.85rem; --bv3-round-width: 3.15rem;
     box-sizing: border-box; max-width: 100%; min-width: 0;
     overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
 }
 .wiki-page .bv3-matrix {
     box-sizing: border-box; table-layout: fixed; border-collapse: collapse; width: 100%; margin: 0;
-    min-width: calc(var(--bv3-role-width) + 44px * var(--bv3-round-count));
+    min-width: calc(var(--bv3-role-width) + var(--bv3-round-width) * var(--bv3-round-count));
 }
 .wiki-page .bv3-matrix th, .wiki-page .bv3-matrix td {
-    box-sizing: border-box; padding: 4px 3px; min-width: 44px;
+    box-sizing: border-box; padding: .28rem .21rem; min-width: var(--bv3-round-width);
     border: 1px solid var(--wiki-line) !important; font-size: .73rem; line-height: 1.25;
     text-align: center; overflow-wrap: anywhere;
 }
@@ -265,14 +264,14 @@ html:has(.bv3-modal-toggle:checked) { overflow: hidden; scrollbar-gutter: stable
 .bv3-matrix th small { display: block; color: var(--wiki-muted); }
 .wiki-page .bv3-matrix .bv3-matrix-role {
     position: sticky; left: 0; z-index: 3; width: var(--bv3-role-width); min-width: var(--bv3-role-width);
-    max-width: 58px; background: var(--wiki-card);
+    max-width: 4.14rem; background: var(--wiki-card);
 }
 .bv3-matrix-role span:not(.bv3-placeholder) { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bv3-matrix-role .bv3-matrix-avatar { width: 31px; height: 31px; object-fit: cover; }
 .bv3-matrix td .bv3-action-tile { height: 51px; }
 .wiki-page .bv3-matrix .bv3-action-art { object-fit: contain; object-position: center; padding: 2px 4px 12px; }
 .bv3-matrix td .bv3-action-caption { font-size: .65rem; }
-.bv3-matrix .bv3-burst-pill { right: 1px; padding-inline: 2px; font-size: 7px; letter-spacing: 0; }
+.bv3-matrix .bv3-burst-pill { right: 1px; padding-inline: 2px; font-size: .5rem; letter-spacing: 0; }
 .bv3-wait { display: grid; place-items: center; min-height: 51px; border-radius: 6px; color: var(--wiki-muted); background: var(--wiki-soft); }
 .bv3-loadouts, .bv3-equip-list { display: grid; gap: 8px; }
 .bv3-loadout { min-width: 0; background: var(--wiki-card); border: 1px solid var(--wiki-line); border-radius: 13px; padding: 9px; }
@@ -294,13 +293,13 @@ html:has(.bv3-modal-toggle:checked) { overflow: hidden; scrollbar-gutter: stable
     border-radius: 12px; padding: 5px 9px; margin: 8px 0; }
 .b-v2-round > summary { display: block; min-height: 36px; padding: 5px 0; }
 .b-v2-board-scroll { padding: 5px; background: var(--wiki-board); }
-.b-v2-grid { display: grid; grid-template-columns: repeat(4,minmax(48px,1fr)); gap: 4px; }
-.b-v2-grid-5 { grid-template-columns: repeat(5,minmax(48px,1fr)); }
+.b-v2-grid { display: grid; grid-template-columns: repeat(4,minmax(3.4rem,1fr)); gap: .28rem; }
+.b-v2-grid-5 { grid-template-columns: repeat(5,minmax(3.4rem,1fr)); }
 .wiki-page .b-v2-cell { position: relative; display: grid; align-content: center; justify-items: center;
     min-height: 66px; padding: 3px; min-width: 0; border: 1px solid var(--wiki-line); border-radius: 7px; background: var(--wiki-card); }
 .wiki-page .b-v2-empty { background: var(--wiki-soft); color: var(--wiki-muted); }
 .b-v2-order { position: absolute; top: 2px; right: 2px; min-width: 14px; text-align: center;
-    background: var(--wiki-accent); color: var(--wiki-on-accent); font-size: 10px; font-weight: 750; border-radius: 4px; }
+    background: var(--wiki-accent); color: var(--wiki-on-accent); font-size: .72rem; font-weight: 750; border-radius: 4px; }
 .wiki-page .b-v2-avatar { width: 32px; height: 32px; object-fit: cover; flex: none; }
 .b-v2-no-avatar { display: grid; place-items: center; background: var(--wiki-soft); border-radius: 6px; }
 .b-v2-name, .b-v2-note, .b-v2-skin, .b-team-t, .b-foot { font-size: .82rem; color: var(--wiki-muted); }

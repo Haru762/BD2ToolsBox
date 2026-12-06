@@ -103,16 +103,18 @@ import com.bd2toolsbox.core.model.CachePurge
 import com.bd2toolsbox.core.model.ThemeMode
 import com.bd2toolsbox.feature.settings.LicensesScreen
 import com.bd2toolsbox.feature.update.UpdateViewModel
+import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
 import com.bd2toolsbox.ui.components.WorkbenchIconBadge
 import com.bd2toolsbox.ui.components.WorkbenchIconSize
 import com.bd2toolsbox.ui.components.WorkbenchSection
+import com.bd2toolsbox.ui.components.glassPopupContainerColor
+import com.bd2toolsbox.ui.components.glassSheetRim
 import com.bd2toolsbox.ui.components.workbenchGlassSurface
 import com.bd2toolsbox.ui.dialogs.GlassAlertDialog
 import com.bd2toolsbox.ui.dialogs.GlassBadge
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSheetDragHandle
-import com.bd2toolsbox.ui.dialogs.dialogContainerColor
 import com.bd2toolsbox.ui.dialogs.formatBytes
 import com.bd2toolsbox.ui.theme.AppTheme
 import com.bd2toolsbox.ui.viewmodel.MainViewModel
@@ -170,9 +172,17 @@ fun WorkbenchSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         sheetMaxWidth = Dp.Unspecified,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = dialogContainerColor(),
-        dragHandle = { GlassSheetDragHandle() },
+        containerColor = glassPopupContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        scrimColor = Color.Black.copy(alpha = 0.16f),
+        dragHandle = {
+            Box(Modifier.fillMaxWidth().glassSheetRim(), contentAlignment = Alignment.Center) {
+                GlassSheetDragHandle()
+            }
+        },
     ) {
+        ConfigureGlassPopupWindow(dimAmount = 0f)
         Text(
             "设置",
             style = MaterialTheme.typography.titleLarge,
@@ -233,7 +243,9 @@ fun WorkbenchSheet(
                     },
                 )
                 if (wallpaperUri != null) {
-                    var sliderClarity by remember(wallpaperScrim) { mutableFloatStateOf(1f - wallpaperScrim) }
+                    var sliderClarity by remember(wallpaperScrim) {
+                        mutableFloatStateOf((1f - wallpaperScrim).coerceIn(WallpaperClarityRange))
+                    }
                     SettingsDivider()
                     SettingsIconRow(
                         title = "壁纸清晰度",
@@ -254,8 +266,7 @@ fun WorkbenchSheet(
                             viewModel.previewWallpaperScrim(1f - it)
                         },
                         onValueChangeFinished = { viewModel.commitWallpaperScrim() },
-                        // 保留至少 25% 的遮罩，避免壁纸影响文字可读性。
-                        valueRange = 0f..0.75f,
+                        valueRange = WallpaperClarityRange,
                         modifier = Modifier.fillMaxWidth()
                             .padding(start = SettingsTextInset, end = SettingsRowPadding, bottom = 6.dp)
                             .semantics { contentDescription = "壁纸清晰度" },
@@ -530,6 +541,7 @@ private val SettingsRowPadding = 12.dp
 private val SettingsRowSpacing = 10.dp
 private val SettingsTextInset = SettingsRowPadding + WorkbenchIconSize + SettingsRowSpacing
 private val WorkbenchContentMaxWidth = 760.dp
+private val WallpaperClarityRange = 0f..0.95f
 
 @Composable
 private fun SettingsIconRow(

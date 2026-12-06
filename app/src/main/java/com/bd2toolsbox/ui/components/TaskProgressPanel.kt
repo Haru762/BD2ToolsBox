@@ -58,8 +58,7 @@ fun TaskProgressPanel(
         modifier = modifier
             .fillMaxWidth()
             .semantics { contentDescription = "任务进度：$title" },
-        elevation = GlassElevation.Sheet,
-        tint = colors.primaryContainer.copy(alpha = 0.33f)
+        elevation = GlassElevation.Sheet
     ) {
         Column(
             modifier = Modifier.padding(
