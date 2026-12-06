@@ -26,6 +26,7 @@ import com.bd2toolsbox.SpinePreviewActivity
 // ViewModel、Context、Composable 或 PyObject，因此可以在 JVM 单测里直接构造。
 import com.bd2toolsbox.core.fileaccess.DirectoryCopyEntry
 import com.bd2toolsbox.core.fileaccess.DirectoryCopySource
+import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
 import com.bd2toolsbox.core.fileaccess.SafeArchivePaths
 import com.bd2toolsbox.core.fileaccess.decideBackupGate
 import com.bd2toolsbox.core.model.ConvertedOverwritePlan
@@ -35,6 +36,7 @@ import com.bd2toolsbox.core.model.ModScanProgress
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.model.PC_EXCLUSIVE_URI_PREFIX
+import com.bd2toolsbox.core.model.PcExclusiveCatalogResult
 import com.bd2toolsbox.core.model.PcExclusiveCategory
 import com.bd2toolsbox.core.model.PcExclusivePlanState
 import com.bd2toolsbox.core.model.PcExclusiveTarget
@@ -62,6 +64,7 @@ import com.bd2toolsbox.core.storage.LedgerRecord
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.ModSnapshotStore
 import com.bd2toolsbox.core.storage.OperationJournalStore
+import com.bd2toolsbox.core.storage.PreparedConvertedInstall
 import com.bd2toolsbox.core.storage.SafMediaExclusion
 import com.bd2toolsbox.core.storage.SettingsRepository
 import com.bd2toolsbox.core.storage.SharedPreferencesSettingsStore
@@ -75,6 +78,7 @@ import com.bd2toolsbox.core.storage.PristineVerifier
 import com.bd2toolsbox.core.storage.SnapshotCommit
 import com.bd2toolsbox.core.storage.SnapshotEntry
 import com.bd2toolsbox.core.storage.SnapshotLoad
+import com.bd2toolsbox.core.storage.StreamingDigest
 import com.bd2toolsbox.core.storage.Verdict
 import com.bd2toolsbox.data.model.*
 import com.bd2toolsbox.data.repository.AvatarRepository
@@ -132,13 +136,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 
 @HiltViewModel
@@ -573,7 +580,7 @@ class MainViewModel @Inject constructor(
         _backupOriginals.value = settingsRepository.backupOriginals()
         _dynamicColor.value = appearance.dynamicColor
         // 画质只认 SD/HD；历史版本存过 FHD（与 HD 同源的假档位），读回归一成 HD
-        _selectedQuality.value = settingsRepository.quality()
+        updateSelectedQuality(settingsRepository.quality())
         _appTheme.value = AppTheme.fromName(appearance.colorPreset)
         _themeMode.value = appearance.themeMode
         _onboardingDone.value = settingsRepository.onboardingDone()
@@ -1302,14 +1309,34 @@ class MainViewModel @Inject constructor(
     }
 
     fun setSelectedQuality(quality: String) {
-        _selectedQuality.value = quality
+        updateSelectedQuality(quality)
         settingsRepository.setQuality(quality)
+    }
+
+    private fun updateSelectedQuality(quality: String) = synchronized(bundleCleanLock) {
+        val tier = if (quality == "FHD") "HD" else quality
+        if (tier != _selectedQuality.value) {
+            _selectedQuality.value = tier
+            bundleQualityGeneration++
+            markBundleCleanStatesDirty()
+            if (_pcExclusiveState.value is PcExclusivePlanState.Ready) {
+                _pcExclusiveState.value = PcExclusivePlanState.Hidden
+            }
+        }
     }
 
     // ------------------------------------------------ 官方 PC 独占资源（_v3 / 反和谐）
 
     private val _pcExclusiveState = MutableStateFlow<PcExclusivePlanState>(PcExclusivePlanState.Hidden)
     val pcExclusiveState: StateFlow<PcExclusivePlanState> = _pcExclusiveState.asStateFlow()
+
+    private var cachedPcExclusiveCatalog: Pair<String, PcExclusiveCatalogResult>? = null
+    private val pcExclusiveCatalogFetch = Mutex()
+    private var pcExclusiveDialogJob: Job? = null
+    private var pcExclusiveDialogRequest = 0L
+    private var pcExclusivePrewarmJob: Job? = null
+    private var pcExclusiveIncludeCensorCloud = true
+    private var pcExclusiveSkipModdedBundles = true
 
     private val _pcExclusiveActiveCount = MutableStateFlow(0)
     val pcExclusiveActiveCount: StateFlow<Int> = _pcExclusiveActiveCount.asStateFlow()
@@ -1326,90 +1353,179 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    fun openPcExclusiveDialog() {
-        val context = appContext ?: return
+    @JvmOverloads
+    fun openPcExclusiveDialog(forceRefresh: Boolean = false) {
         if (hasActiveInstallTask()) {
-            toast(context, "当前有装入或还原任务正在进行，请稍候")
+            toast(appContext, "当前有装入或还原任务正在进行，请稍候")
             return
         }
-        _pcExclusiveState.value = PcExclusivePlanState.Loading("正在同步官方目录与本地游戏状态...")
-        viewModelScope.launch {
-            try {
-                val ready = withContext(Dispatchers.IO) {
-                    PythonRuntime.ensureStarted(context)
-                    refreshBundleCleanStates()
-                    val (ok, catalogResult) = modEngine.listPcExclusiveTargets(
-                        outputDir = context.filesDir.absolutePath,
-                        quality = _selectedQuality.value,
-                        includeCensorCloud = true,
-                    ) { msg ->
-                        _pcExclusiveState.value = PcExclusivePlanState.Loading(msg)
-                    }
-                    if (!ok || catalogResult == null) {
-                        return@withContext PcExclusivePlanState.Failed(
-                            cleanScanError ?: "无法读取官方资源目录，请检查网络后重试。"
-                        )
-                    }
-                    val records = installedModRepository.load()
-                    val byBundle = records.values.groupBy { it.snapshotTargetHash }
-                    val enriched = catalogResult.targets.map { raw ->
-                        val bname = raw.bundleName
-                        val clean = bundleCleanStates[bname]
-                        val locallyCached = canReuseOriginalLocally(bname, forRestore = false)
-                        val isPcInstalled = records.containsKey(pcExclusiveUriFor(bname)) &&
-                            (bundleCleanStates.isEmpty() || clean == BundleCleanState.MODIFIED)
-                        val bundleRecords = byBundle[bname].orEmpty()
-                        val conflicts = if (clean == BundleCleanState.MODIFIED && bundleRecords.isEmpty()) {
-                            listOf("游戏资源已被外部修改")
-                        } else bundleRecords.filterNot { isPcExclusiveModUri(it.modUri) }.map { it.modName }
-                        raw.copy(
-                            displayTitle = resolvePcExclusiveDisplayTitle(raw),
-                            isInstalled = isPcInstalled,
-                            isLocallyCached = locallyCached,
-                            conflictingModNames = conflicts,
-                        )
-                    }
-                    val activeBundles = records.values
-                        .filter { isPcExclusiveModUri(it.modUri) }
-                        .map { it.snapshotTargetHash }
-                        .filter { bname ->
-                            bundleCleanStates.isEmpty() || bundleCleanStates[bname] == BundleCleanState.MODIFIED
-                        }
-                        .toSet()
-                    _pcExclusiveActiveCount.value = activeBundles.size
-                    PcExclusivePlanState.Ready(
-                        version = catalogResult.version,
-                        degraded = catalogResult.degraded,
-                        targets = enriched,
-                        includeCensorCloud = true,
-                        skipModdedBundles = true,
-                        activeInstalledBundles = activeBundles,
-                    )
+        val request = synchronized(bundleCleanLock) {
+            if (forceRefresh || pcExclusiveCatalogFor(_selectedQuality.value) == null ||
+                !canReusePcExclusiveCleanStates()) {
+                _pcExclusiveState.value = PcExclusivePlanState.Loading("正在同步官方目录与本地游戏状态...")
+            }
+            ++pcExclusiveDialogRequest
+        }
+        pcExclusiveDialogJob?.cancel()
+        pcExclusiveDialogJob = viewModelScope.launch {
+            var refresh = forceRefresh
+            while (isActive) {
+                val version = bundleCleanVersion()
+                val cached = synchronized(bundleCleanLock) {
+                    if (refresh) null else pcExclusiveCatalogFor(version.quality)
                 }
-                _pcExclusiveState.value = ready
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                Log.e("MainViewModel", "加载 PC 独占资源列表失败", e)
-                _pcExclusiveState.value = PcExclusivePlanState.Failed(
-                    "加载失败：${e.message ?: "未知异常"}"
-                )
+                val result = try {
+                    withContext(Dispatchers.IO) {
+                        val (catalog, clean) = if (cached != null) {
+                            cached to syncPcExclusiveBundleCleanStates(version)
+                        } else coroutineScope {
+                            val local = async { syncPcExclusiveBundleCleanStates(version, force = refresh) }
+                            val remote = async {
+                                fetchPcExclusiveCatalog(appContext.filesDir.absolutePath, version, refresh) { message ->
+                                    synchronized(bundleCleanLock) {
+                                        if (pcExclusiveDialogRequest == request &&
+                                            version.qualityGeneration == bundleQualityGeneration &&
+                                            _pcExclusiveState.value is PcExclusivePlanState.Loading) {
+                                            _pcExclusiveState.value = PcExclusivePlanState.Loading(message)
+                                        }
+                                    }
+                                }
+                            }
+                            remote.await() to local.await()
+                        }
+                        if (catalog != null) buildPcExclusivePlan(catalog, clean)
+                        else PcExclusivePlanState.Failed(
+                            clean.error ?: "无法读取官方资源目录，请检查网络后重试。"
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    Log.e("MainViewModel", "加载 PC 独占资源列表失败", e)
+                    PcExclusivePlanState.Failed("加载失败：${e.message ?: "未知异常"}")
+                }
+                synchronized(bundleCleanLock) {
+                    if (pcExclusiveDialogRequest != request) return@launch
+                    if (version == bundleCleanVersion()) {
+                        _pcExclusiveState.value = if (result is PcExclusivePlanState.Ready) {
+                            _pcExclusiveActiveCount.value = result.activeInstalledBundles.size
+                            result.copy(
+                                includeCensorCloud = pcExclusiveIncludeCensorCloud,
+                                skipModdedBundles = pcExclusiveSkipModdedBundles,
+                            )
+                        } else {
+                            result
+                        }
+                        return@launch
+                    }
+                    refresh = forceRefresh && version.qualityGeneration != bundleQualityGeneration
+                    _pcExclusiveState.value = PcExclusivePlanState.Loading("正在同步官方目录与本地游戏状态...")
+                }
             }
         }
     }
 
+    fun refreshPcExclusiveDialog() = openPcExclusiveDialog(forceRefresh = true)
+
+    private fun pcExclusiveCatalogFor(quality: String): PcExclusiveCatalogResult? =
+        cachedPcExclusiveCatalog?.takeIf { it.first == quality }?.second
+
+    private suspend fun fetchPcExclusiveCatalog(
+        outputDir: String,
+        version: BundleCleanVersion,
+        force: Boolean = false,
+        onProgress: (String) -> Unit = {},
+    ): PcExclusiveCatalogResult? = pcExclusiveCatalogFetch.withLock {
+        synchronized(bundleCleanLock) {
+            if (version.qualityGeneration != bundleQualityGeneration) return@withLock null
+            if (!force) pcExclusiveCatalogFor(version.quality)?.let { return@withLock it }
+        }
+        PythonRuntime.ensureStarted(appContext)
+        val (ok, result) = modEngine.listPcExclusiveTargets(
+            outputDir, version.quality, includeCensorCloud = true, onProgress = onProgress,
+        )
+        currentCoroutineContext().ensureActive()
+        if (!ok || result == null) return@withLock null
+        synchronized(bundleCleanLock) {
+            if (version.qualityGeneration == bundleQualityGeneration && !result.degraded) {
+                cachedPcExclusiveCatalog = version.quality to result
+            }
+        }
+        result
+    }
+
+    private fun prewarmPcExclusiveCatalog() {
+        if (!initialized || pcExclusivePrewarmJob?.isActive == true) return
+        val version = bundleCleanVersion()
+        if (synchronized(bundleCleanLock) { pcExclusiveCatalogFor(version.quality) != null }) return
+        pcExclusivePrewarmJob = viewModelScope.launch(Dispatchers.IO) {
+            val outputDir = runCatching {
+                appContext.filesDir.takeIf { it.exists() }?.absolutePath
+            }.getOrNull() ?: return@launch
+            try {
+                coroutineScope {
+                    val local = async { syncPcExclusiveBundleCleanStates(version) }
+                    fetchPcExclusiveCatalog(outputDir, version)
+                    local.await()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A foreground open can still retry if startup prewarming fails.
+            }
+        }
+    }
+
+    private fun buildPcExclusivePlan(
+        catalog: PcExclusiveCatalogResult,
+        snapshot: BundleCleanSnapshot,
+    ): PcExclusivePlanState.Ready {
+        val records = installedModRepository.load()
+        val byBundle = records.values.groupBy { it.snapshotTargetHash }
+        val states = snapshot.states
+        val activeBundles = records.values
+            .filter { isPcExclusiveModUri(it.modUri) }
+            .map { it.snapshotTargetHash }
+            .filter { states.isEmpty() || states[it] == BundleCleanState.MODIFIED }
+            .toSet()
+        val enriched = catalog.targets.map { raw ->
+            val name = raw.bundleName
+            val bundleRecords = byBundle[name].orEmpty()
+            val conflicts = if (states[name] == BundleCleanState.MODIFIED && bundleRecords.isEmpty()) {
+                listOf("游戏资源已被外部修改")
+            } else bundleRecords.filterNot { isPcExclusiveModUri(it.modUri) }.map { it.modName }
+            raw.copy(
+                displayTitle = resolvePcExclusiveDisplayTitle(raw),
+                isInstalled = name in activeBundles,
+                isLocallyCached = canReuseOriginalLocally(name, forRestore = false, snapshot = snapshot),
+                conflictingModNames = conflicts,
+            )
+        }
+        return PcExclusivePlanState.Ready(catalog.version, catalog.degraded, enriched, activeInstalledBundles = activeBundles)
+    }
+
     fun dismissPcExclusiveDialog() {
-        _pcExclusiveState.value = PcExclusivePlanState.Hidden
+        synchronized(bundleCleanLock) {
+            pcExclusiveDialogRequest++
+            _pcExclusiveState.value = PcExclusivePlanState.Hidden
+        }
+        pcExclusiveDialogJob?.cancel()
     }
 
     fun setPcExclusiveIncludeCensorCloud(enabled: Boolean) {
-        val current = _pcExclusiveState.value as? PcExclusivePlanState.Ready ?: return
-        _pcExclusiveState.value = current.copy(includeCensorCloud = enabled)
+        synchronized(bundleCleanLock) {
+            val current = _pcExclusiveState.value as? PcExclusivePlanState.Ready ?: return
+            pcExclusiveIncludeCensorCloud = enabled
+            _pcExclusiveState.value = current.copy(includeCensorCloud = enabled)
+        }
     }
 
     fun setPcExclusiveSkipModdedBundles(enabled: Boolean) {
-        val current = _pcExclusiveState.value as? PcExclusivePlanState.Ready ?: return
-        _pcExclusiveState.value = current.copy(skipModdedBundles = enabled)
+        synchronized(bundleCleanLock) {
+            val current = _pcExclusiveState.value as? PcExclusivePlanState.Ready ?: return
+            pcExclusiveSkipModdedBundles = enabled
+            _pcExclusiveState.value = current.copy(skipModdedBundles = enabled)
+        }
     }
 
     fun startInstallPcExclusive(context: Context) {
@@ -1420,7 +1536,7 @@ class MainViewModel @Inject constructor(
             toast(context, "当前没有可装入的目标项")
             return
         }
-        _pcExclusiveState.value = PcExclusivePlanState.Hidden
+        dismissPcExclusiveDialog()
         processInstallJobs(context, targets.map { target ->
             InstallJob(
                 job = RepackJob(target.bundleName, emptyList()),
@@ -1442,7 +1558,7 @@ class MainViewModel @Inject constructor(
             toast(context, "当前没有已装入的 PC 独占资源需要还原")
             return
         }
-        _pcExclusiveState.value = PcExclusivePlanState.Hidden
+        dismissPcExclusiveDialog()
         processInstallJobs(context, bundles.map { bundleName ->
             InstallJob(RepackJob(bundleName, emptyList()))
         })
@@ -1588,6 +1704,7 @@ class MainViewModel @Inject constructor(
         // 扫描 —— python 侧 _scan_state 是全局单例，两个扫描会互相搅状态。
         pendingCheckResult = null
         if (ShizukuManager.scanRunning) return
+        markBundleCleanStatesDirty()
         ShizukuManager.markScanRunning(true)
         _bundleScanState.value = BundleScanState.Scanning(
             currentIndex = 0,
@@ -1649,6 +1766,7 @@ class MainViewModel @Inject constructor(
             } catch (e: Exception) {
                 _bundleScanState.value = BundleScanState.Failed(e.message ?: "Unknown error")
             } finally {
+                markBundleCleanStatesDirty()
                 ShizukuManager.markScanRunning(false)
                 // 扫描产出新索引，收尾初始化并触发一轮 mod 重扫。回 viewModelScope：
                 // 里面的刷新本来就挂在界面上，界面没了就不必跑（下次冷启动会重来）
@@ -1670,6 +1788,7 @@ class MainViewModel @Inject constructor(
         _isUpdatingCharacters.value = false
         refreshPcExclusiveActiveCount()
         if (modSourceDirs.value.isNotEmpty()) rescanAllModSources()
+        else prewarmPcExclusiveCatalog()
         // 头像预取排在扫描后面触发，但不等它 —— 扫描（Python + 文件遍历）与下几十张
         // 小图谁也不该等谁。此时角色表已经读完，URL 拼得出来。
         prefetchAvatars()
@@ -1741,6 +1860,7 @@ class MainViewModel @Inject constructor(
                 // T23：检查编排收进 ScanExecutor；这里只把四种结果映射成用户可见反馈。
                 // 失败原因不再笼统地归为「游戏没装」：未连接/读取失败/已最新在用户眼里
                 // 完全不同，笼统提示会让人白跑一趟重装游戏（真机实测：预解包期间误报）。
+                markBundleCleanStatesDirty()
                 val check = withContext(Dispatchers.IO) {
                     scanExecutor.check(context.filesDir.absolutePath)
                 }
@@ -1952,7 +2072,12 @@ class MainViewModel @Inject constructor(
     private fun processInstallJobs(context: Context) = processInstallJobs(context, _installJobs.value)
 
     private fun processInstallJobs(context: Context, jobs: List<InstallJob>) {
-        if (jobs.isEmpty() || !tryAcquireBundleWrite(context)) return
+        if (jobs.isEmpty()) return
+        if (jobs.distinctBy { it.job.hashedName }.size != jobs.size) {
+            toast(context, "同一个资源包只可选择一个变体，请取消重复选择后再装入")
+            return
+        }
+        if (!tryAcquireBundleWrite(context)) return
         showInstallBatch(jobs)
         installScope.launch(Dispatchers.Main.immediate) {
             val svcCtx = appContext
@@ -1972,15 +2097,16 @@ class MainViewModel @Inject constructor(
                 }
 
                 val batchCacheKey = jobs.first().jobId
-                val semaphore = Semaphore(5)
+                val baseFetch = Semaphore(6)
+                val pythonRepack = Semaphore(2)
+                val nextJob = AtomicInteger()
                 coroutineScope {
-                    jobs.forEach { installJob ->
+                    // Bound the number of downloaded bundles waiting to be repacked.
+                    repeat(minOf(jobs.size, 8)) {
                         launch(Dispatchers.IO) {
-                            semaphore.acquire()
-                            try {
-                                processSingleJob(svcCtx, installJob, batchCacheKey)
-                            } finally {
-                                semaphore.release()
+                            while (isActive) {
+                                val installJob = jobs.getOrNull(nextJob.getAndIncrement()) ?: break
+                                processSingleJob(svcCtx, installJob, batchCacheKey, baseFetch, pythonRepack)
                             }
                         }
                     }
@@ -2020,32 +2146,42 @@ class MainViewModel @Inject constructor(
      *
      * 空 modsToInstall = 纯还原任务（一键卸载走这条），不替换任何资源。
      */
-    private suspend fun processSingleJob(context: Context, installJob: InstallJob, cacheKey: String) {
+    private suspend fun processSingleJob(
+        context: Context,
+        installJob: InstallJob,
+        cacheKey: String,
+        baseFetch: Semaphore,
+        pythonRepack: Semaphore,
+    ) {
+        val jobContext = currentCoroutineContext()
         val hashedName = installJob.job.hashedName
         var originalDataCache: File? = null
         var repackedDataCache: File? = null
-        var modAssetsDir: File? = null
 
         try {
             require(JournalMoveFacts.isSafeSegment(hashedName)) { "无效的资源包名称：$hashedName" }
             val forRestore = installJob.job.modsToInstall.isEmpty() && !installJob.pcExclusive
-            val backupBase = if (forRestore) tryUseBackup(context, hashedName, forRestore = true)
-                else tryUseBackup(context, hashedName)
-            val localBase = backupBase ?: tryUseLocalBundle(context, hashedName)
-            val basePath = if (localBase != null) {
-                updateJobStatus(installJob.jobId, JobStatus.Downloading("已复用本地原版资源，跳过下载"))
-                localBase
-            } else {
-                updateJobStatus(installJob.jobId, JobStatus.Downloading("开始下载..."))
-                val (ok, result) = modEngine.downloadBundle(
-                    hashedName, selectedQuality.value, context.cacheDir.absolutePath, cacheKey
-                ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Downloading(progress)) }
-                if (!ok) throw IOException("Download failed: $result")
-                result
+            val (basePath, reusedLocal, reusedBackup) = baseFetch.withPermit {
+                val fromBackup = if (forRestore) tryUseBackup(context, hashedName, forRestore = true)
+                    else tryUseBackup(context, hashedName)
+                val fromLocal = fromBackup ?: tryUseLocalBundle(context, hashedName)
+                val path = if (fromLocal != null) {
+                    updateJobStatus(installJob.jobId, JobStatus.Downloading("已复用本地原版资源，跳过下载"))
+                    fromLocal
+                } else {
+                    updateJobStatus(installJob.jobId, JobStatus.Downloading("开始下载..."))
+                    val (ok, result) = modEngine.downloadBundle(
+                        hashedName, selectedQuality.value, context.cacheDir.absolutePath, cacheKey
+                    ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Downloading(progress)) }
+                    if (!ok) throw IOException("Download failed: $result")
+                    result
+                }
+                Triple(path, fromLocal != null, fromBackup != null)
             }
 
             val base = File(basePath)
             originalDataCache = base
+            jobContext.ensureActive()
             val hashDir = base.parentFile?.name
             require(JournalMoveFacts.isSafeSegment(hashDir) &&
                 base.parentFile?.parentFile?.name == hashedName && base.name == "__data" &&
@@ -2054,29 +2190,39 @@ class MainViewModel @Inject constructor(
             // The local copy may live on external storage. Preserve only the bundle layout,
             // not its absolute cache location, in the exported target path.
             val relativePath = "$hashedName/$hash/__data"
-            repackedDataCache = File(context.cacheDir, "repacked/$relativePath")
-            repackedDataCache.parentFile?.mkdirs()
+            val repacked = File(context.cacheDir, "repacked/$relativePath")
+            repackedDataCache = repacked
+            repacked.parentFile?.mkdirs()
 
             if (forRestore) {
-                if (localBase != null) base.copyTo(repackedDataCache, overwrite = true)
-                else restoreBaseBundle(installJob, base, repackedDataCache)
+                if (reusedLocal) {
+                    base.copyTo(repacked, overwrite = true, bufferSize = FILE_COPY_BUFFER_BYTES)
+                } else {
+                    pythonRepack.withPermit {
+                        jobContext.ensureActive()
+                        restoreBaseBundle(installJob, base, repacked)
+                    }
+                }
             }
             // A GAME_DIR backup may be ineligible for repacking but still protects restoration.
-            if (backupOriginals.value && backupBase == null &&
+            if (backupOriginals.value && !reusedBackup &&
                 !backupRepository.hasVerifiedBackup(hashedName, hash, forRestore = true)
             ) {
-                val provenance = if (localBase != null) {
+                val provenance = if (reusedLocal) {
                     provenanceFor(BaselineSource.GAME_DIR, hashedName, hash)
                 } else {
                     provenanceFor(BaselineSource.RESTORE_PRODUCT, hashedName, hash, base.length())
                 }
                 when {
-                    localBase != null -> backupRestoredBundle(hashedName, hash, base, provenance)
-                    forRestore -> backupRestoredBundle(hashedName, hash, repackedDataCache, provenance)
+                    reusedLocal -> backupRestoredBundle(hashedName, hash, base, provenance)
+                    forRestore -> backupRestoredBundle(hashedName, hash, repacked, provenance)
                     else -> {
                         val clean = File(context.cacheDir, "original_restore_stage/$relativePath")
                         try {
-                            restoreBaseBundle(installJob, base, clean)
+                            pythonRepack.withPermit {
+                                jobContext.ensureActive()
+                                restoreBaseBundle(installJob, base, clean)
+                            }
                             backupRestoredBundle(hashedName, hash, clean, provenance)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -2091,36 +2237,47 @@ class MainViewModel @Inject constructor(
             }
 
             if (installJob.pcExclusive) {
-                updateJobStatus(installJob.jobId, JobStatus.Installing("正在应用官方 PC 独占资源..."))
-                val (ok, message) = modEngine.applyPcExclusiveBundle(
-                    base.absolutePath,
-                    repackedDataCache.absolutePath,
-                ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Installing(progress)) }
+                val (ok, message) = pythonRepack.withPermit {
+                    jobContext.ensureActive()
+                    updateJobStatus(installJob.jobId, JobStatus.Installing("正在应用官方 PC 独占资源..."))
+                    modEngine.applyPcExclusiveBundle(
+                        base.absolutePath,
+                        repacked.absolutePath,
+                    ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Installing(progress)) }
+                }
                 if (!ok) throw Exception("PC 独占资源转换失败: $message")
                 if (message == "NOOP") {
                     updateJobStatus(installJob.jobId, JobStatus.Finished(""))
                     return
                 }
             } else if (!forRestore) {
-                updateJobStatus(installJob.jobId, JobStatus.Installing("Extracting mod files..."))
-                val assets = Files.createTempDirectory(context.cacheDir.toPath(), "mod_assets_").toFile()
-                modAssetsDir = assets
-                val modsToExtract = installJob.job.modsToInstall
-                for ((modIdx, mod) in modsToExtract.withIndex()) {
-                    val targetDir = if (modsToExtract.size > 1) File(assets, "mod_$modIdx") else assets
-                    extractModInto(mod, context, targetDir)
+                val (ok, message) = pythonRepack.withPermit {
+                    jobContext.ensureActive()
+                    updateJobStatus(installJob.jobId, JobStatus.Installing("Extracting mod files..."))
+                    val assets = Files.createTempDirectory(context.cacheDir.toPath(), "mod_assets_").toFile()
+                    try {
+                        val modsToExtract = installJob.job.modsToInstall
+                        for ((modIdx, mod) in modsToExtract.withIndex()) {
+                            jobContext.ensureActive()
+                            val targetDir = if (modsToExtract.size > 1) File(assets, "mod_$modIdx") else assets
+                            extractModInto(mod, context, targetDir)
+                        }
+                        jobContext.ensureActive()
+                        updateJobStatus(installJob.jobId, JobStatus.Installing("Repacking bundle..."))
+                        modEngine.repackBundle(
+                            base.absolutePath, assets.absolutePath,
+                            repacked.absolutePath, useAstc.value
+                        ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Installing(progress)) }
+                    } finally {
+                        runCatching { assets.deleteRecursively() }
+                    }
                 }
-
-                updateJobStatus(installJob.jobId, JobStatus.Installing("Repacking bundle..."))
-                val (ok, message) = modEngine.repackBundle(
-                    base.absolutePath, assets.absolutePath,
-                    repackedDataCache.absolutePath, useAstc.value
-                ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Installing(progress)) }
                 if (!ok) throw IOException("Repack failed: $message")
             }
 
             // ---- 落到公共目录 ----
-            val publicUri = saveFileToDownloads(context, repackedDataCache, relativePath, "Shared")
+            jobContext.ensureActive()
+            val publicUri = saveFileToDownloads(context, repacked, relativePath, "Shared")
             if (publicUri != null) {
                 updateJobStatus(installJob.jobId, JobStatus.Finished(relativePath))
             } else {
@@ -2138,10 +2295,9 @@ class MainViewModel @Inject constructor(
             }
             updateJobStatus(installJob.jobId, JobStatus.Failed(displayMessage = displayError, detailedLog = fullError))
         } finally {
-            // 三处临时产物逐一清理，单项失败不掩盖其余清理
+            // 逐一清理临时包，单项失败不掩盖其余清理
             originalDataCache?.takeIf { it.exists() }?.let { runCatching { it.delete() } }
             repackedDataCache?.takeIf { it.exists() }?.let { runCatching { it.delete() } }
-            modAssetsDir?.let { runCatching { it.deleteRecursively() } }
         }
     }
 
@@ -2196,7 +2352,7 @@ class MainViewModel @Inject constructor(
                         // processSingleJob 的 catch 转成 JobStatus.Failed，finally 清理临时目录。
                         val outFile = SafeArchivePaths.resolveInside(dest, entry.name)
                         outFile.parentFile?.mkdirs()
-                        outFile.outputStream().use { fos -> zis.copyTo(fos) }
+                        outFile.outputStream().use { fos -> zis.copyTo(fos, FILE_COPY_BUFFER_BYTES) }
                     }
                     entry = zis.nextEntry
                 }
@@ -2247,12 +2403,19 @@ class MainViewModel @Inject constructor(
             backupRepository.byteAnchoredBaseline(bundleName, hashDir)
         } else null
 
-    private fun canReuseOriginalLocally(bundleName: String, forRestore: Boolean): Boolean {
-        val hashDir = originalHashDir(bundleName) ?: return false
+    private fun canReuseOriginalLocally(
+        bundleName: String,
+        forRestore: Boolean,
+        snapshot: BundleCleanSnapshot = bundleCleanSnapshot(),
+    ): Boolean {
+        val hashDir = (snapshot.meta?.get(bundleName)?.second ?: snapshot.hashes[bundleName])
+            ?.takeIf(JournalMoveFacts::isSafeSegment) ?: return false
         // A live candidate still needs a digest comparison after the copy; do not count
         // a listing-only PRISTINE as a reusable original.
         return backupRepository.hasVerifiedBackup(bundleName, hashDir, forRestore) ||
-            localReuseBaseline(bundleName, hashDir) != null
+            (snapshot.states[bundleName] == BundleCleanState.PRISTINE &&
+                snapshot.hashes[bundleName] == hashDir &&
+                backupRepository.byteAnchoredBaseline(bundleName, hashDir) != null)
     }
 
     private fun tryUseBackup(context: Context, bundleName: String): String? =
@@ -2264,7 +2427,8 @@ class MainViewModel @Inject constructor(
         val dest = com.bd2toolsbox.core.storage.GameBundleLayout.dataFile(context.cacheDir, bundleName, hashDir)
         var verified = false
         try {
-            backupRepository.backupFile(bundleName, hashDir).copyTo(dest, overwrite = true)
+            backupRepository.backupFile(bundleName, hashDir)
+                .copyTo(dest, overwrite = true, bufferSize = FILE_COPY_BUFFER_BYTES)
             verified = verifier.classifyBackup(dest, baseline) == Verdict.PRISTINE
             return dest.absolutePath.takeIf { verified }
         } catch (cancelled: CancellationException) {
@@ -2452,7 +2616,7 @@ class MainViewModel @Inject constructor(
      * 如实回报「哪些备份没做成」—— 那正是用户原话要的「回报是否全部完成，
      * 如果没有则显示哪些没有」。
      *
-     * 用同步列表：`processSingleJob` 的 job 是并发跑的（`Semaphore(5)`），
+     * 用同步列表：`processSingleJob` 的 job 是分阶段并发跑的，
      * 累加必须线程安全。按 [FailedJobInfo.hashedName] 去重，同一个 bundle 只留一条。
      *
      * **不改变** [FinalInstallResult.successfulJobs] / [FinalInstallResult.failedJobs]：
@@ -2608,20 +2772,24 @@ class MainViewModel @Inject constructor(
                     PythonRuntime.ensureStarted(appContext)
                     refreshBundleCleanStates()
                 }
-                for (job in jobs) {
+                forEachPreparedConverted(jobs) { job, preparation ->
                     val bundleName = job.job.hashedName
-                    val mod = job.job.modsToInstall.single()
-                    updateJobStatus(job.jobId, JobStatus.Installing("准备装入 ${mod.name}"))
-                    if (backupOriginals.value) {
-                        val attempt = withContext(Dispatchers.IO) { backupPristineOriginal(bundleName) }
-                        if (attempt is BackupAttempt.Failed) {
-                            val message = "已跳过装入（未能备份原版）：${attempt.reason}"
-                            recordUnfinishedBackup(bundleName, message)
-                            updateJobStatus(job.jobId, JobStatus.Failed(message, "$message；目标未改动"))
-                            continue
+                    val result = when (preparation) {
+                        is ConvertedInstallPreparation.Failed ->
+                            ConvertedSubmitResult(false, preparation.error, preparation.error.message, false)
+                        is ConvertedInstallPreparation.Ready -> {
+                            if (backupOriginals.value) {
+                                val attempt = withContext(Dispatchers.IO) { backupPristineOriginal(bundleName) }
+                                if (attempt is BackupAttempt.Failed) {
+                                    val message = "已跳过装入（未能备份原版）：${attempt.reason}"
+                                    recordUnfinishedBackup(bundleName, message)
+                                    updateJobStatus(job.jobId, JobStatus.Failed(message, "$message；目标未改动"))
+                                    return@forEachPreparedConverted
+                                }
+                            }
+                            withContext(Dispatchers.IO) { submitOneConverted(preparation.prepared) }
                         }
                     }
-                    val result = withContext(Dispatchers.IO) { installOneConverted(appContext, mod, bundleName) }
                     if (result.completedSuccessfully) {
                         ok++
                         updateJobStatus(job.jobId, JobStatus.Finished(bundleName))
@@ -2680,21 +2848,86 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    /** 单个产物：独占暂存绑定 SHA/账本事实，再经 ConvertedInstallSubmitter 写前意图后覆盖。 */
-    private suspend fun installOneConverted(
-        context: Context,
+    /** Prepare at most one target ahead. The consumer still backs up and commits in request order. */
+    private suspend fun forEachPreparedConverted(
+        jobs: List<InstallJob>,
+        consume: suspend (InstallJob, ConvertedInstallPreparation) -> Unit,
+    ) {
+        val quality = _selectedQuality.value
+        val astc = _useAstc.value
+        val owned = Collections.synchronizedList(mutableListOf<PreparedConvertedInstall>())
+        try {
+            coroutineScope {
+                fun stage(job: InstallJob) = async(Dispatchers.IO) {
+                    try {
+                        val mod = job.job.modsToInstall.single()
+                        updateJobStatus(job.jobId, JobStatus.Installing("准备装入 ${mod.name}"))
+                        val preparation = prepareOneConverted(mod, job.job.hashedName, quality, astc)
+                        if (preparation is ConvertedInstallPreparation.Ready) {
+                            val prepared = preparation.prepared
+                            // A cancelled await must not strand a receipt returned by an IO worker.
+                            owned.add(prepared)
+                            currentCoroutineContext().ensureActive()
+                            val (valid, message) = modEngine.validateBundle(prepared.dataFile.absolutePath)
+                            if (!valid) {
+                                closeConvertedStaging(prepared)
+                                owned.remove(prepared)
+                                return@async Result.success(convertedPreparationFailure("校验未通过，已跳过：$message"))
+                            }
+                        }
+                        Result.success(preparation)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        // Surface an unexpected preflight exception at this target's turn,
+                        // not while an earlier target is replacing its game files.
+                        Result.failure(failure)
+                    }
+                }
+
+                var next = stage(jobs.first())
+                for ((index, job) in jobs.withIndex()) {
+                    val current = next
+                    if (index < jobs.lastIndex) next = stage(jobs[index + 1])
+                    val preparation = current.await().getOrThrow()
+                    try {
+                        consume(job, preparation)
+                    } finally {
+                        if (preparation is ConvertedInstallPreparation.Ready) {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                closeConvertedStaging(preparation.prepared)
+                                owned.remove(preparation.prepared)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            // coroutineScope has joined its workers; only unconsumed staging remains here.
+            if (owned.isNotEmpty()) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    owned.forEach(::closeConvertedStaging)
+                }
+            }
+        }
+    }
+
+    private fun convertedPreparationFailure(message: String) = ConvertedInstallPreparation.Failed(
+        OperationError(OperationErrorKind.INVALID_INPUT, message)
+    )
+
+    private fun prepareOneConverted(
         mod: ModInfo,
-        bundleName: String
-    ): ConvertedSubmitResult {
-        fun rejected(message: String) = ConvertedSubmitResult(
-            false, OperationError(OperationErrorKind.INVALID_INPUT, message), message, false
-        )
+        bundleName: String,
+        quality: String,
+        astc: Boolean,
+    ): ConvertedInstallPreparation {
         val hashDir = mod.convertedHashDir
         if (hashDir.isNullOrBlank()) {
-            return rejected("缺少 convertedHashDir，拒绝覆盖：$bundleName")
+            return convertedPreparationFailure("缺少 convertedHashDir，拒绝覆盖：$bundleName")
         }
-        val cache = context.externalCacheDir
-            ?: return rejected("没有 externalCacheDir，Shizuku 读不到暂存")
+        val cache = appContext.externalCacheDir
+            ?: return convertedPreparationFailure("没有 externalCacheDir，Shizuku 读不到暂存")
         val stagingRoot = File(cache, "converted_staging_owned")
         val now = System.currentTimeMillis()
         val frozen = listOf(
@@ -2703,69 +2936,62 @@ class MainViewModel @Inject constructor(
                 modName = mod.name,
                 familyKey = mod.resolvedFamilyKey ?: bundleName,
                 snapshotTargetHash = bundleName,
-                quality = _selectedQuality.value,
-                usedAstc = _useAstc.value,
+                quality = quality,
+                usedAstc = astc,
                 installedAt = now
             )
         )
-        val preparation = ConvertedInstallStaging(stagingRoot).prepareSingleFile(bundleName, hashDir, frozen) { dest ->
-            copyConvertedSourceInto(context, mod, dest)
-        }
-        val prepared = when (preparation) {
-            is ConvertedInstallPreparation.Failed -> return rejected(preparation.error.message)
-            is ConvertedInstallPreparation.Ready -> preparation.prepared
-        }
-        return try {
-            val verdict = modEngine.validateBundle(prepared.dataFile.absolutePath)
-            if (!verdict.first) return rejected("校验未通过，已跳过：${verdict.second}")
-            ConvertedInstallSubmitter(installedModRepository).submit(
-                operationId = "converted-${java.util.UUID.randomUUID()}",
-                target = prepared.target,
-                validateBeforeReplace = prepared::verifyUnchanged,
-                replaceTarget = replace@{
-                    val result = ShizukuManager.installConvertedBundle(prepared.sourceDir.absolutePath, bundleName)
-                    if (result.first) prepared.verifyUnchanged()?.let { return@replace false to it.message }
-                    result
-                },
-                commitLedger = {
-                    val write = installedModRepository.recordTargetOverwrites(mapOf(bundleName to frozen))
-                    reportLedgerWrite(write, "装入记账")
-                    (write as? LedgerWrite.Failed)?.error
-                }
-            )
-        } finally {
-            try {
-                prepared.close()
-            } catch (e: Exception) {
-                Log.w("MainViewModel", "关闭 converted 暂存失败：$bundleName", e)
-            }
+        return ConvertedInstallStaging(stagingRoot).prepareSingleFileFromStream(bundleName, hashDir, frozen) {
+            openConvertedSource(appContext, mod)
         }
     }
 
-    private fun copyConvertedSourceInto(context: Context, mod: ModInfo, dest: File): Boolean {
-        return try {
-            val hashDir = requireNotNull(mod.convertedHashDir)
-            val readable = resolveRealPath(mod.uri)?.let { real ->
-                SafeArchivePaths.resolveInside(File(real), "$hashDir/__data").takeIf { it.isFile && it.canRead() }
+    private suspend fun submitOneConverted(prepared: PreparedConvertedInstall): ConvertedSubmitResult {
+        val bundleName = prepared.target.bundleName
+        val frozen = requireNotNull(prepared.target.recoveryFacts).ledgerUpserts
+        return ConvertedInstallSubmitter(installedModRepository).submit(
+            operationId = "converted-${java.util.UUID.randomUUID()}",
+            target = prepared.target,
+            validateBeforeReplace = prepared::verifyUnchanged,
+            replaceTarget = replace@{
+                markBundleCleanStatesDirty()
+                val result = try {
+                    ShizukuManager.installConvertedBundle(prepared.sourceDir.absolutePath, bundleName)
+                } finally {
+                    markBundleCleanStatesDirty()
+                }
+                if (result.first) prepared.verifyUnchanged()?.let { return@replace false to it.message }
+                result
+            },
+            commitLedger = {
+                val write = installedModRepository.recordTargetOverwrites(mapOf(bundleName to frozen))
+                reportLedgerWrite(write, "装入记账")
+                (write as? LedgerWrite.Failed)?.error
             }
-            if (readable != null) {
-                readable.copyTo(dest, overwrite = true)
-                return true
-            }
-            val source = DocumentFileCopySource(context, mod.uri)
-            val selected = source.listChildren(source.rootId).singleOrNull { it.isDirectory && it.name == hashDir }
-                ?: return false
-            val data = source.listChildren(selected.id).singleOrNull { !it.isDirectory && it.name == "__data" }
-                ?: return false
-            val input = source.openFile(data.id) ?: return false
-            input.use { stream -> dest.outputStream().use { stream.copyTo(it) } }
-            true
-        } catch (e: java.util.concurrent.CancellationException) {
-            throw e
+        )
+    }
+
+    private fun closeConvertedStaging(prepared: PreparedConvertedInstall) {
+        try {
+            prepared.close()
         } catch (e: Exception) {
-            Log.w("MainViewModel", "converted 源复制失败：${mod.name}", e)
-            false
+            Log.w("MainViewModel", "关闭 converted 暂存失败：${prepared.target.bundleName}", e)
         }
+    }
+
+    private fun openConvertedSource(context: Context, mod: ModInfo): InputStream? {
+        val hashDir = requireNotNull(mod.convertedHashDir)
+        val readable = resolveRealPath(mod.uri)?.let { real ->
+            SafeArchivePaths.resolveInside(File(real), "$hashDir/__data").takeIf { it.isFile && it.canRead() }
+        }
+        if (readable != null) return readable.inputStream()
+
+        val source = DocumentFileCopySource(context, mod.uri)
+        val selected = source.listChildren(source.rootId).singleOrNull { it.isDirectory && it.name == hashDir }
+            ?: return null
+        val data = source.listChildren(selected.id).singleOrNull { !it.isDirectory && it.name == "__data" }
+            ?: return null
+        return source.openFile(data.id)
     }
 
     /** Keep the original tree grant when querying the selected hash directory and `__data`. */
@@ -3408,8 +3634,11 @@ class MainViewModel @Inject constructor(
                 )
             }
             commitRequested = true
-            val runResult = withContext(Dispatchers.IO) {
-                commitHost.execute(request)
+            markBundleCleanStatesDirty()
+            val runResult = try {
+                withContext(Dispatchers.IO) { commitHost.execute(request) }
+            } finally {
+                markBundleCleanStatesDirty()
             }
             if (runResult == null) {
                 // 宿主没能开始跑（例如系统拒绝启动前台服务）：不能照常当成功
@@ -3520,8 +3749,15 @@ class MainViewModel @Inject constructor(
         refreshPcExclusiveActiveCount()
     }
 
-    private fun refreshShizukuReadiness(): Boolean =
-        ShizukuManager.isAvailable().also { _shizukuReady.value = it }
+    private fun refreshShizukuReadiness(): Boolean {
+        val available = ShizukuManager.isAvailable()
+        synchronized(bundleCleanLock) {
+            if (_shizukuReady.value != available) markBundleCleanStatesDirty()
+            _shizukuReady.value = available
+        }
+        return available
+    }
+
 
     /**
      * 重新检测 Shizuku 是否已启动，并就地更新完成/还原对话框的状态。
@@ -3534,6 +3770,7 @@ class MainViewModel @Inject constructor(
      * @return 检测后 Shizuku 是否可用，供 UI 层给出即时反馈
      */
     fun recheckShizuku(): Boolean {
+        markBundleCleanStatesDirty()
         val available = refreshShizukuReadiness()
         if (!hasActiveInstallTask()) resetMoveState()
         if (available) supplementShizukuInitialization()
@@ -3813,6 +4050,7 @@ class MainViewModel @Inject constructor(
 
     fun rescanAllModSources(preserveSelection: Boolean = false) {
         if (!preserveSelection) clearSelectionForNextScan.set(true)
+        markBundleCleanStatesDirty()
         pendingScan = true
         if (scanJob?.isActive == true) return
 
@@ -3834,6 +4072,7 @@ class MainViewModel @Inject constructor(
                 try {
                     isUpdatingCharacters.first { !it }
                     refreshBundleCleanStates()
+                    withContext(Dispatchers.Main) { prewarmPcExclusiveCatalog() }
                     val scanQuality = _selectedQuality.value
                     val catalogHashes = catalogBundleMeta.orEmpty().mapValues { it.value.second }
                     val hidden = loadHidden()
@@ -4199,6 +4438,44 @@ class MainViewModel @Inject constructor(
 
     // ---------------------------------------------------------------- 干净检测
 
+    private data class BundleCleanVersion(val quality: String, val qualityGeneration: Long, val localGeneration: Long)
+
+    private data class BundleCleanSnapshot(
+        val states: Map<String, BundleCleanState>,
+        val hashes: Map<String, String>,
+        val meta: Map<String, Pair<Long, String>>?,
+        val error: String?,
+    )
+
+    private val bundleCleanLock = Any()
+    private val bundleCleanScan = Mutex()
+    private var bundleQualityGeneration = 0L
+    private var bundleCleanGeneration = 0L
+    private var pcExclusiveCleanStatesDirty = true
+
+    private fun bundleCleanVersion() = synchronized(bundleCleanLock) {
+        BundleCleanVersion(_selectedQuality.value, bundleQualityGeneration, bundleCleanGeneration)
+    }
+
+    private fun markBundleCleanStatesDirty() {
+        synchronized(bundleCleanLock) {
+            bundleCleanGeneration++
+            pcExclusiveCleanStatesDirty = true
+        }
+    }
+
+    private fun bundleCleanSnapshot() = synchronized(bundleCleanLock) {
+        BundleCleanSnapshot(bundleCleanStates, gameBundleHashes, catalogBundleMeta, cleanScanError)
+    }
+
+    private fun canReusePcExclusiveCleanStates() =
+        !pcExclusiveCleanStatesDirty && (bundleCleanStates.isNotEmpty() || !ShizukuManager.isRunning())
+
+    private fun freshBundleCleanSnapshot(version: BundleCleanVersion) = synchronized(bundleCleanLock) {
+        if (version == bundleCleanVersion() && canReusePcExclusiveCleanStates()) bundleCleanSnapshot()
+        else null
+    }
+
     /** 上次干净检测的结果：bundle 名 -> 干净程度。装 mod 时用它决定基底从哪来。 */
     private var bundleCleanStates: Map<String, BundleCleanState> = emptyMap()
 
@@ -4225,6 +4502,7 @@ class MainViewModel @Inject constructor(
     /** 当前画质 catalog 的 bundle 元数据（bundle 名 -> (原版大小, 内容哈希)）。
      *  null = 这次没拿到（离线且无缓存），查表类的检查只能跳过。 */
     private var catalogBundleMeta: Map<String, Pair<Long, String>>? = null
+    private var catalogBundleMetaQuality: String? = null
 
     /**
      * **另一档**画质（HD ↔ SD）的 bundle 元数据，只用于分辨「版本轮换」与「画质错配」。
@@ -4261,69 +4539,115 @@ class MainViewModel @Inject constructor(
      * 重打包产物沿用原版的路径结构，所以目录名对 mod 版和原版是一样的 —— 只有大小
      * 能区分两者，这也是当初给 listBundleDirectory 加 size 字段的原因。
      */
-    private suspend fun refreshBundleCleanStates(): Map<String, BundleCleanState> {
-        val context = appContext ?: return emptyMap()
+    private suspend fun refreshBundleCleanStates(): Map<String, BundleCleanState> = withContext(Dispatchers.IO) {
+        bundleCleanScan.withLock {
+            var version: BundleCleanVersion
+            var snapshot: BundleCleanSnapshot
+            do {
+                version = bundleCleanVersion()
+                val local = ShizukuManager.listGameBundles()
 
-        val local = ShizukuManager.listGameBundles()
-
-        // 画质自检 + 取元数据：先按当前档位取，对不上时换另一档比对比对。
-        // Shizuku 没开也要取 —— 扫描期校验（异常 mod 判定）要查这张表，查表本身
-        // 不依赖游戏目录；只是没了目录实际值，画质自检做不了，按设置档位取。
-        var metaHint: String? = null
-        val metaResult = withContext(Dispatchers.IO) {
-            val result = if (local != null) {
-                detectQualityAndFetchMeta(context, local) { msg ->
+                // 画质自检 + 取元数据：先按当前档位取，对不上时换另一档比对比对。
+                // Shizuku 没开也要取 —— 扫描期校验（异常 mod 判定）依赖这张表。
+                var metaHint: String? = null
+                val progress: (String) -> Unit = { msg ->
                     Log.d("MainViewModel", "bundleMeta: $msg")
                     if (msg.contains("失败")) metaHint = msg
                 }
-            } else {
-                modEngine.getBundleMeta(
-                    context.filesDir.absolutePath, _selectedQuality.value
-                ) { msg ->
-                    Log.d("MainViewModel", "bundleMeta: $msg")
-                    if (msg.contains("失败")) metaHint = msg
+                val meta = if (local != null) {
+                    detectQualityAndFetchMeta(appContext, local, version.quality, onProgress = progress) { other ->
+                        synchronized(bundleCleanLock) {
+                            if (version == bundleCleanVersion()) {
+                                setSelectedQuality(other)
+                                version = bundleCleanVersion()
+                            }
+                        }
+                    }
+                } else {
+                    modEngine.getBundleMeta(appContext.filesDir.absolutePath, version.quality, progress)
+                }
+                val otherMeta = fetchOtherTierMeta(appContext, version.quality, meta)
+                snapshot = populateBundleCleanStates(version, local, meta, metaHint, updateOtherTier = true, otherMeta = otherMeta)
+            } while (version != bundleCleanVersion())
+            snapshot.states
+        }
+    }
+
+    private suspend fun syncPcExclusiveBundleCleanStates(
+        version: BundleCleanVersion,
+        force: Boolean = false,
+    ): BundleCleanSnapshot {
+        if (!force) freshBundleCleanSnapshot(version)?.let { return it }
+        return bundleCleanScan.withLock {
+            if (!force) freshBundleCleanSnapshot(version)?.let { return@withLock it }
+            val local = ShizukuManager.listGameBundles()
+            var metaHint: String? = null
+            val cached = synchronized(bundleCleanLock) {
+                if (catalogBundleMetaQuality == version.quality) catalogBundleMeta?.let { it to catalogMetaDegraded }
+                else null
+            }
+            val meta = cached ?: run {
+                PythonRuntime.ensureStarted(appContext)
+                modEngine.getBundleMeta(appContext.filesDir.absolutePath, version.quality) { message ->
+                    if (message.contains("失败")) metaHint = message
                 }
             }
-            // 另一档画质的表：判断「版本轮换 vs 画质错配」要用（见 otherTierBundleMeta）。
-            // 画质自检（detectQualityAndFetchMeta）可能刚切过档，所以这里读的是切换后的
-            // _selectedQuality —— 拿到的就是「不是当前档」的那一档。
-            otherTierBundleMeta = fetchOtherTierMeta(context, result)
-            result
+            populateBundleCleanStates(version, local, meta, metaHint)
         }
+    }
+
+    private suspend fun populateBundleCleanStates(
+        version: BundleCleanVersion,
+        local: Map<String, Pair<String, Long>>?,
+        metaResult: Pair<Map<String, Pair<Long, String>>, Boolean>?,
+        metaHint: String?,
+        updateOtherTier: Boolean = false,
+        otherMeta: Map<String, Pair<Long, String>>? = null,
+    ): BundleCleanSnapshot {
         val meta = metaResult?.first
-        catalogBundleMeta = meta
-        catalogMetaDegraded = metaResult?.second == true
-        if (catalogMetaDegraded) {
+        val degraded = metaResult?.second == true
+        if (degraded) {
             Log.i("MainViewModel", "bundle 元数据来自磁盘缓存（离线降级），判定结果可能基于旧版 catalog")
         }
 
-        if (local == null) {
-            bundleCleanStates = emptyMap()      // 拿不到实际值就不做判断，而非假定干净
-            gameBundleHashes = emptyMap()
-            // 空表和「检测失败」必须分开：前者是「确实都干净」，后者是「不知道」。
-            // 一键卸载据此决定是报错还是说「没有需要卸载的」—— 混在一起会让
-            // 网络/Shizuku 出问题时显示「所有资源都是官方原版」，用户以为已经卸干净了。
-            cleanScanError = "无法读取游戏目录。请确认 Shizuku 正在运行，然后在设置里点「重新检测 Shizuku」。"
-            cleanScanDetail = null
-            return bundleCleanStates
+        // 空表和「检测失败」必须分开：拿不到实际值就不做判断，而非假定干净。
+        val states = if (local != null && meta != null) classifyBundleListings(local, meta) else emptyMap()
+        val error = when {
+            local == null -> "无法读取游戏目录。请确认 Shizuku 正在运行，然后在设置里点「重新检测 Shizuku」。"
+            meta == null -> "无法获取官方资源清单，请检查网络后重试。"
+            else -> null
         }
-        gameBundleHashes = local.mapValues { it.value.first }
-
-        if (meta == null) {
-            bundleCleanStates = emptyMap()
-            cleanScanError = "无法获取官方资源清单，请检查网络后重试。"
-            cleanScanDetail = "判断哪些资源被改过，要先从官方 CDN（cdn.bd2.pmang.cloud）" +
-                    "取到一份资源清单（catalog），这一步没成功。" +
-                    (metaHint?.let { "\n\n$it" } ?: "")
-            return bundleCleanStates
+        val snapshot = BundleCleanSnapshot(states, local.orEmpty().mapValues { it.value.first }, meta, error)
+        currentCoroutineContext().ensureActive()
+        synchronized(bundleCleanLock) {
+            if (version != bundleCleanVersion()) return snapshot
+            if (updateOtherTier || catalogBundleMetaQuality != version.quality || catalogBundleMeta !== meta) {
+                otherTierBundleMeta = otherMeta
+            }
+            catalogBundleMeta = meta
+            catalogBundleMetaQuality = version.quality
+            catalogMetaDegraded = degraded
+            bundleCleanStates = states
+            gameBundleHashes = snapshot.hashes
+            cleanScanError = error
+            cleanScanDetail = if (local != null && meta == null) {
+                "判断哪些资源被改过，要先从官方 CDN（cdn.bd2.pmang.cloud）" +
+                    "取到一份资源清单（catalog），这一步没成功。" + (metaHint?.let { "\n\n$it" } ?: "")
+            } else null
+            // An unavailable game directory can settle to ledger-only while Shizuku is offline.
+            pcExclusiveCleanStatesDirty = local != null && meta == null
         }
+        return snapshot
+    }
 
+    private fun classifyBundleListings(
+        local: Map<String, Pair<String, Long>>,
+        meta: Map<String, Pair<Long, String>>,
+    ): Map<String, BundleCleanState> {
         val states = HashMap<String, BundleCleanState>(meta.size)
-        val hasBackupRepo = true
         for ((name, expected) in meta) {
             val (expectedSize, expectedHash) = expected
             val actual = local[name]
-            val hashDir = actual?.first
             if (actual == null) {
                 states[name] = BundleCleanState.ABSENT
                 continue
@@ -4341,11 +4665,8 @@ class MainViewModel @Inject constructor(
             // 就是「锚点一致」级。真正的字节级判定在使用点（tryUseLocalBundle /
             // tryUseBackup），那里读得到字节，走的是 classify() 的摘要比对。
             val catalogAnchor = CatalogAnchor(expectedHashDir = expectedHash, size = expectedSize)
-            val backupBaseline = if (hasBackupRepo && hashDir != null) {
-                backupRepository.byteAnchoredBaseline(name, hashDir)
-            } else {
-                null
-            }
+            val hashDir = actual.first
+            val backupBaseline = backupRepository.byteAnchoredBaseline(name, hashDir)
             states[name] = verifier.classifyListing(
                 hashDir = hashDir,
                 size = actual.second,
@@ -4353,9 +4674,6 @@ class MainViewModel @Inject constructor(
                 backup = backupBaseline,
             ).toBundleCleanState()
         }
-        bundleCleanStates = states
-        cleanScanError = null
-        cleanScanDetail = null
         Log.d("MainViewModel", "干净检测: ${states.size} 个 bundle，" +
                 "其中被修改 ${states.count { it.value == BundleCleanState.MODIFIED }} 个")
         return states
@@ -4391,9 +4709,10 @@ class MainViewModel @Inject constructor(
     private suspend fun detectQualityAndFetchMeta(
         context: Context,
         local: Map<String, Pair<String, Long>>,
-        onProgress: (String) -> Unit
+        selected: String,
+        onProgress: (String) -> Unit,
+        onQualityDetected: (String) -> Unit,
     ): Pair<Map<String, Pair<Long, String>>, Boolean>? {
-        val selected = _selectedQuality.value
         val selectedResult = modEngine.getBundleMeta(context.filesDir.absolutePath, selected, onProgress)
             ?: return null
         val selectedMeta = selectedResult.first
@@ -4410,7 +4729,7 @@ class MainViewModel @Inject constructor(
             ?: return selectedResult
         if (hashMatchRatio(local, otherResult.first) > hashMatchRatio(local, selectedMeta)) {
             Log.i("MainViewModel", "画质自检：游戏资源是 $other（原设置 $selected），已自动切换")
-            setSelectedQuality(other)
+            onQualityDetected(other)
             return otherResult
         }
         return selectedResult
@@ -4442,10 +4761,11 @@ class MainViewModel @Inject constructor(
      */
     private fun fetchOtherTierMeta(
         context: Context,
+        quality: String,
         currentResult: Pair<Map<String, Pair<Long, String>>, Boolean>?
     ): Map<String, Pair<Long, String>>? {
         if (currentResult == null || currentResult.second) return null
-        val other = if (_selectedQuality.value == "HD") "SD" else "HD"
+        val other = if (quality == "HD") "SD" else "HD"
         return try {
             val result = modEngine.getBundleMeta(context.filesDir.absolutePath, other) { }
             if (result == null || result.second) {
@@ -4647,16 +4967,21 @@ class MainViewModel @Inject constructor(
         val context = appContext ?: return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val result = modEngine.getBundleMeta(
-                    context.filesDir.absolutePath, _selectedQuality.value
-                ) { }
-                if (result == null) return@launch
-                catalogBundleMeta = result.first
-                catalogMetaDegraded = result.second
-                // 与这张表成对更新：判画质错配要看另一档（见 otherTierBundleMeta）。
-                // 不跟着刷的话，离线时没取到的那一档会一直缺着，hash 不符的产物
-                // 联网后仍然全按保守的 STALE 处理 —— 用户点了「重试」却没变化。
-                otherTierBundleMeta = fetchOtherTierMeta(context, result)
+                bundleCleanScan.withLock {
+                    val version = bundleCleanVersion()
+                    val result = modEngine.getBundleMeta(context.filesDir.absolutePath, version.quality) { }
+                        ?: return@launch
+                    // 与这张表成对更新：判画质错配要看另一档（见 otherTierBundleMeta）。
+                    val other = fetchOtherTierMeta(context, version.quality, result)
+                    synchronized(bundleCleanLock) {
+                        if (version.qualityGeneration != bundleQualityGeneration) return@launch
+                        markBundleCleanStatesDirty()
+                        catalogBundleMeta = result.first
+                        catalogBundleMetaQuality = version.quality
+                        catalogMetaDegraded = result.second
+                        otherTierBundleMeta = other
+                    }
+                }
                 val revalidated = applyInstallState(validateMods(context, _modsList.value))
                 // 与扫描同一条回写路径，墓碑也要一起套用：不然「重试」这几秒里被乐观删掉的
                 // 条目会被这一遍整表回写复活（它的文件同样还在磁盘上）
@@ -5015,7 +5340,7 @@ class MainViewModel @Inject constructor(
             val stream = resolver.openOutputStream(targetUri, "wt")
             if (stream == null) false else {
                 stream.use { output ->
-                    file.inputStream().use { it.copyTo(output) }
+                    file.inputStream().use { it.copyTo(output, FILE_COPY_BUFFER_BYTES) }
                 }
                 true
             }
@@ -5406,6 +5731,7 @@ class MainViewModel @Inject constructor(
      * 核对并修复安装记录：只读拷出游戏 __data、按冻结 SHA 补账，不重新安装。
      */
     fun reconcilePendingInstalls() {
+        markBundleCleanStatesDirty()
         installScope.launch {
             val connection = ShizukuManager.acquireConnection()
             try {
@@ -5438,6 +5764,7 @@ class MainViewModel @Inject constructor(
                     }
                 }
             } finally {
+                markBundleCleanStatesDirty()
                 ShizukuManager.releaseConnection(connection)
             }
         }
@@ -5468,6 +5795,7 @@ class MainViewModel @Inject constructor(
             val err = installedModRepository.discardPendingJournal()
             withContext(Dispatchers.Main) {
                 if (err == null) {
+                    markBundleCleanStatesDirty()
                     refreshRecoveryStateAfterResolution()
                     runCatching { refreshInstallStates() }
                     _ledgerResetNotice.value = "已清除上次未完成的中断记录，现在可以正常装入。"

@@ -19,6 +19,8 @@ import os
 import struct
 import tempfile
 import threading
+import time
+from concurrent.futures import Future
 
 import requests
 
@@ -40,35 +42,77 @@ _MAINTENANCE_HEADERS = {
 
 CDN_QUALITIES = ("HD", "SD")
 
+_VERSION_CACHE_TTL = 600.0
+_version_cache_lock = threading.Lock()
+_version_cache = None
+_version_fetch = None
+
 
 def normalize_quality(quality):
     """把界面画质换成 CDN 上真实存在的那一档（FHD → HD）。"""
     return "HD" if quality == "FHD" else quality
 
 
-def get_cdn_version(quality):
+def clear_cdn_version_cache():
+    """清空版本缓存；已在途的请求不再回填。"""
+    global _version_cache, _version_fetch
+    with _version_cache_lock:
+        _version_cache = None
+        _version_fetch = None
+
+
+def get_cdn_version(quality, force_refresh=False):
     """查当前 CDN 版本号。HD → bundle_version，SD → bundle_version_sd。
 
-    设备上走 java.net（Chaquopy 环境里 requests 也能用，但 HttpURLConnection
-    对 gzip/超时的行为与游戏客户端一致）；PC 上没 java，退回 requests。
-    失败返回 None，由调用方决定怎么报。
+    两档共享一次维护查询和 600 秒缓存；force_refresh 可绕过缓存。
+    查询失败或版本为空时返回 None，不缓存该结果。
     """
-    quality = normalize_quality(quality)
-    binary = _fetch_maintenance_binary()
-    if binary is None:
-        return None
+    global _version_cache, _version_fetch
+    quality = "HD" if normalize_quality(quality) == "HD" else "SD"
+    with _version_cache_lock:
+        if not force_refresh and _version_cache is not None:
+            expires_at, versions = _version_cache
+            if time.monotonic() < expires_at and quality in versions:
+                return versions[quality]
+
+        fetch = force_refresh or _version_fetch is None
+        if fetch:
+            _version_fetch = Future()
+        pending = _version_fetch
+    if not fetch:
+        return pending.result().get(quality)
+
+    versions = {}
     try:
+        versions = _fetch_cdn_versions()
+    finally:
+        with _version_cache_lock:
+            # 清缓存或开始强刷后，旧查询只唤醒等待者，不再回填。
+            if _version_fetch is pending:
+                if versions:
+                    _version_cache = (time.monotonic() + _VERSION_CACHE_TTL, versions)
+                _version_fetch = None
+            pending.set_result(versions)
+    return versions.get(quality)
+
+
+def _fetch_cdn_versions():
+    try:
+        binary = _fetch_maintenance_binary()
+        if not binary:
+            return {}
         response = maintenance_info_pb2.MaintenanceInfoResponse()
         response.ParseFromString(binary)
         market = response.market_info
-        return market.bundle_version if quality == 'HD' else market.bundle_version_sd
+        versions = {"HD": market.bundle_version, "SD": market.bundle_version_sd}
+        return {quality: version for quality, version in versions.items() if version}
     except Exception as e:
-        print(f"Failed to parse maintenance info: {e}")
-        return None
+        print(f"Failed to read maintenance info: {e}")
+        return {}
 
 
 def _fetch_maintenance_binary():
-    """请求 MaintenanceInfo，返回 protobuf 字节；失败返回 None。"""
+    """请求 MaintenanceInfo：设备走 java.net，PC 退回 requests。失败返回 None。"""
     try:
         try:
             return _maintenance_via_java()

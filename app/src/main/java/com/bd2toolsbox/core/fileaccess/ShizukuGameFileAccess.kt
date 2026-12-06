@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.bd2toolsbox.IFileService
 import com.bd2toolsbox.core.engine.ModEngine
@@ -12,11 +13,14 @@ import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.storage.GameBundleLayout
 import com.bd2toolsbox.data.model.BundleCheckResult
 import com.bd2toolsbox.service.ShizukuFileService
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,6 +29,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 
 /**
  * [GameFileAccess] 的 Shizuku 实现（T19）。
@@ -93,8 +102,8 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         .processNameSuffix("file_service")
         .debuggable(android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.R)
         .tag("file_service")
-        // v8 updates owner inheritance for both file copies and newly created directories.
-        .version(8)
+        // v9 introduces a read-only descriptor for local bundle scans.
+        .version(9)
 
     private inner class Binding : ServiceConnection, IBinder.DeathRecipient {
         val ready = CompletableDeferred<Boolean>()
@@ -213,6 +222,13 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
                 if (!isAvailable()) return@withConnection false
                 val service = ensureServiceBound() ?: return@withConnection false
                 val gamePath = GameBundleLayout.remoteDataPath(GAME_SHARED_PATH, bundleName, hashDir)
+                val context = currentCoroutineContext()
+                context.ensureActive()
+                val copied = openBundleReadOnly(service, gamePath).use { descriptor ->
+                    descriptor != null && copyBundleDescriptorToCache(descriptor, File(destPath).absoluteFile, context)
+                }
+                if (copied) return@withConnection true
+                context.ensureActive()
                 val ok = service.copyFile(gamePath, destPath)
                 if (!ok) Log.w(TAG, "Local bundle copy failed: $gamePath")
                 ok
@@ -371,66 +387,219 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess {
         checkResult: BundleCheckResult,
         onBundleProgress: (currentIndex: Int, total: Int, bundleName: String, message: String) -> Unit
     ): Triple<Boolean, Int, Int> = withConnection {
-        var tempDir: File? = null
         try {
             if (!isAvailable()) return@withConnection Triple(false, 0, 0)
             val service = ensureServiceBound()
                 ?: return@withConnection Triple(false, 0, 0)
 
             val needsScan = JSONArray(checkResult.needsScanJson)
-            val total = needsScan.length()
-            if (total == 0) {
-                ModEngine.get().finalizeScan(outputDir) { }
-                return@withConnection Triple(true, 0, 0)
-            }
-
-            val workDir = java.nio.file.Files.createTempDirectory(File(cacheDir).toPath(), "scan_temp_").toFile()
-            tempDir = workDir
-            val tempDataFile = File(workDir, "__data")
-
-            var scanned = 0
-            var failed = 0
-            val checkpointEvery = 10
-            for (i in 0 until total) {
-                currentCoroutineContext().ensureActive()
-                val bundleName = needsScan.getString(i)
-                val bundleHash = checkResult.hashMap[bundleName] ?: continue
-
-                onBundleProgress(i, total, bundleName, "Copying $bundleName...")
-                val copied = service.copyFile(
-                    "$GAME_SHARED_PATH/$bundleName/$bundleHash/__data",
-                    tempDataFile.absolutePath
-                )
-                if (!copied) {
-                    Log.w(TAG, "Failed to copy bundle $bundleName, skipping")
-                    failed++
-                    continue
-                }
-
-                onBundleProgress(i, total, bundleName, "Scanning $bundleName...")
-                val (ok, _, _) = ModEngine.get().scanSingleBundle(
-                    bundleName, bundleHash, tempDataFile.absolutePath
-                ) { msg -> onBundleProgress(i, total, bundleName, msg) }
-                if (ok) scanned++ else failed++
-
-                tempDataFile.delete()
-
-                if ((i + 1) % checkpointEvery == 0) {
-                    ModEngine.get().checkpointScan(outputDir)
-                }
-            }
-            onBundleProgress(total, total, "", "Saving index...")
-            val (finalSuccess, _) = ModEngine.get().finalizeScan(outputDir) { msg ->
-                onBundleProgress(total, total, "", msg)
-            }
-            Triple(finalSuccess, scanned, failed)
+            runBundleIndexScan(
+                service = service,
+                engine = ModEngine.get(),
+                sharedDir = GAME_SHARED_PATH,
+                outputDir = outputDir,
+                cacheDir = cacheDir,
+                bundleNames = List(needsScan.length(), needsScan::getString),
+                hashes = checkResult.hashMap,
+                onBundleProgress = onBundleProgress,
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             Log.e(TAG, "Error scanning local bundles", e)
             Triple(false, 0, 0)
-        } finally {
-            tempDir?.deleteRecursively()
         }
     }
+}
+
+private const val SCAN_TAG = "ShizukuGameFileAccess"
+private const val SCAN_WORKERS = 3
+private const val CHECKPOINT_EVERY = 50
+
+internal suspend fun scanBundlesConcurrently(
+    bundleNames: List<String>,
+    scan: suspend (bundleName: String) -> Pair<Boolean, String>?,
+    onProgress: (currentIndex: Int, total: Int, bundleName: String, message: String) -> Unit,
+    checkpoint: () -> Unit,
+): Pair<Int, Int> = coroutineScope {
+    val next = AtomicInteger()
+    val completionMutex = Mutex()
+    var scanned = 0
+    var failed = 0
+
+    // A worker holds at most one descriptor or fallback copy at a time.
+    List(minOf(SCAN_WORKERS, bundleNames.size)) {
+        async(Dispatchers.IO) {
+            val context = currentCoroutineContext()
+            while (true) {
+                context.ensureActive()
+                val index = next.getAndIncrement()
+                if (index >= bundleNames.size) break
+                val bundleName = bundleNames[index]
+                val (ok, message) = scan(bundleName) ?: continue
+                completionMutex.withLock {
+                    context.ensureActive()
+                    val currentIndex = scanned + failed
+                    if (ok) scanned++ else failed++
+                    onProgress(currentIndex, bundleNames.size, bundleName, message)
+                    if ((scanned + failed) % CHECKPOINT_EVERY == 0) checkpoint()
+                }
+            }
+        }
+    }.awaitAll()
+    scanned to failed
+}
+
+internal suspend fun runBundleIndexScan(
+    service: IFileService,
+    engine: ModEngine,
+    sharedDir: String,
+    outputDir: String,
+    cacheDir: String,
+    bundleNames: List<String>,
+    hashes: Map<String, String>,
+    onBundleProgress: (currentIndex: Int, total: Int, bundleName: String, message: String) -> Unit,
+): Triple<Boolean, Int, Int> {
+    val context = currentCoroutineContext()
+    context.ensureActive()
+    val total = bundleNames.size
+    if (total == 0) {
+        engine.finalizeScan(outputDir) { context.ensureActive() }
+        return Triple(true, 0, 0)
+    }
+
+    // Directory creation is unnecessary when all bundles can be scanned directly.
+    val workDir = lazy {
+        Files.createTempDirectory(File(cacheDir).toPath(), "scan_temp_").toFile()
+    }
+    try {
+        onBundleProgress(0, total, "", "Scanning bundles...")
+        val (scanned, failed) = scanBundlesConcurrently(
+            bundleNames = bundleNames,
+            scan = { name ->
+                hashes[name]?.let { hash ->
+                    // These path components come from the Shizuku directory listing, not the app filesystem.
+                    scanBundle(service, engine, "$sharedDir/$name/$hash/__data", name, hash, workDir)
+                }
+            },
+            onProgress = onBundleProgress,
+            checkpoint = { engine.checkpointScan(outputDir) },
+        )
+        context.ensureActive()
+        onBundleProgress(total, total, "", "Saving index...")
+        val (success, _) = engine.finalizeScan(outputDir) { message ->
+            context.ensureActive()
+            onBundleProgress(total, total, "", message)
+        }
+        return Triple(success, scanned, failed)
+    } finally {
+        if (workDir.isInitialized()) workDir.value.deleteRecursively()
+    }
+}
+
+private suspend fun scanBundle(
+    service: IFileService,
+    engine: ModEngine,
+    path: String,
+    bundleName: String,
+    bundleHash: String,
+    workDir: Lazy<File>,
+): Pair<Boolean, String> {
+    val context = currentCoroutineContext()
+    val descriptor = openBundleReadOnly(service, path)
+
+    // Keep the descriptor alive across the Python call. Python borrows it, never owns it.
+    return descriptor.use { fd ->
+        if (fd != null) {
+            try {
+                val direct = scanBundleSource(engine, bundleName, bundleHash, "fd:${fd.fd}", context)
+                if (direct.first) return@use direct
+                Log.w(SCAN_TAG, "Descriptor scan failed; retrying: ${direct.second}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(SCAN_TAG, "Descriptor scan failed for $bundleName; retrying", e)
+            }
+        }
+
+        context.ensureActive()
+        val bundleDir = Files.createTempDirectory(workDir.value.toPath(), "bundle_").toFile()
+        try {
+            val target = File(bundleDir, "__data")
+            val copiedFromDescriptor = fd != null && copyBundleDescriptorToCache(fd, target, context)
+            context.ensureActive()
+            if (!copiedFromDescriptor && !service.copyFile(path, target.absolutePath)) {
+                Log.w(SCAN_TAG, "Failed to copy bundle $bundleName, skipping")
+                false to "Failed to copy $bundleName"
+            } else {
+                scanBundleSource(engine, bundleName, bundleHash, target.absolutePath, context)
+            }
+        } finally {
+            bundleDir.deleteRecursively()
+        }
+    }
+}
+
+private fun scanBundleSource(
+    engine: ModEngine,
+    bundleName: String,
+    bundleHash: String,
+    source: String,
+    context: CoroutineContext,
+): Pair<Boolean, String> {
+    context.ensureActive()
+    val (ok, count, message) = engine.scanSingleBundle(bundleName, bundleHash, source) {
+        context.ensureActive()
+    }
+    context.ensureActive()
+    return ok to if (ok) "Scanned $bundleName: $count assets" else "Failed $bundleName: $message"
+}
+
+private fun openBundleReadOnly(service: IFileService, path: String): ParcelFileDescriptor? = try {
+    service.openReadOnly(path)
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Log.w(SCAN_TAG, "Read-only descriptor unavailable for $path", e)
+    null
+}
+
+private fun copyBundleDescriptorToCache(
+    descriptor: ParcelFileDescriptor,
+    target: File,
+    context: CoroutineContext,
+): Boolean = try {
+    val expectedSize = descriptor.statSize
+    val parent = requireNotNull(target.parentFile)
+    Files.createDirectories(parent.toPath())
+    val staged = File.createTempFile(".bundle-copy-", ".tmp", parent)
+    try {
+        ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(descriptor.fileDescriptor)).use { input ->
+            input.channel.position(0L)
+            Files.newOutputStream(staged.toPath()).use { output ->
+                val buffer = ByteArray(FILE_COPY_BUFFER_BYTES)
+                while (true) {
+                    context.ensureActive()
+                    val length = input.read(buffer)
+                    if (length < 0) break
+                    output.write(buffer, 0, length)
+                }
+            }
+        }
+        val copiedSize = staged.length()
+        if (copiedSize == 0L || (expectedSize >= 0 && copiedSize != expectedSize)) {
+            throw IOException("Invalid cache copy size: expected $expectedSize, copied $copiedSize")
+        }
+        // Cache files need atomic visibility, not a durable disk sync.
+        context.ensureActive()
+        Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        true
+    } finally {
+        staged.delete()
+    }
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Log.w(SCAN_TAG, "Cannot copy read-only descriptor into bundle cache", e)
+    false
 }

@@ -22,10 +22,18 @@ internal data class TreeSnapshot(val files: Map<String, FileFact>, val dirs: Set
  * 假设已被证伪，故对每个目录显式 NOFOLLOW 复核并核对真实路径仍在 root 内。root 自身属性同样核对。
  */
 internal object BoundStagingTree {
-    private val digester = StreamingDigest.sha256()
-
     /** 遇链接/非普通文件/root 非真实目录时抛 [IOException]。 */
     fun snapshot(root: Path): TreeSnapshot = snapshot(root) { true }
+
+    /** Bind copy-time digests only after checking every on-disk path, type and size. */
+    fun snapshotCopied(root: Path, files: Map<String, FileFact>, dirs: Set<String>): TreeSnapshot {
+        val structure = snapshot(root) { false }
+        if (structure.dirs != dirs || structure.files.keys != files.keys ||
+            files.any { (path, fact) -> structure.files[path]?.size != fact.size }) {
+            throw IOException("暂存文件或目录与本次复制不一致")
+        }
+        return TreeSnapshot(files.toMap(), structure.dirs)
+    }
 
     /**
      * Same walk and link rejection as [snapshot], but only files for which [digestFile]
@@ -42,7 +50,9 @@ internal object BoundStagingTree {
             override fun preVisitDirectory(dir: Path, a: BasicFileAttributes): FileVisitResult {
                 if (dir != root) {
                     val la = Files.readAttributes(dir, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-                    if (la.isSymbolicLink || la.isOther) throw IOException("暂存树含链接/特殊目录：$dir")
+                    if (!la.isDirectory || la.isSymbolicLink || la.isOther) {
+                        throw IOException("暂存树含链接/特殊目录：$dir")
+                    }
                     if (!dir.toRealPath().startsWith(realRoot)) throw IOException("暂存树逃出受控根：$dir")
                     dirs.add(rel(root, dir))
                 }
@@ -52,7 +62,12 @@ internal object BoundStagingTree {
                 if (a.isSymbolicLink || a.isOther) throw IOException("暂存树含链接/特殊文件：$file")
                 if (!a.isRegularFile) throw IOException("暂存树含非普通文件：$file")
                 val relative = rel(root, file)
-                files[relative] = FileFact(a.size(), if (digestFile(relative)) digester.digest(file.toFile()) else "")
+                val sha = if (digestFile(relative)) {
+                    Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use {
+                        StreamingDigest.hex(StreamingDigest.digestChunks(it))
+                    }
+                } else ""
+                files[relative] = FileFact(a.size(), sha)
                 return FileVisitResult.CONTINUE
             }
         })
@@ -61,5 +76,5 @@ internal object BoundStagingTree {
 
     // Relative to the walk root, not realRoot: visited paths descend from `root` as given,
     // and a non-canonical root (e.g. 8.3 short names) would otherwise yield "../.." keys.
-    private fun rel(root: Path, p: Path) = root.relativize(p).toString().replace('\\', '/')
+    private fun rel(root: Path, p: Path) = root.relativize(p).joinToString("/")
 }

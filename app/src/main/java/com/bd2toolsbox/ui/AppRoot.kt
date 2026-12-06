@@ -2,12 +2,16 @@ package com.bd2toolsbox.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,7 +24,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,12 +34,11 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -62,16 +64,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,7 +89,10 @@ import com.bd2toolsbox.ui.components.LiquidGlassCard
 import com.bd2toolsbox.ui.components.LiquidGlassDropdownMenu
 import com.bd2toolsbox.ui.components.LiquidGlassIconButton
 import com.bd2toolsbox.ui.components.LiquidGlassPill
+import com.bd2toolsbox.ui.components.LiquidSegmentedSwitch
 import com.bd2toolsbox.ui.components.LocalGlassChromePadding
+import com.bd2toolsbox.ui.components.LocalModalBlurState
+import com.bd2toolsbox.ui.components.ModalBlurState
 import com.bd2toolsbox.ui.components.RecoveryBanner
 import com.bd2toolsbox.ui.components.TaskProgressPanel
 import com.bd2toolsbox.ui.components.WallpaperBackdrop
@@ -145,19 +149,23 @@ fun AppRoot(
         }
     }
 
-            // 取色开关、配色预设、壁纸都会让整个主题重组，所以在这一层收集
-            val dynamicColor by viewModel.dynamicColor.collectAsStateWithLifecycle()
-            val appTheme by viewModel.appTheme.collectAsStateWithLifecycle()
-            val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
-            val wallpaperUri by viewModel.wallpaperUri.collectAsStateWithLifecycle()
-            val wallpaperScrim by viewModel.wallpaperScrim.collectAsStateWithLifecycle()
+    // 取色开关、配色预设、壁纸都会让整个主题重组，所以在这一层收集
+    val dynamicColor by viewModel.dynamicColor.collectAsStateWithLifecycle()
+    val appTheme by viewModel.appTheme.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val wallpaperUri by viewModel.wallpaperUri.collectAsStateWithLifecycle()
+    val wallpaperScrim by viewModel.wallpaperScrim.collectAsStateWithLifecycle()
 
-            BD2ModManagerTheme(
-                themeMode = themeMode,
-                dynamicColor = dynamicColor,
-                theme = appTheme
-                // 主题语义色仍然不透明，透明度由壁纸与玻璃组件各自管理。
-            ) {
+    BD2ModManagerTheme(
+        themeMode = themeMode,
+        dynamicColor = dynamicColor,
+        theme = appTheme
+        // 主题语义色仍然不透明，透明度由壁纸与玻璃组件各自管理。
+    ) {
+        val modalBlurState = remember { ModalBlurState() }
+        CompositionLocalProvider(
+            LocalModalBlurState provides modalBlurState,
+            content = {
                 var uninstallConfirmationTarget by remember { mutableStateOf<String?>(null) }
                 var removeModTarget by remember { mutableStateOf<ModInfo?>(null) }
                 var removeSkinTarget by remember { mutableStateOf<SkinEntry?>(null) }
@@ -279,12 +287,27 @@ fun AppRoot(
                     }
                 }
 
+                val onboardingDone by viewModel.onboardingDone.collectAsStateWithLifecycle()
+                val modalBackdropBlur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val modalBlurRadius by animateDpAsState(
+                        targetValue = if (modalBlurState.isBlurred) 22.dp else 0.dp,
+                        label = "modalBackdropBlur",
+                    )
+                    Modifier.graphicsLayer {
+                        val radius = modalBlurRadius
+                        renderEffect = if (radius > 0.5.dp) {
+                            val px = radius.toPx()
+                            RenderEffect.createBlurEffect(px, px, Shader.TileMode.CLAMP).asComposeRenderEffect()
+                        } else null
+                    }
+                } else Modifier
+
                 CompositionLocalProvider(
                     LocalGlassChromePadding provides chromePadding,
                     LocalContentColor provides MaterialTheme.colorScheme.onBackground
                 ) {
                     GlassBackdropHost(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().then(modalBackdropBlur),
                         wallpaper = { WallpaperBackdrop(uri = wallpaperUri, scrim = wallpaperScrim) },
                         scene = {
                             val sceneInsets = if (hidePrimaryChrome) Modifier else Modifier
@@ -453,6 +476,13 @@ fun AppRoot(
                                     nav = nav,
                                     modifier = Modifier.align(Alignment.BottomCenter)
                                         .onSizeChanged { bottomChromeHeightPx = it.height }
+                                )
+                            }
+                            if (!onboardingDone) {
+                                OnboardingScreen(
+                                    // 复用主界面的选择器；选完就真的记住了。
+                                    onPickFolder = { modSourceDirLauncher.launch(Unit) },
+                                    onFinish = { viewModel.completeOnboarding() }
                                 )
                             }
                         }
@@ -624,7 +654,7 @@ fun AppRoot(
                         ensureNotificationPermission()
                         viewModel.startRestorePcExclusive(context)
                     },
-                    onRetry = { viewModel.openPcExclusiveDialog() },
+                    onRetry = { viewModel.refreshPcExclusiveDialog() },
                     onDismiss = { viewModel.dismissPcExclusiveDialog() },
                 )
 
@@ -716,18 +746,6 @@ fun AppRoot(
                     onDismiss = { viewModel.resetUninstallState() }
                 )
 
-                // 首次使用的引导。放在最后 = 盖在所有内容（含各种对话框）之上：
-                // 新用户第一眼该看到的是「怎么用」，而不是背后那些空列表和提示框。
-                val onboardingDone by viewModel.onboardingDone.collectAsStateWithLifecycle()
-                if (!onboardingDone) {
-                    OnboardingScreen(
-                        // 引导里那个「现在就选一个文件夹」直接复用主界面的选择器，
-                        // 选完就真的记住了，不是走个过场
-                        onPickFolder = { modSourceDirLauncher.launch(Unit) },
-                        onFinish = { viewModel.completeOnboarding() }
-                    )
-                }
-
                 UninstallConfirmationDialog(
                     targetHash = uninstallConfirmationTarget,
                     onConfirm = { hash ->
@@ -816,6 +834,8 @@ fun AppRoot(
                     onHide = { bundleScanHidden = true }
                 )
             }
+        )
+    }
 }
 
 @Composable
@@ -1048,58 +1068,21 @@ private fun ModSearchField(
 
 @Composable
 private fun ModsViewSwitch(byCharacter: Boolean, onViewChange: (Boolean) -> Unit) {
-    Box {
-        Box(
-            Modifier.matchParentSize().padding(vertical = 5.dp)
-                .liquidGlass(CircleShape, GlassElevation.Subtle)
-        )
-        Row(
-            modifier = Modifier.selectableGroup().padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            ModsViewOption("按角色", selected = byCharacter, onClick = { onViewChange(true) })
-            ModsViewOption("全部", selected = !byCharacter, onClick = { onViewChange(false) })
-        }
-    }
-}
-
-@Composable
-private fun ModsViewOption(label: String, selected: Boolean, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier
-            .widthIn(min = 44.dp).height(44.dp)
-            .clip(CircleShape)
-            .selectable(selected = selected, onClick = onClick, role = Role.Tab),
-        contentAlignment = Alignment.Center
-    ) {
-        ActiveGlassPlate(selected, Modifier.matchParentSize().padding(horizontal = 1.dp, vertical = 6.dp))
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    LiquidSegmentedSwitch(
+        items = listOf(true, false),
+        selected = byCharacter,
+        onSelect = onViewChange,
+        modifier = Modifier.width(112.dp * fontScale),
+        elevation = GlassElevation.Subtle,
+        height = 44.dp,
+    ) { characterView, _ ->
         Text(
-            label,
-            modifier = Modifier.padding(horizontal = 7.dp),
+            if (characterView) "按角色" else "全部",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun ActiveGlassPlate(selected: Boolean, modifier: Modifier) {
-    val reveal by animateFloatAsState(
-        if (selected) 1f else 0f,
-        label = "glassSelection"
-    )
-    if (selected || reveal > 0f) {
-        Box(
-            modifier.graphicsLayer { alpha = reveal }
-                .liquidGlass(
-                    shape = CircleShape,
-                    elevation = GlassElevation.Subtle,
-                    active = true
-                )
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1128,7 +1111,6 @@ internal fun SettingsGear(onClick: () -> Unit = {}) {
 
 @Composable
 private fun AppBottomBar(nav: TopLevelNavState, modifier: Modifier = Modifier) {
-    val colors = MaterialTheme.colorScheme
     Box(
         modifier.fillMaxWidth()
             .windowInsetsPadding(
@@ -1137,47 +1119,38 @@ private fun AppBottomBar(nav: TopLevelNavState, modifier: Modifier = Modifier) {
             .padding(horizontal = 32.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
-        LiquidGlassCard(
-            modifier = Modifier.widthIn(max = 316.dp).fillMaxWidth().height(52.dp),
-            shape = RoundedCornerShape(26.dp),
-            elevation = GlassElevation.Floating
-        ) {
-            Row(Modifier.fillMaxSize().selectableGroup().padding(horizontal = 4.dp)) {
-                TopLevelTab.entries.forEach { tab ->
-                    val (label, icon) = when (tab) {
-                        TopLevelTab.MODS -> "Mods" to Icons.Default.GridView
-                        TopLevelTab.GUIDES -> "Wiki" to Icons.AutoMirrored.Filled.MenuBook
-                        TopLevelTab.CDK -> "兑换码" to Icons.Default.CardGiftcard
-                    }
-                    val selected = nav.tab == tab
-                    val ink = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant
-                    Box(
-                        modifier = Modifier.weight(1f).fillMaxHeight()
-                            .clip(CircleShape)
-                            .selectable(selected = selected, onClick = { nav.select(tab) }, role = Role.Tab),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ActiveGlassPlate(
-                            selected, Modifier.matchParentSize().padding(horizontal = 2.dp, vertical = 5.dp)
-                        )
-                        Row(
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+        LiquidSegmentedSwitch(
+            items = TopLevelTab.entries,
+            selected = nav.tab,
+            onSelect = nav::select,
+            modifier = Modifier.widthIn(max = 316.dp).fillMaxWidth(),
+            height = 52.dp,
+        ) { tab, selected ->
+            val (label, icon) = when (tab) {
+                TopLevelTab.MODS -> "Mods" to Icons.Default.GridView
+                TopLevelTab.GUIDES -> "Wiki" to Icons.AutoMirrored.Filled.MenuBook
+                TopLevelTab.CDK -> "兑换码" to Icons.Default.CardGiftcard
             }
+            val iconScale by animateFloatAsState(
+                targetValue = if (selected) 1.08f else 1f,
+                animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f),
+                label = "bottomBarIconScale",
+            )
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp).graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
+            )
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

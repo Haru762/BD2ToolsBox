@@ -1,6 +1,10 @@
 package com.bd2toolsbox.core.storage
 
 import java.io.File
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.security.MessageDigest
 
 /**
@@ -221,7 +225,7 @@ fun interface Digester {
 object StreamingDigest {
 
     /** 分块大小：够大到摊薄系统调用，又小到与文件大小无关。 */
-    const val CHUNK_BYTES = 64 * 1024
+    const val CHUNK_BYTES = 256 * 1024
 
     /**
      * 默认 digest：SHA-256，**分块流式**（常数内存）。
@@ -235,15 +239,41 @@ object StreamingDigest {
     }
 
     /** 按 [CHUNK_BYTES] 读取。测试用它确认不会一次索要整份输入。 */
-    internal fun digestChunks(input: java.io.InputStream, chunkBytes: Int = CHUNK_BYTES): ByteArray {
+    internal fun digestChunks(input: InputStream, chunkBytes: Int = CHUNK_BYTES): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(chunkBytes)
-        while (true) {
-            val read = input.read(buffer)
-            if (read <= 0) break
-            md.update(buffer, 0, read)
-        }
+        readChunks(input, chunkBytes) { buffer, read -> md.update(buffer, 0, read) }
         return md.digest()
+    }
+
+    /** Copy into an unused staging path and describe the bytes written, without reopening it. */
+    internal fun copySha256(input: InputStream, destination: Path): FileFact {
+        val md = MessageDigest.getInstance("SHA-256")
+        val size = Files.newOutputStream(destination, CREATE_NEW).use { output ->
+            readChunks(input, CHUNK_BYTES) { buffer, read ->
+                output.write(buffer, 0, read)
+                md.update(buffer, 0, read)
+            }
+        }
+        return FileFact(size, hex(md.digest()))
+    }
+
+    private inline fun readChunks(input: InputStream, chunkBytes: Int, consume: (ByteArray, Int) -> Unit): Long {
+        require(chunkBytes > 0)
+        val buffer = ByteArray(chunkBytes)
+        var size = 0L
+        while (true) {
+            var read = input.read(buffer)
+            if (read < 0) break
+            if (read == 0) {
+                val byte = input.read()
+                if (byte < 0) break
+                buffer[0] = byte.toByte()
+                read = 1
+            }
+            consume(buffer, read)
+            size += read
+        }
+        return size
     }
 
     fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }

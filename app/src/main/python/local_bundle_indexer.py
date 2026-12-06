@@ -4,23 +4,29 @@
 是资源地址（assets/asset/character/…），与 bundle 内对象的 m_Name 对不
 上，所以得把游戏目录里的 bundle 逐个解开，读出每个对象的 m_Name。
 
-三步式 API（为 Kotlin/Shizuku 协作设计——Kotlin 管文件搬运，Python 只管解析）：
+三步式 API（Shizuku 提供只读文件描述符，Python 只管解析）：
   check_scan_needed()  对照缓存给出需要重扫的 bundle 清单
-  scan_single_bundle() 扫一个临时路径上的 __data（Kotlin 经 Shizuku 拷出来）
+  scan_single_bundle() 扫一个 fd:N 或临时路径上的 __data
   finalize_scan()      合并缓存 + 新扫结果，落盘最终索引
 
 mod 能替换的只有骨架与立绘，其余 bundle（UI/音效/场景/字体）扫了也匹配
 不上——catalog 预筛能把 1780 个 bundle 砍到 309 个（拷贝量 14.47GB →
 4.19GB）。catalog 不可用时退回全量扫描，宁可慢也不能认不出 mod。
 """
+import gc
 import glob
+import io
 import json
 import os
+import threading
 import time
 
 _UnityPy = None
+_unitypy_init_lock = threading.Lock()
 
 INDEX_SCHEMA_VERSION = 3
+_SCAN_BUFFER_SIZE = 256 * 1024
+_SCAN_GC_INTERVAL = 64
 
 # 只扫 m_Name 有意义的三类对象，跳过 Transform/Material/Shader 等的 obj.read()
 SCAN_TYPES = frozenset({"Texture2D", "TextAsset", "Sprite"})
@@ -31,18 +37,22 @@ _EXTENSION_MAP = {"Texture2D": ".png", "Sprite": ".png"}
 # 一次扫描会话的状态：check_scan_needed 填充，scan_single_bundle 更新，
 # finalize_scan 消费后清空
 _scan_state = None
+_scan_state_lock = threading.Lock()
+# Serialize snapshots through the atomic replacement, not just the final rename.
+_scan_write_lock = threading.RLock()
 
 
 def _ensure_unitypy():
     """懒加载 UnityPy 并配置回退版本号（bundle 内无版本头时的兜底）。"""
     global _UnityPy
-    if _UnityPy is not None:
-        return _UnityPy
-    from UnityPy.helpers import TypeTreeHelper
-    TypeTreeHelper.read_typetree_boost = False
-    import UnityPy
-    UnityPy.config.FALLBACK_UNITY_VERSION = '2022.3.22f1'
-    _UnityPy = UnityPy
+    if _UnityPy is None:
+        with _unitypy_init_lock:
+            if _UnityPy is None:
+                from UnityPy.helpers import TypeTreeHelper
+                TypeTreeHelper.read_typetree_boost = False
+                import UnityPy
+                UnityPy.config.FALLBACK_UNITY_VERSION = '2022.3.22f1'
+                _UnityPy = UnityPy
     return _UnityPy
 
 
@@ -64,27 +74,56 @@ def _read_name_fast(obj):
 
 
 def _scan_bundle_file(file_path):
+    if isinstance(file_path, str) and file_path.startswith("fd:"):
+        fd = int(file_path[3:])
+        with io.FileIO(fd, "rb", closefd=False) as raw:
+            raw.seek(0)
+            # UnityPy expects a string name even for streams; FileIO(fd).name is an int.
+            raw.name = "__data"
+            with io.BufferedReader(raw, buffer_size=_SCAN_BUFFER_SIZE) as stream:
+                return _scan_bundle_source(stream)
+    with open(file_path, "rb", buffering=_SCAN_BUFFER_SIZE) as stream:
+        return _scan_bundle_source(stream, path=os.path.dirname(file_path))
+
+
+def _scan_bundle_source(source, **load_options):
     """解开一个 bundle，返回其中全部资产名（小写、去重、排序）。
 
     只遍历 SCAN_TYPES 里的对象类型，名字用快速读取。
     """
-    env = _ensure_unitypy().load(file_path)
-    names = set()
-    for obj in env.objects:
-        type_name = obj.type.name
-        if type_name not in SCAN_TYPES:
-            continue
-        raw = _read_name_fast(obj)
-        if not raw:
-            continue
-        name = raw.strip().lower()
-        if not name:
-            continue
-        ext = _EXTENSION_MAP.get(type_name, "")
-        if ext and not name.endswith(ext):
-            name += ext
-        names.add(name)
-    return sorted(names)
+    env = _ensure_unitypy().load(source, **load_options)
+    try:
+        names = set()
+        for obj in env.objects:
+            type_name = obj.type.name
+            if type_name not in SCAN_TYPES:
+                continue
+            raw = _read_name_fast(obj)
+            if not raw:
+                continue
+            name = raw.strip().lower()
+            if not name:
+                continue
+            ext = _EXTENSION_MAP.get(type_name, "")
+            if ext and not name.endswith(ext):
+                name += ext
+            names.add(name)
+        return sorted(names)
+    finally:
+        _close_spill_files(env)
+
+
+def _close_spill_files(env):
+    # UnityPy's lazy resource windows retain the decompression scratch file until GC.
+    pending = [env]
+    while pending:
+        entry = pending.pop()
+        spill = getattr(entry, "_spill_file", None)
+        if spill is not None:
+            spill.close()
+        files = getattr(entry, "files", None)
+        if isinstance(files, dict):
+            pending.extend(files.values())
 
 
 def _load_existing_cache(cache_path):
@@ -225,44 +264,52 @@ def check_scan_needed(output_dir, bundle_list_json, full_scan=True):
         print(f"catalog 预筛跳过 {skipped_irrelevant} 个与 mod 无关的 bundle，"
               f"待扫 {len(needs_scan)} 个")
 
-    _scan_state = {
-        "output_dir": output_dir,
-        "all_bundle_hashes": {item["name"]: item["hash"] for item in bundle_list},
-        "cached": still_valid,
-        "scanned": {},
-    }
+    with _scan_state_lock:
+        _scan_state = {
+            "output_dir": output_dir,
+            "all_bundle_hashes": {item["name"]: item["hash"] for item in bundle_list},
+            "cached": still_valid,
+            "scanned": {},
+        }
 
     return json.dumps(needs_scan)
 
 
 def scan_single_bundle(bundle_name, bundle_hash, temp_data_path, progress_callback=None):
-    """Step 2：扫描一个临时路径上的 __data。返回 (成功, 资产数, 消息)。
+    """Step 2：扫描 fd:N 或临时路径上的 __data。返回 (成功, 资产数, 消息)。
 
-    Kotlin 的职责：Shizuku 拷文件 → 调这里 → 删临时文件。失败也记进
-    状态（error 字段），不中断整轮扫描。
+    Kotlin 持有 fd，直到这里返回。失败也记进状态（error 字段），
+    但同一 bundle 的临时文件重试可覆盖这条记录。
     """
-    global _scan_state
-    if _scan_state is None:
+    with _scan_state_lock:
+        state = _scan_state
+    if state is None:
         return False, 0, "No scan in progress. Call check_scan_needed first."
 
     try:
         assets = _scan_bundle_file(temp_data_path)
-        _scan_state["scanned"][bundle_name] = {"hash": bundle_hash, "assets": assets}
-        # 一次全量要解 1700+ 个 bundle（最大的 400MB+），全部挤在同一个
-        # Python 进程里。CPython 把内存还给分配器池但不还给 OS，RSS 只涨
-        # 不降 —— 真机上这就是 LMK 杀进程的直接诱因。每个 bundle 扫完
-        # 显式回收一轮，把能还给 OS 的还回去。
-        import gc
-        gc.collect()
-        msg = f"OK: {len(assets)} assets"
-        if progress_callback:
-            progress_callback(f"Scanned {bundle_name}: {len(assets)} assets")
-        return True, len(assets), msg
     except Exception as e:
-        _scan_state["scanned"][bundle_name] = {"hash": bundle_hash, "assets": [], "error": str(e)}
-        if progress_callback:
-            progress_callback(f"Failed {bundle_name}: {e}")
-        return False, 0, str(e)
+        info = {"hash": bundle_hash, "assets": [], "error": str(e)}
+        result = False, 0, str(e)
+        progress = f"Failed {bundle_name}: {e}"
+    else:
+        info = {"hash": bundle_hash, "assets": assets}
+        result = True, len(assets), f"OK: {len(assets)} assets"
+        progress = f"Scanned {bundle_name}: {len(assets)} assets"
+
+    with _scan_state_lock:
+        if _scan_state is not state:
+            return False, 0, "Scan session changed."
+        scanned = state["scanned"]
+        first_result = bundle_name not in scanned
+        scanned[bundle_name] = info
+        collect = first_result and len(scanned) % _SCAN_GC_INTERVAL == 0
+
+    if collect:
+        gc.collect()
+    if progress_callback:
+        progress_callback(progress)
+    return result
 
 
 def _score_bundle_for_asset(asset_name, catalog_keys):
@@ -344,10 +391,21 @@ def _write_index_atomic(output_dir, index):
     os.replace(tmp, path)
 
 
-def _completed_bundles():
-    entries = dict(_scan_state["cached"])
-    entries.update(_scan_state["scanned"])
-    return {name: info for name, info in entries.items() if "error" not in info}
+def _snapshot_scan_state():
+    with _scan_state_lock:
+        state = _scan_state
+        if state is None:
+            return None
+        return state, state["cached"].copy(), state["scanned"].copy()
+
+
+def _completed_bundles(cached, scanned, bundle_order):
+    # Preserve serial-scan ordering for ties during asset-to-bundle resolution.
+    entries = dict(cached)
+    entries.update((name, scanned[name]) for name in bundle_order if name in scanned)
+    entries.update((name, info) for name, info in scanned.items() if name not in bundle_order)
+    # Finalization adds catalog metadata to each entry; do not mutate the scan state.
+    return {name: info.copy() for name, info in entries.items() if "error" not in info}
 
 
 def checkpoint_scan(output_dir):
@@ -362,12 +420,18 @@ def checkpoint_scan(output_dir):
     _apply_catalog_disambiguation），也不清 _scan_state —— 扫描继续跑。
     没有在途扫描时是安全的空操作（Kotlin 侧按固定间隔调，不必判断时机）。
     """
-    global _scan_state
-    if _scan_state is None:
+    with _scan_write_lock:
+        return _checkpoint_scan_locked(output_dir)
+
+
+def _checkpoint_scan_locked(output_dir):
+    snapshot = _snapshot_scan_state()
+    if snapshot is None:
         return True, "No scan in progress."
 
     try:
-        all_bundles = _completed_bundles()
+        state, cached, scanned = snapshot
+        all_bundles = _completed_bundles(cached, scanned, state["all_bundle_hashes"])
 
         asset_to_bundles = {}
         for bundle_name, info in all_bundles.items():
@@ -403,17 +467,24 @@ def finalize_scan(output_dir, progress_callback=None):
     partial 结果也合法（用户中途停止扫描）。catalogAssetToBundle 不落盘，
     加载时从最新 catalog 重算（见 _apply_catalog_disambiguation）。
     """
+    with _scan_write_lock:
+        return _finalize_scan_locked(output_dir, progress_callback)
+
+
+def _finalize_scan_locked(output_dir, progress_callback):
     global _scan_state
     report = (lambda m: (progress_callback and progress_callback(m), print(m)))
 
-    if _scan_state is None:
+    snapshot = _snapshot_scan_state()
+    if snapshot is None:
         return False, "No scan in progress. Call check_scan_needed first."
 
+    state, cached, scanned = snapshot
     try:
-        all_bundles = _completed_bundles()
-        cached_count = len(_scan_state["cached"])
-        scanned_count = len(_scan_state["scanned"])
-        failed_count = sum(1 for i in _scan_state["scanned"].values() if "error" in i)
+        all_bundles = _completed_bundles(cached, scanned, state["all_bundle_hashes"])
+        cached_count = len(cached)
+        scanned_count = len(scanned)
+        failed_count = sum(1 for i in scanned.values() if "error" in i)
 
         # 资产名 → bundle 列表（扫描索引，同名资产可能出现在多个 bundle）
         asset_to_bundles = {}
@@ -449,7 +520,9 @@ def finalize_scan(output_dir, progress_callback=None):
         report(f"Error finalizing scan: {error_msg}")
         return False, error_msg
     finally:
-        _scan_state = None
+        with _scan_state_lock:
+            if _scan_state is state:
+                _scan_state = None
 
 
 # ---------------------------------------------------------------------------

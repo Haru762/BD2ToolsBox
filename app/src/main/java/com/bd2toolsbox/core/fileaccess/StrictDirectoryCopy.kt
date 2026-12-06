@@ -50,7 +50,7 @@ object StrictDirectoryCopy {
                     val input = source.openFile(entry.id) ?: throw IOException("无法打开源文件：" + entry.name)
                     input.use { ins ->
                         Files.newOutputStream(out.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { output ->
-                            ins.copyTo(output)
+                            ins.copyTo(output, FILE_COPY_BUFFER_BYTES)
                         }
                     }
                 }

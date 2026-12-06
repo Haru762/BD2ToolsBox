@@ -1,12 +1,14 @@
 package com.bd2toolsbox.service
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import com.bd2toolsbox.IFileService
 import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
+import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
 import com.bd2toolsbox.feature.mods.BundleListingSnapshot
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,9 +19,9 @@ import java.io.IOException
  * 经 Shizuku 跑在 shell 权限里的文件服务（AIDL 实现）。
  *
  * App 自己没有权限写游戏目录（/Android/data/...），一切对游戏目录的读写
- * 都经这里的 [copyFile] / [copyDirectory] / [listBundleDirectoryPaged] 完成。
+ * 都经这里的 [copyFile] / [copyDirectory] / [listBundleDirectoryPaged] / [openReadOnly] 完成。
  */
-class ShizukuFileService(context: Context? = null) : IFileService.Stub() {
+class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : IFileService.Stub() {
 
     /** T23：按路径缓存的列举快照，避免分页时每页重扫整个目录。 */
     private val listing = BundleListingSnapshot()
@@ -105,6 +107,17 @@ class ShizukuFileService(context: Context? = null) : IFileService.Stub() {
 
     override fun destroy() {
         System.exit(0)
+    }
+
+    override fun openReadOnly(path: String?): ParcelFileDescriptor? {
+        if (path.isNullOrBlank()) return null
+        return try {
+            val file = File(path)
+            if (file.isFile) ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) else null
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot open $path read-only", e)
+            null
+        }
     }
 
     // ---------------------------------------------------------------- 内部
@@ -197,7 +210,7 @@ class ShizukuFileService(context: Context? = null) : IFileService.Stub() {
                 }
             }
         ) { output ->
-            source.inputStream().use { input -> input.copyTo(output) }
+            source.inputStream().use { input -> input.copyTo(output, FILE_COPY_BUFFER_BYTES) }
         }
     }
 

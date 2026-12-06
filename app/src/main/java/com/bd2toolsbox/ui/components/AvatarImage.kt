@@ -98,6 +98,7 @@ private fun initialOf(name: String): String {
  *
  * [fileId] 是 mod 的 file_id（`char000708` / `cutscene_char004091_1` /
  * `illust_dating16`），内部负责剥出 costume_id 或 dating_id 去反查。
+ * 找不到立绘时，[fallbackCharacter] 可提供角色头像或首字母。
  */
 @Composable
 fun SkinThumbnail(
@@ -105,26 +106,45 @@ fun SkinThumbnail(
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
     cornerRadius: Dp = 11.dp,
-    contentDescription: String? = null
+    contentDescription: String? = null,
+    fallbackCharacter: String? = null
 ) {
     val repo = rememberUiRepositories().avatarRepository()
     val epoch by repo.epoch.collectAsStateWithLifecycle()
+    val fallback = fallbackCharacter?.takeIf { it.isNotBlank() }
 
-    var image by remember(fileId) { mutableStateOf<ImageBitmap?>(null) }
+    var skinImage by remember(fileId, fallbackCharacter) {
+        mutableStateOf(fileId?.let(repo::illustForFileId)?.let { (key, _) -> repo.peek(key) })
+    }
+    var avatarImage by remember(fileId, fallbackCharacter) {
+        mutableStateOf(
+            if (skinImage == null) fallback?.let(repo::peekAvatar)?.let { (key, _) -> repo.peek(key) }
+            else null
+        )
+    }
+    var settled by remember(fileId, fallbackCharacter) { mutableStateOf(false) }
 
-    LaunchedEffect(fileId, epoch) {
-        if (fileId != null && image == null) {
-            val resolved = withContext(Dispatchers.IO) { repo.illustForFileId(fileId) }
-            if (resolved != null) {
-                val loaded = repo.load(resolved.first, resolved.second)
-                if (loaded != null) image = loaded
+    LaunchedEffect(fileId, fallbackCharacter, epoch) {
+        if (skinImage != null) return@LaunchedEffect
+        val skin = fileId?.let { withContext(Dispatchers.IO) { repo.illustForFileId(it) } }
+        skinImage = skin?.let { (key, url) -> repo.load(key, url) }
+        if (skinImage == null && avatarImage == null && fallback != null) {
+            val avatar = withContext(Dispatchers.IO) { repo.avatarFor(fallback) }
+            avatarImage = avatar?.takeIf { it.first != skin?.first }?.let { (key, url) ->
+                repo.load(key, url)
             }
         }
+        settled = true
     }
 
-    // 皮肤行不做首字母兜底：那一行紧挨着就是皮肤名，再放个首字母是重复；
-    // 而且这里的图是立绘缩略图（70 KB），慢一点属正常，不该急着判定「没有」。
-    AvatarFrame(image, size, cornerRadius, contentDescription, null, modifier)
+    AvatarFrame(
+        image = skinImage ?: avatarImage,
+        size = size,
+        cornerRadius = cornerRadius,
+        contentDescription = contentDescription,
+        fallbackText = if (settled) fallback?.let(::initialOf) else null,
+        modifier = modifier
+    )
 }
 
 @Composable

@@ -1,5 +1,6 @@
 package com.bd2toolsbox.core.storage
 
+import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
 import com.bd2toolsbox.core.fileaccess.SafeArchivePaths
 import java.io.File
 import java.io.IOException
@@ -31,7 +32,7 @@ object RecoveredTargetCopy {
         val dest = SafeArchivePaths.resolveInside(destDir, "__data")
         return try {
             source.inputStream().use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+                dest.outputStream().use { output -> input.copyTo(output, FILE_COPY_BUFFER_BYTES) }
             }
             TargetObservations.observeFile(operationId, bundleName, hashDir, dest)
         } catch (e: IOException) {

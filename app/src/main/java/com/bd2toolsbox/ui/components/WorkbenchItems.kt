@@ -2,6 +2,7 @@ package com.bd2toolsbox.ui.components
 
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import androidx.annotation.RequiresApi
@@ -53,22 +54,46 @@ internal fun ConfigureGlassPopupWindow(
     backgroundBlurDp: Int = 34,
     dimAmount: Float = 0.16f,
 ) {
+    RegisterModalBlur()
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
 
-    val window = generateSequence(LocalView.current.parent) { it.parent }
+    val view = LocalView.current
+    val window = generateSequence(view.parent) { it.parent }
         .filterIsInstance<DialogWindowProvider>()
         .firstOrNull()
-        ?.window ?: return
+        ?.window
     val density = LocalDensity.current
     val blurBehindPx = with(density) { blurBehindDp.dp.roundToPx() }
-    val backgroundBlurPx = with(density) { backgroundBlurDp.dp.roundToPx() }
-    val background = remember(window) { ColorDrawable(android.graphics.Color.TRANSPARENT) }
 
-    SideEffect {
-        runCatching {
-            window.configureGlassBlur(background, blurBehindPx, backgroundBlurPx, dimAmount)
+    if (window != null) {
+        val backgroundBlurPx = with(density) { backgroundBlurDp.dp.roundToPx() }
+        val background = remember(window) { ColorDrawable(android.graphics.Color.TRANSPARENT) }
+        SideEffect {
+            runCatching {
+                window.configureGlassBlur(background, blurBehindPx, backgroundBlurPx, dimAmount)
+            }
+        }
+    } else {
+        // Material3 sheets can be WindowManager popups rather than Dialog windows.
+        SideEffect {
+            runCatching { view.configureStandaloneGlassBlur(blurBehindPx) }
         }
     }
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun View.configureStandaloneGlassBlur(blurBehindPx: Int) {
+    val root = rootView
+    val current = root.layoutParams as? WindowManager.LayoutParams ?: return
+    val flag = WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+    if ((current.flags and flag) != 0 && current.blurBehindRadius == blurBehindPx) return
+    val windowManager = context.getSystemService(WindowManager::class.java) ?: return
+    val attributes = WindowManager.LayoutParams().apply {
+        copyFrom(current)
+        flags = flags or flag
+        blurBehindRadius = blurBehindPx
+    }
+    windowManager.updateViewLayout(root, attributes)
 }
 
 @RequiresApi(Build.VERSION_CODES.S)
@@ -90,11 +115,17 @@ private fun Window.configureGlassBlur(
 
 @Composable
 internal fun glassPopupContainerColor(): Color {
-    val colors = MaterialTheme.colorScheme
+    return glassPopupContainerColor(
+        colors = MaterialTheme.colorScheme,
+        supportsBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+    )
+}
+
+internal fun glassPopupContainerColor(colors: ColorScheme, supportsBlur: Boolean): Color {
     return when {
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> colors.surfaceContainerLow.copy(alpha = 0.90f)
-        colors.surface.luminance() < 0.5f -> colors.surfaceContainerLow.copy(alpha = 0.56f)
-        else -> lerp(Color.White, colors.surface, 0.15f).copy(alpha = 0.62f)
+        !supportsBlur -> colors.surfaceContainerLow.copy(alpha = 0.90f)
+        colors.surface.luminance() < 0.5f -> colors.surfaceContainerLow.copy(alpha = 0.62f)
+        else -> lerp(Color.White, colors.surface, 0.15f).copy(alpha = 0.70f)
     }
 }
 

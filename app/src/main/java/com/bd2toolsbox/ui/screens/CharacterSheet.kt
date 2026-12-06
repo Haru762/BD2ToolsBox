@@ -21,6 +21,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -47,6 +49,9 @@ import com.bd2toolsbox.data.model.categoryOf
 import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.ui.components.CharacterAvatar
 import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
+import com.bd2toolsbox.ui.components.GlassElevation
+import com.bd2toolsbox.ui.components.GlassSubSceneHost
+import com.bd2toolsbox.ui.components.LiquidGlassCard
 import com.bd2toolsbox.ui.components.SkinThumbnail
 import com.bd2toolsbox.ui.components.glassCardContainerColor
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
@@ -92,7 +97,7 @@ data class SkinEntry(
  *
  * 「装入」内部自动判断要不要先转换 —— 用户不该为了装一个 mod 先自己跨过「转换」这道门。
  *
- * 未装入的条目左侧有勾选框，选中后顶部出现一条操作栏，可以一次装好几套皮肤 ——
+ * 未装入的条目左侧有勾选框，选中后底部出现一条操作栏，可以一次装好几套皮肤 ——
  * 一个角色常有五六个皮肤想一起装，逐个点「装入」要等五六轮转换。
  * 已装入的条目不给勾选框：它们能做的是「卸载」，和批量装入混在一起语义会打架。
  */
@@ -136,6 +141,12 @@ fun CharacterSheet(
         val chosen = remember(selectable, selected) {
             selectable.filter { it.primary.uri.toString() in selected }
         }
+        var selectionBarHeightPx by remember { mutableIntStateOf(0) }
+        val selectionBarHeightDp = if (chosen.isNotEmpty()) {
+            with(LocalDensity.current) { selectionBarHeightPx.toDp() }
+        } else {
+            0.dp
+        }
         val groups = remember(entries) { entries.groupBy { it.category } }
 
         BoxWithConstraints(
@@ -151,78 +162,89 @@ fun CharacterSheet(
             val inlineActions = contentWidth >= 380.dp * fontScale
             val inlineSummary = contentWidth >= 336.dp * fontScale
 
-            Column(
-                modifier = Modifier
-                    .widthIn(max = contentMaxWidth)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 20.dp)
-            ) {
-                CharacterSheetHeader(
-                    characterName = characterName,
-                    nameCn = nameCn,
-                    total = entries.size,
-                    installed = entries.size - selectable.size,
-                    inlineSummary = inlineSummary
-                )
-
-                if (chosen.isNotEmpty()) {
-                    CharacterSelectionBar(
-                        count = chosen.size,
-                        onClear = { selected = emptySet() },
-                        onInstall = { onInstallBatch(chosen) }
-                    )
-                } else if (selectable.size > 1) {
-                    GlassSecondaryButton(
-                        onClick = { selected = selectable.map { it.primary.uri.toString() }.toSet() },
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
-                        Text("全选 ${selectable.size} 项未装入", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-
-                if (entries.isEmpty()) {
-                    Text(
-                        "这个角色还没有 mod。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
+            GlassSubSceneHost(
+                modifier = Modifier.widthIn(max = contentMaxWidth).fillMaxWidth(),
+                fillHeight = false,
+                content = {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 32.dp)
-                    )
-                } else {
-                    ModCategory.entries.forEach { category ->
-                        val group = groups[category] ?: return@forEach
-                        SkinCategoryTitle(category, group.size)
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 20.dp + selectionBarHeightDp)
+                    ) {
+                        CharacterSheetHeader(
+                            characterName = characterName,
+                            nameCn = nameCn,
+                            total = entries.size,
+                            installed = entries.size - selectable.size,
+                            inlineSummary = inlineSummary
+                        )
 
-                        val shared = group.firstOrNull { it.sharedTotal > 1 }
-                        if (shared != null) {
-                            Text(
-                                "这一类的资源与其他角色打包在一起（共 ${shared.sharedTotal} 个候选），" +
-                                    "可以各装各的、互不影响。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
-                            )
+                        if (chosen.isEmpty() && selectable.size > 1) {
+                            GlassSecondaryButton(
+                                onClick = { selected = selectable.map { it.primary.uri.toString() }.toSet() },
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text("全选 ${selectable.size} 项未装入", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
 
-                        group.forEach { e ->
-                            val key = e.primary.uri.toString()
-                            SkinEntryCard(
-                                entry = e,
-                                checked = key in selected,
-                                inlineActions = inlineActions,
-                                onCheckedChange = { selected = if (it) selected + key else selected - key },
-                                onPreview = { onPreview(e.primary) },
-                                onInstall = { onInstall(e) },
-                                onRemove = { onRemoveEntry?.invoke(e) ?: onRemove(e.primary) }
+                        if (entries.isEmpty()) {
+                            Text(
+                                "这个角色还没有 mod。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 32.dp)
                             )
+                        } else {
+                            ModCategory.entries.forEach { category ->
+                                val group = groups[category] ?: return@forEach
+                                SkinCategoryTitle(category, group.size)
+
+                                val shared = group.firstOrNull { it.sharedTotal > 1 }
+                                if (shared != null) {
+                                    Text(
+                                        "这一类的资源与其他角色打包在一起（共 ${shared.sharedTotal} 个候选），" +
+                                            "可以各装各的、互不影响。",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
+                                    )
+                                }
+
+                                group.forEach { e ->
+                                    val key = e.primary.uri.toString()
+                                    SkinEntryCard(
+                                        entry = e,
+                                        checked = key in selected,
+                                        inlineActions = inlineActions,
+                                        onCheckedChange = { selected = if (it) selected + key else selected - key },
+                                        onPreview = { onPreview(e.primary) },
+                                        onInstall = { onInstall(e) },
+                                        onRemove = { onRemoveEntry?.invoke(e) ?: onRemove(e.primary) }
+                                    )
+                                }
+                            }
                         }
                     }
+                },
+                floatingHeader = {
+                    if (chosen.isNotEmpty()) {
+                        CharacterSelectionBar(
+                            count = chosen.size,
+                            onClear = { selected = emptySet() },
+                            onInstall = { onInstallBatch(chosen) },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .onSizeChanged { selectionBarHeightPx = it.height }
+                        )
+                    }
                 }
-            }
+            )
         }
     }
 }
@@ -338,14 +360,20 @@ private fun CharacterCountPills(total: Int, installed: Int) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CharacterSelectionBar(count: Int, onClear: () -> Unit, onInstall: () -> Unit) {
+private fun CharacterSelectionBar(
+    count: Int,
+    onClear: () -> Unit,
+    onInstall: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(18.dp)
-    Box(
-        modifier = Modifier
+    LiquidGlassCard(
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .workbenchGlassSurface(shape, tint = colors.primary)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(22.dp),
+        elevation = GlassElevation.Floating,
+        tint = colors.primaryContainer.copy(alpha = 0.28f)
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),

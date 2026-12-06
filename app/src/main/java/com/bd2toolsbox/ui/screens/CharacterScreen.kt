@@ -3,13 +3,10 @@ package com.bd2toolsbox.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,10 +39,11 @@ import com.bd2toolsbox.ui.components.GlassElevation
 import com.bd2toolsbox.ui.components.GlassSubSceneHost
 import com.bd2toolsbox.ui.components.LiquidGlassCard
 import com.bd2toolsbox.ui.components.LiquidGlassPill
+import com.bd2toolsbox.ui.components.LiquidSegmentedSwitch
 import com.bd2toolsbox.ui.components.LocalGlassChromePadding
 import kotlinx.coroutines.launch
 
-private val CharacterFilterHeight = 44.dp
+private val CharacterFilterHeight = 42.dp
 private val CharacterDisplayCategories = listOf(ModCategory.CUTSCENE, ModCategory.ILLUST, ModCategory.DATING)
 
 /**
@@ -58,7 +56,7 @@ data class CharacterEntry(
     val name: String,
     val counts: Map<ModCategory, Int>,
     val installedCount: Int,
-    /** NPC（商店/路人模型）：列表里作为单独分区排在最下面，不与可玩角色混排。 */
+    /** NPC（商店/路人模型）：在「全部」中排在可玩角色之后。 */
     val isNpc: Boolean = false
 ) {
     val total: Int get() = counts.values.sum()
@@ -68,9 +66,8 @@ data class CharacterEntry(
 /**
  * 角色列表的筛选维度。
  *
- * 性别与联动来自随包的 `character_meta.json`（见 `data/repository/CharacterMetaRepository.kt`）——
- * 它覆盖 83 个角色，那 12 个 NPC（Guild Girl、Female Researcher 等）没有性别，
- * 所以「男性 + 女性」不等于全部，这三项都是「筛出确定符合的」。
+ * 性别与联动取自随包的 `character_meta.json`，对应分类只列非 NPC 的匹配项。
+ * 本地包与生效状态仅供调用方筛选，不作为分段选项。
  */
 enum class CharacterFilter(val label: String, val ready: Boolean) {
     ALL("全部", true),
@@ -132,24 +129,14 @@ fun CharacterScreen(
     )
 }
 
-private enum class CharacterModStatus {
-    ALL, INSTALLED, LOCAL;
-
-    fun matches(entry: CharacterEntry): Boolean = when (this) {
-        ALL -> true
-        INSTALLED -> entry.installedCount > 0
-        LOCAL -> entry.hasMods
-    }
-}
-
 private enum class CharacterCategory(val label: String) {
-    ALL("全部"), FEMALE("♀ 女"), MALE("♂ 男"), COLLAB("✦ 联动"), NPC("NPC");
+    ALL("全部"), FEMALE("女"), MALE("男"), COLLAB("联动"), NPC("NPC");
 
     fun matches(profile: CharacterProfile): Boolean = when (this) {
         ALL -> true
-        FEMALE -> profile.isFemale
-        MALE -> profile.isMale
-        COLLAB -> profile.isCollab
+        FEMALE -> !profile.entry.isNpc && profile.isFemale
+        MALE -> !profile.entry.isNpc && profile.isMale
+        COLLAB -> !profile.entry.isNpc && profile.isCollab
         NPC -> profile.entry.isNpc
     }
 }
@@ -189,13 +176,6 @@ fun CharacterScreen(
             )
         }
     }
-    var status by rememberSaveable(filter) {
-        mutableStateOf(when (filter) {
-            CharacterFilter.HAS_MODS -> CharacterModStatus.LOCAL
-            CharacterFilter.INSTALLED -> CharacterModStatus.INSTALLED
-            else -> CharacterModStatus.ALL
-        })
-    }
     var category by rememberSaveable(filter) {
         mutableStateOf(when (filter) {
             CharacterFilter.FEMALE -> CharacterCategory.FEMALE
@@ -210,11 +190,17 @@ fun CharacterScreen(
             profile.matchesQuery(query, costumeNamesByCharacter)
         }
     }
-    // Each filter group counts matches for the search and the other group, not its own selection.
-    val byCategory = remember(searched, category) { searched.filter(category::matches) }
-    val byStatus = remember(searched, status) { searched.filter { status.matches(it.entry) } }
-    val shown = remember(byStatus, category) { byStatus.filter(category::matches) }
+    val shown = remember(searched, filter, category) {
+        searched.filter { profile ->
+            category.matches(profile) && when (filter) {
+                CharacterFilter.HAS_MODS -> profile.entry.hasMods
+                CharacterFilter.INSTALLED -> profile.entry.installedCount > 0
+                else -> true
+            }
+        }
+    }
     val (npc, playable) = remember(shown) { shown.partition { it.entry.isNpc } }
+    val showNpcHeader = category == CharacterCategory.ALL && npc.isNotEmpty()
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -226,11 +212,12 @@ fun CharacterScreen(
     val firstContentItem = if (onOpenPcExclusive != null) 1 else 0
     val showAvatarHint = avatarSyncFailed && shown.isNotEmpty()
     val firstRow = firstContentItem + if (showAvatarHint) 1 else 0
-    val initialsByRow = remember(playable, npc, firstRow) {
+    val firstNpcRow = firstRow + playable.size + if (showNpcHeader) 1 else 0
+    val initialsByRow = remember(playable, npc, firstRow, firstNpcRow) {
         buildMap {
             playable.forEachIndexed { index, profile -> put(firstRow + index, initialOf(profile.entry.name)) }
             npc.forEachIndexed { index, profile ->
-                put(firstRow + playable.size + 1 + index, initialOf(profile.entry.name))
+                put(firstNpcRow + index, initialOf(profile.entry.name))
             }
         }
     }
@@ -239,7 +226,7 @@ fun CharacterScreen(
     }
     val letters = remember(letterTargets) { letterTargets.keys.sortedBy { if (it == '#') Int.MAX_VALUE else it.code } }
     val showIndex = shown.size >= 12 && letters.size > 1 && density.fontScale <= 1.3f
-    val filterSelection = Triple(query, status, category)
+    val filterSelection = Triple(query, filter, category)
     var lastSelection by remember { mutableStateOf(filterSelection) }
     LaunchedEffect(filterSelection) {
         if (lastSelection != filterSelection) {
@@ -279,8 +266,8 @@ fun CharacterScreen(
                                         entries.isEmpty() -> "角色表读取失败，请重启应用重试"
                                         query.isNotEmpty() -> "没有与「$query」匹配且符合当前筛选的角色"
                                         category != CharacterCategory.ALL -> "当前分类下没有符合条件的角色"
-                                        status == CharacterModStatus.INSTALLED -> "还没有已装入游戏的角色 Mod"
-                                        status == CharacterModStatus.LOCAL -> "还没有本地 Mod 包，添加文件夹后会自动按角色整理"
+                                        filter == CharacterFilter.INSTALLED -> "还没有已装入游戏的角色 Mod"
+                                        filter == CharacterFilter.HAS_MODS -> "还没有本地 Mod 包，添加文件夹后会自动按角色整理"
                                         else -> "没有符合条件的角色"
                                     },
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp),
@@ -293,7 +280,7 @@ fun CharacterScreen(
                     items(playable, key = { "playable:${it.entry.name}" }) { profile ->
                         CharacterRow(profile = profile, onClick = { onPickCharacter(profile.entry.name) })
                     }
-                    if (npc.isNotEmpty()) {
+                    if (showNpcHeader) {
                         item(key = "npc-header") {
                             Text(
                                 "NPC 与剧情插画",
@@ -302,23 +289,29 @@ fun CharacterScreen(
                                 modifier = Modifier.padding(start = 8.dp, top = 8.dp).semantics { heading() }
                             )
                         }
-                        items(npc, key = { "npc:${it.entry.name}" }) { profile ->
-                            CharacterRow(profile = profile, onClick = { onPickCharacter(profile.entry.name) })
-                        }
+                    }
+                    items(npc, key = { "npc:${it.entry.name}" }) { profile ->
+                        CharacterRow(profile = profile, onClick = { onPickCharacter(profile.entry.name) })
                     }
                 }
             },
             floatingHeader = {
-                CharacterFilters(
-                    status = status,
-                    category = category,
-                    statusResults = byCategory,
-                    categoryResults = byStatus,
-                    modifier = Modifier.align(Alignment.TopCenter)
+                LiquidSegmentedSwitch(
+                    items = CharacterCategory.entries,
+                    selected = category,
+                    onSelect = { category = it },
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
                         .padding(start = 12.dp, top = filterTop, end = 12.dp),
-                    onStatus = { status = if (it == status) CharacterModStatus.ALL else it },
-                    onCategory = { category = it }
-                )
+                    height = CharacterFilterHeight
+                ) { option, selected ->
+                    Text(
+                        option.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        softWrap = false,
+                        maxLines = 1
+                    )
+                }
             }
         )
         if (showIndex) {
@@ -342,77 +335,6 @@ fun CharacterScreen(
                 }
             )
         }
-    }
-}
-
-@Composable
-private fun CharacterFilters(
-    status: CharacterModStatus,
-    category: CharacterCategory,
-    statusResults: List<CharacterProfile>,
-    categoryResults: List<CharacterProfile>,
-    modifier: Modifier,
-    onStatus: (CharacterModStatus) -> Unit,
-    onCategory: (CharacterCategory) -> Unit
-) {
-    val installedRoleCount = statusResults.count { it.entry.installedCount > 0 }
-    val hasModsRoleCount = statusResults.count { it.entry.hasMods }
-    val spacing = Arrangement.spacedBy(4.dp)
-    LiquidGlassCard(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        elevation = GlassElevation.Floating
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(CharacterFilterHeight)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp),
-            horizontalArrangement = spacing,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CharacterFilterPill("⚡ 已装 $installedRoleCount", status == CharacterModStatus.INSTALLED) {
-                onStatus(CharacterModStatus.INSTALLED)
-            }
-            CharacterFilterPill("📦 有包 $hasModsRoleCount", status == CharacterModStatus.LOCAL) {
-                onStatus(CharacterModStatus.LOCAL)
-            }
-            Spacer(
-                Modifier.size(width = 1.dp, height = 16.dp)
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f))
-            )
-            Row(
-                modifier = Modifier.selectableGroup(),
-                horizontalArrangement = spacing,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CharacterCategory.entries.forEach { option ->
-                    val count = categoryResults.count(option::matches)
-                    CharacterFilterPill("${option.label} $count", category == option) { onCategory(option) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CharacterFilterPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    LiquidGlassPill(
-        selected = selected,
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
-        )
     }
 }
 
@@ -506,7 +428,8 @@ private fun CharacterRow(profile: CharacterProfile, onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        active = installed
+        active = installed,
+        pressedScale = 0.98f
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp)

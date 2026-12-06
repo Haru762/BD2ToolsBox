@@ -36,7 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -307,13 +306,6 @@ private fun OnboardingStepPage(page: OnboardingPage, index: Int, onPickFolder: (
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .shadow(
-                        elevation = 12.dp,
-                        shape = cardShape,
-                        clip = false,
-                        ambientColor = accent.copy(alpha = 0.28f),
-                        spotColor = Color(0xFF101938).copy(alpha = if (dark) 0.54f else 0.30f)
-                    )
                     .onboardingCrystalPane(cardShape, accent, dark)
             ) {
                 Column(

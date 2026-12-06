@@ -8,7 +8,15 @@ import android.os.Build
 import android.os.IBinder
 import android.view.View
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -17,10 +25,15 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -29,9 +42,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,11 +67,14 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
@@ -66,12 +86,42 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.round
 
 enum class GlassElevation { Subtle, Regular, Floating, Sheet }
+
+@Stable
+class ModalBlurState {
+    private var activeCount by mutableIntStateOf(0)
+
+    val isBlurred: Boolean get() = activeCount > 0
+
+    fun acquire() {
+        activeCount++
+    }
+
+    fun release() {
+        if (activeCount > 0) activeCount--
+    }
+}
+
+val LocalModalBlurState = staticCompositionLocalOf<ModalBlurState?> { null }
+
+@Composable
+fun RegisterModalBlur(active: Boolean = true) {
+    val state = LocalModalBlurState.current
+    DisposableEffect(state, active) {
+        if (active) state?.acquire()
+        onDispose { if (active) state?.release() }
+    }
+}
 
 val LocalBlurredWallpaperLayer = compositionLocalOf<GraphicsLayer?> { null }
 val LocalBlurredSceneLayer = compositionLocalOf<GraphicsLayer?> { null }
@@ -204,6 +254,7 @@ fun GlassBackdropHost(
 @Composable
 fun GlassSubSceneHost(
     modifier: Modifier = Modifier,
+    fillHeight: Boolean = true,
     content: @Composable () -> Unit,
     floatingHeader: @Composable BoxScope.() -> Unit
 ) {
@@ -212,6 +263,8 @@ fun GlassSubSceneHost(
     val wallpaperPlacement = LocalWallpaperPlacement.current
     val rootOrigin = LocalGlassRootOrigin.current
     val placement = rememberGlassPlacement()
+    val backdropColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 1f)
+    val contentSize = if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
 
     Box(modifier.trackGlassPlacement(placement)) {
         CompositionLocalProvider(
@@ -219,9 +272,11 @@ fun GlassSubSceneHost(
             LocalScenePlacement provides null
         ) {
             Box(
-                Modifier.fillMaxSize().captureBackdrop(sceneCapture) {
-                    // Wallpaper coordinates stay rooted even when a subscene is inset.
-                    drawBackdrop(wallpaper, wallpaperPlacement, rootOrigin, placement.position)
+                contentSize.captureBackdrop(sceneCapture) {
+                    if (!drawBackdrop(wallpaper, wallpaperPlacement, rootOrigin, placement.position)) {
+                        // In a separate window the filtered copy still needs to hide the sharp pixels below it.
+                        drawRect(backdropColor)
+                    }
                 }
             ) {
                 content()
@@ -276,29 +331,69 @@ fun Modifier.liquidGlass(
 ): Modifier = glassSurface(shape, elevation, tint, active)
 
 @Composable
+fun Modifier.bouncyPress(
+    interactionSource: MutableInteractionSource,
+    enabled: Boolean = true,
+    pressedScale: Float = 0.95f
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.60f, stiffness = 620f),
+        label = "bouncyPress"
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+@Composable
 private fun Modifier.glassSurface(
     shape: Shape,
     elevation: GlassElevation,
     tint: Color,
     active: Boolean,
-    sampleBackdrop: Boolean = true
+    sampleBackdrop: Boolean = true,
+    tintInactive: Boolean = false
 ): Modifier {
     val scheme = MaterialTheme.colorScheme
     val isDark = scheme.background.luminance() < 0.5f
+    val selection by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "glassSelection"
+    )
     if (elevation == GlassElevation.Subtle) {
         val accent = scheme.primary.withTint(tint)
-        val fill = if (active) accent.copy(alpha = if (isDark) 0.28f else 0.18f)
-        else scheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.06f)
-        val rim = if (active) accent.copy(alpha = if (isDark) 0.62f else 0.48f)
-        else Color.White.copy(alpha = if (isDark) 0.14f else 0.50f)
+        val neutralFill = scheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.06f)
+        val fill = if (tintInactive && tint != Color.Unspecified) {
+            tint.copy(alpha = tint.alpha * 0.62f).compositeOver(neutralFill)
+        } else neutralFill
+        val activeFill = accent.copy(alpha = if (isDark) 0.28f else 0.18f)
+        val rim = Color.White.copy(alpha = if (isDark) 0.14f else 0.50f)
+        val activeRim = accent.copy(alpha = if (isDark) 0.62f else 0.48f)
         return drawWithCache {
             val path = shape.createOutline(size, layoutDirection, this).toPath()
-            val stroke = Stroke((if (active) 2.dp else 1.5.dp).toPx())
+            val idleStroke = Stroke(1.5.dp.toPx())
+            val activeStroke = Stroke(2.dp.toPx())
+            val glow = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.32f),
+                0.55f to accent.copy(alpha = if (isDark) 0.10f else 0.07f),
+                1f to accent.copy(alpha = 0f)
+            )
             onDrawWithContent {
+                val progress = selection
+                val stroke = when (progress) {
+                    0f -> idleStroke
+                    1f -> activeStroke
+                    else -> Stroke(idleStroke.width + (activeStroke.width - idleStroke.width) * progress)
+                }
                 clipPath(path) {
-                    drawRect(fill)
+                    drawRect(blendSelection(fill, activeFill, progress))
+                    if (progress > 0f) drawRect(glow, alpha = progress)
                     this@onDrawWithContent.drawContent()
-                    drawPath(path, rim, style = stroke)
+                    drawPath(path, blendSelection(rim, activeRim, progress), style = stroke)
                 }
             }
         }
@@ -323,32 +418,33 @@ private fun Modifier.glassSurface(
         GlassElevation.Sheet -> if (isDark) scheme.surfaceContainer else Color.White
         else -> if (isDark) scheme.surfaceContainerLow else lerp(Color.White, scheme.surface, 0.15f)
     }
-    val activeRegular = elevation == GlassElevation.Regular && active
-    val tintBase = if (activeRegular) lerp(base, scheme.primaryContainer, 0.28f) else base
     val opacity = when (elevation) {
         GlassElevation.Floating -> 0.34f
         GlassElevation.Sheet -> if (isDark) 0.62f else 0.66f
-        else -> when {
-            activeRegular -> 0.48f
-            isDark -> 0.44f
-            else -> 0.46f
-        }
+        else -> if (isDark) 0.44f else 0.46f
     }
-    val fill = tintBase.withTint(tint).copy(alpha = opacity)
+    val fill = base.withTint(tint).copy(alpha = opacity)
+    val activeFill = if (elevation == GlassElevation.Regular) {
+        lerp(base, scheme.primaryContainer, 0.28f).withTint(tint).copy(alpha = 0.48f)
+    } else fill
     val fallback = fill.copy(alpha = 0.82f)
+    val activeFallback = activeFill.copy(alpha = 0.82f)
     val shadowTint = lerp(Color.Black, scheme.primary, 0.16f)
     val highlight = Color.White.copy(alpha = if (isDark) 0.42f else 0.88f)
-    val glint = if (active) lerp(highlight, scheme.primary.copy(alpha = highlight.alpha), 0.18f) else highlight
+    val activeHighlight = lerp(highlight, scheme.primary.copy(alpha = highlight.alpha), 0.18f)
     val positionTracking = if (placement != null) Modifier.trackGlassPlacement(placement) else Modifier
 
     return this.then(positionTracking).drawWithCache {
         val path = shape.createOutline(size, layoutDirection, this).toPath()
-        val rim = Brush.linearGradient(
+        val rimEnd = lerp(Color.White, scheme.primary, 0.40f)
+            .copy(alpha = if (isDark) 0.26f else 0.55f)
+        fun rimBrush(glint: Color) = Brush.linearGradient(
             0f to glint,
             0.48f to Color.White.copy(alpha = if (isDark) 0.07f else 0.22f),
-            1f to lerp(Color.White, scheme.primary, 0.40f)
-                .copy(alpha = if (isDark) 0.26f else 0.55f)
+            1f to rimEnd
         )
+        val rim = rimBrush(highlight)
+        val activeRim = rimBrush(activeHighlight)
         // The interior clip keeps exactly half of the centered stroke.
         val rimStroke = Stroke(2.dp.toPx())
         val shadowScale = if (elevation == GlassElevation.Regular) 0.32f else 1f
@@ -371,15 +467,30 @@ private fun Modifier.glassSurface(
                 }
             }
             clipPath(path) {
+                val progress = selection
                 val targetPosition = placement?.position
                 val sampled = drawBackdrop(scene, scenePlacement, rootOrigin, targetPosition) ||
                     drawBackdrop(wallpaper, wallpaperPlacement, rootOrigin, targetPosition)
-                drawRect(if (sampled) fill else fallback)
+                drawRect(
+                    if (sampled) blendSelection(fill, activeFill, progress)
+                    else blendSelection(fallback, activeFallback, progress)
+                )
                 this@onDrawWithContent.drawContent()
-                drawPath(path, rim, style = rimStroke)
+                val currentRim = when (progress) {
+                    0f -> rim
+                    1f -> activeRim
+                    else -> rimBrush(lerp(highlight, activeHighlight, progress))
+                }
+                drawPath(path, currentRim, style = rimStroke)
             }
         }
     }
+}
+
+private fun blendSelection(idle: Color, active: Color, progress: Float): Color = when {
+    progress == 0f || idle == active -> idle
+    progress == 1f -> active
+    else -> lerp(idle, active, progress)
 }
 
 private fun Outline.toPath(): Path = when (this) {
@@ -413,12 +524,24 @@ fun LiquidGlassCard(
     active: Boolean = false,
     contentColor: Color = glassContentColor(active, elevation),
     onClick: (() -> Unit)? = null,
+    pressedScale: Float = 0.975f,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val interaction = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick)
-    else Modifier
+    val interactionSource = if (onClick != null) remember { MutableInteractionSource() } else null
+    val interaction = if (onClick != null && interactionSource != null) {
+        Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            role = Role.Button,
+            onClick = onClick
+        ).bouncyPress(interactionSource, pressedScale = pressedScale)
+    } else Modifier
+    // Keep the click bounds fixed and the ripple clipped by the moving glass.
+    val ripple = if (interactionSource != null) {
+        Modifier.indication(interactionSource, LocalIndication.current)
+    } else Modifier
     CompositionLocalProvider(LocalContentColor provides contentColor) {
-        Box(modifier.glassSurface(shape, elevation, tint, active).then(interaction)) {
+        Box(modifier.then(interaction).glassSurface(shape, elevation, tint, active).then(ripple)) {
             content()
         }
     }
@@ -437,12 +560,27 @@ fun LiquidGlassPill(
     onClick: (() -> Unit)? = null,
     content: @Composable RowScope.() -> Unit
 ) {
-    val interaction = when {
-        onClick == null -> Modifier
-        selected == null -> Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        else -> Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-    }
-    val touchTarget = if (onClick != null) {
+    val interactionSource = if (onClick != null) remember { MutableInteractionSource() } else null
+    val touchTarget = if (onClick != null && interactionSource != null) {
+        val indication = LocalIndication.current
+        val interaction = if (selected == null) {
+            Modifier.clickable(
+                interactionSource = interactionSource,
+                indication = indication,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick
+            )
+        } else {
+            Modifier.selectable(
+                selected = selected,
+                interactionSource = interactionSource,
+                indication = indication,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick
+            )
+        }
         Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
             .clip(CircleShape)
             .then(interaction)
@@ -454,11 +592,14 @@ fun LiquidGlassPill(
         PaddingValues(horizontal = 11.dp, vertical = 5.dp)
     }
     val isActive = (active || selected == true) && enabled
+    val press = if (interactionSource != null) {
+        Modifier.bouncyPress(interactionSource, enabled, pressedScale = 0.93f)
+    } else Modifier
     CompositionLocalProvider(LocalContentColor provides contentColor) {
         ProvideTextStyle(MaterialTheme.typography.labelLarge) {
             Box(modifier.then(touchTarget), propagateMinConstraints = true) {
                 Row(
-                    modifier = Modifier.glassSurface(CircleShape, GlassElevation.Subtle, tint, isActive)
+                    modifier = press.glassSurface(CircleShape, GlassElevation.Subtle, tint, isActive)
                         .padding(pillPadding),
                     horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
@@ -481,17 +622,110 @@ fun LiquidGlassIconButton(
         else MaterialTheme.colorScheme.onSurfaceVariant,
     content: @Composable () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier.size(48.dp).clip(shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Box(
-            Modifier.size(40.dp).glassSurface(shape, GlassElevation.Subtle, tint, active && enabled),
+            Modifier.size(40.dp)
+                .bouncyPress(interactionSource, enabled, pressedScale = 0.90f)
+                .glassSurface(shape, GlassElevation.Subtle, tint, active && enabled, tintInactive = enabled),
             contentAlignment = Alignment.Center
         ) {
             CompositionLocalProvider(LocalContentColor provides contentColor) { content() }
         }
+    }
+}
+
+@Composable
+fun <T> LiquidSegmentedSwitch(
+    items: List<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    elevation: GlassElevation = GlassElevation.Floating,
+    height: Dp = 40.dp,
+    itemContent: @Composable RowScope.(item: T, isSelected: Boolean) -> Unit
+) {
+    if (items.isEmpty()) return
+
+    val selectedIndex = items.indexOf(selected)
+    val slide = animateFloatAsState(
+        targetValue = selectedIndex.coerceAtLeast(0).toFloat(),
+        animationSpec = spring(dampingRatio = 0.76f, stiffness = 500f),
+        label = "segmentSlide"
+    )
+    val colors = MaterialTheme.colorScheme
+    val indication = LocalIndication.current
+    Box(
+        modifier = modifier.fillMaxWidth().widthIn(min = 48.dp * items.size + 6.dp).height(height)
+            .glassSurface(CircleShape, elevation, Color.Unspecified, active = false)
+            .padding(horizontal = 3.dp),
+        propagateMinConstraints = true
+    ) {
+        if (selectedIndex >= 0) ActiveGlassThumb(items.size, slide)
+        Row(Modifier.fillMaxSize().selectableGroup()) {
+            items.forEachIndexed { index, item ->
+                val isSelected = index == selectedIndex
+                val interactionSource = remember { MutableInteractionSource() }
+                val contentColor by animateColorAsState(
+                    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "segmentContent"
+                )
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                        .clip(CircleShape)
+                        .selectable(
+                            selected = isSelected,
+                            interactionSource = interactionSource,
+                            indication = indication,
+                            role = Role.Tab,
+                            onClick = { onSelect(item) }
+                        )
+                        .bouncyPress(interactionSource),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CompositionLocalProvider(LocalContentColor provides contentColor) {
+                        ProvideTextStyle(MaterialTheme.typography.labelLarge) {
+                            itemContent(item, isSelected)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.ActiveGlassThumb(itemCount: Int, slide: State<Float>) {
+    val fromLeft = LocalLayoutDirection.current == LayoutDirection.Ltr
+    val fraction = 1f / itemCount
+    Box(
+        Modifier.matchParentSize().graphicsLayer {
+            val position = slide.value
+            val stretch = 2f * abs(position - round(position))
+            // The full-width layer translates by one measured slot and scales around its first slot.
+            transformOrigin = TransformOrigin(if (fromLeft) fraction / 2f else 1f - fraction / 2f, 0.5f)
+            translationX = size.width * fraction * position * if (fromLeft) 1f else -1f
+            scaleX = 1f + 0.04f * stretch
+            scaleY = 1f - 0.07f * stretch
+        }
+    ) {
+        Box(
+            Modifier.align(Alignment.CenterStart).fillMaxWidth(fraction).fillMaxHeight()
+                .padding(vertical = 3.dp)
+                .glassSurface(CircleShape, GlassElevation.Subtle, Color.Unspecified, active = true)
+        )
     }
 }
 

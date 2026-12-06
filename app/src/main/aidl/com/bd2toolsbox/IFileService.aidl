@@ -1,5 +1,7 @@
 package com.bd2toolsbox;
 
+import android.os.ParcelFileDescriptor;
+
 interface IFileService {
     boolean copyFile(String sourcePath, String destPath);
     boolean copyDirectory(String sourceDirPath, String destDirPath);
@@ -16,4 +18,7 @@ interface IFileService {
     String listBundleDirectoryPaged(String sharedDirPath, int offset, int limit);
 
     void destroy();
+
+    // The caller owns the returned descriptor. Null means the read-only open failed.
+    ParcelFileDescriptor openReadOnly(String path);
 }

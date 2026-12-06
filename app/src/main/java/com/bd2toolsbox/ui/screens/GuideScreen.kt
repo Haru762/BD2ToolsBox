@@ -61,12 +61,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -134,6 +136,7 @@ fun GuideScreen(
     val browseState = rememberSaveableStateHolder()
     val articleListState = rememberLazyListState()
     var filterHeightPx by remember { mutableIntStateOf(0) }
+    var treeHeaderHeightPx by remember { mutableIntStateOf(0) }
     var treePane by rememberSaveable { mutableStateOf(false) }
     val expanded = remember { mutableStateListOf<Long>() }
     val forwardHistory = remember { mutableStateListOf<GuideArticle>() }
@@ -244,7 +247,9 @@ fun GuideScreen(
     val sideGutter = 16.dp
     val filterStart = if (narrow) sideGutter else sideGutter + GuideCategoryPaneWidth + sideGutter
     val filterTop = chromeTop + 8.dp
-    val filterHeight = with(LocalDensity.current) { filterHeightPx.toDp() }
+    val density = LocalDensity.current
+    val filterHeight = with(density) { filterHeightPx.toDp() }
+    val treeHeaderHeight = with(density) { treeHeaderHeightPx.toDp() }
     val listPadding = PaddingValues(
         start = sideGutter,
         top = filterTop + filterHeight + 8.dp,
@@ -269,40 +274,18 @@ fun GuideScreen(
                 ),
             content = {
                 if (showTreePane) {
-                    Column(
-                        Modifier.fillMaxSize().padding(
-                            start = sideGutter,
-                            top = filterTop,
-                            end = sideGutter,
-                            bottom = chromeBottom + 8.dp
+                    CategoryTree(
+                        modifier = Modifier.fillMaxSize().padding(
+                            start = sideGutter, top = filterTop, end = sideGutter, bottom = chromeBottom + 8.dp
                         ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().liquidGlass(GuidePillShape),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = { treePane = false }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回列表")
-                            }
-                            Text(
-                                "全部分类",
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (onOpenSettings != null) GuideSettingsButton(onOpenSettings)
-                        }
-                        CategoryTree(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            flat = flat,
-                            selectedNode = selectedNode,
-                            searchActive = searchActive,
-                            onRecent = ::selectRecent,
-                            onNode = ::onTreeNode,
-                            onToggle = ::toggleTreeNode
-                        )
-                    }
+                        flat = flat,
+                        selectedNode = selectedNode,
+                        searchActive = searchActive,
+                        onRecent = ::selectRecent,
+                        onNode = ::onTreeNode,
+                        onToggle = ::toggleTreeNode,
+                        headerInset = treeHeaderHeight + 8.dp,
+                    )
                 } else {
                     Row(Modifier.fillMaxSize()) {
                         if (!narrow) {
@@ -345,7 +328,17 @@ fun GuideScreen(
                 }
             },
             floatingHeader = {
-                if (!showTreePane) {
+                if (showTreePane) {
+                    GuideTreeHeader(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .padding(start = sideGutter, top = filterTop, end = sideGutter)
+                            .onSizeChanged { treeHeaderHeightPx = it.height },
+                        onBack = { treePane = false },
+                        onOpenSettings = onOpenSettings,
+                    )
+                } else {
                     GuideFilterBar(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -388,7 +381,7 @@ fun GuideScreen(
                             .fillMaxWidth()
                             .padding(
                                 start = if (showTreePane) sideGutter else filterStart,
-                                top = if (showTreePane) filterTop else filterTop + filterHeight,
+                                top = filterTop + if (showTreePane) treeHeaderHeight else filterHeight,
                                 end = sideGutter
                             ),
                         contentAlignment = Alignment.TopCenter
@@ -401,6 +394,32 @@ fun GuideScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun GuideTreeHeader(
+    modifier: Modifier,
+    onBack: () -> Unit,
+    onOpenSettings: (() -> Unit)?,
+) {
+    LiquidGlassCard(
+        modifier = modifier,
+        shape = GuidePillShape,
+        elevation = GlassElevation.Floating,
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回列表")
+            }
+            Text(
+                "全部分类",
+                modifier = Modifier.weight(1f).semantics { heading() },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            if (onOpenSettings != null) GuideSettingsButton(onOpenSettings)
+        }
     }
 }
 
@@ -635,11 +654,12 @@ private fun CategoryTree(
     searchActive: Boolean,
     onRecent: () -> Unit,
     onNode: (FlatNode) -> Unit,
-    onToggle: (FlatNode) -> Unit
+    onToggle: (FlatNode) -> Unit,
+    headerInset: Dp = 0.dp,
 ) {
     LazyColumn(
         modifier = modifier.liquidGlass(GuideCardShape),
-        contentPadding = PaddingValues(6.dp),
+        contentPadding = PaddingValues(start = 6.dp, top = headerInset + 6.dp, end = 6.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         item {
@@ -1031,6 +1051,8 @@ private fun GuideArticleViewer(
     val colors = MaterialTheme.colorScheme
     val article = state.articleOrNull() ?: return
     val safePadding = LocalGlassChromePadding.current
+    var toolbarHeightPx by remember { mutableIntStateOf(0) }
+    val toolbarHeight = with(LocalDensity.current) { toolbarHeightPx.toDp() }
     val preferredStyleTabs = remember { mutableStateMapOf<Long, Int>() }
     // 返回历史时以该条目的页签为准，不能拿另一次访问同一 ID 的页签覆盖它。
     SideEffect { preferredStyleTabs[article.id] = article.preferredStyleTab }
@@ -1046,60 +1068,73 @@ private fun GuideArticleViewer(
     }
 
     Surface(Modifier.fillMaxSize(), color = colors.background) {
-        Column(Modifier.fillMaxSize().guideCanvas().padding(safePadding)) {
-            GuideReaderToolbar(
-                title = article.title.ifBlank { "攻略正文" },
-                canRefresh = state !is GuideViewModel.DetailState.Loading,
-                onBack = onBack,
-                onForward = if (state is GuideViewModel.DetailState.Ready) onForward else null,
-                onRefresh = refresh,
-                onOpenBrowser = { context.openGuideBrowser(browserUrl) }
-            )
-            when (state) {
-                is GuideViewModel.DetailState.Ready -> GuideWebContent(
-                    articleId = article.id,
-                    html = state.detail.html,
-                    bgColor = colors.background,
-                    onNavigate = { uri ->
-                        val link = parseGuideLink(uri)
-                        if (link == null) {
-                            context.openGuideBrowser(uri)
-                        } else {
-                            val styleTab = link.styleTab ?: preferredStyleTabs[link.articleId] ?: 0
-                            val sameArticle = article.id == link.articleId
-                            if (!sameArticle || styleTab != article.preferredStyleTab) {
-                                onOpenLink(
-                                    if (sameArticle) article.copy(preferredStyleTab = styleTab)
-                                    else GuideArticle(
-                                        id = link.articleId,
-                                        title = "",
-                                        summary = "",
-                                        thumb = null,
-                                        updatedAt = 0,
-                                        comments = 0,
-                                        preferredStyleTab = styleTab
-                                    )
-                                )
+        GlassSubSceneHost(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                // Keep the native WebView viewport below the toolbar so links aren't obscured.
+                Box(Modifier.fillMaxSize().guideCanvas().padding(safePadding).padding(top = toolbarHeight)) {
+                    when (state) {
+                        is GuideViewModel.DetailState.Ready -> GuideWebContent(
+                            articleId = article.id,
+                            html = state.detail.html,
+                            bgColor = colors.background,
+                            onNavigate = { uri ->
+                                val link = parseGuideLink(uri)
+                                if (link == null) {
+                                    context.openGuideBrowser(uri)
+                                } else {
+                                    val styleTab = link.styleTab ?: preferredStyleTabs[link.articleId] ?: 0
+                                    val sameArticle = article.id == link.articleId
+                                    if (!sameArticle || styleTab != article.preferredStyleTab) {
+                                        onOpenLink(
+                                            if (sameArticle) article.copy(preferredStyleTab = styleTab)
+                                            else GuideArticle(
+                                                id = link.articleId,
+                                                title = "",
+                                                summary = "",
+                                                thumb = null,
+                                                updatedAt = 0,
+                                                comments = 0,
+                                                preferredStyleTab = styleTab
+                                            )
+                                        )
+                                    }
+                                }
                             }
-                        }
+                        )
+                        is GuideViewModel.DetailState.Loading -> Box(
+                            Modifier.fillMaxSize(), contentAlignment = Alignment.Center
+                        ) { CircularProgressIndicator() }
+                        is GuideViewModel.DetailState.Failed -> EmptyHint(
+                            text = "正文加载失败：${state.message}",
+                            action = "重试",
+                            onAction = refresh
+                        )
+                        GuideViewModel.DetailState.Closed -> Unit
                     }
+                }
+            },
+            floatingHeader = {
+                GuideReaderToolbar(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(safePadding)
+                        .onSizeChanged { toolbarHeightPx = it.height },
+                    title = article.title.ifBlank { "攻略正文" },
+                    canRefresh = state !is GuideViewModel.DetailState.Loading,
+                    onBack = onBack,
+                    onForward = if (state is GuideViewModel.DetailState.Ready) onForward else null,
+                    onRefresh = refresh,
+                    onOpenBrowser = { context.openGuideBrowser(browserUrl) }
                 )
-                is GuideViewModel.DetailState.Loading -> Box(
-                    Modifier.fillMaxSize(), contentAlignment = Alignment.Center
-                ) { CircularProgressIndicator() }
-                is GuideViewModel.DetailState.Failed -> EmptyHint(
-                    text = "正文加载失败：${state.message}",
-                    action = "重试",
-                    onAction = refresh
-                )
-                GuideViewModel.DetailState.Closed -> Unit
             }
-        }
+        )
     }
 }
 
 @Composable
 private fun GuideReaderToolbar(
+    modifier: Modifier,
     title: String,
     canRefresh: Boolean,
     onBack: () -> Unit,
@@ -1109,7 +1144,7 @@ private fun GuideReaderToolbar(
 ) {
     val colors = MaterialTheme.colorScheme
     LiquidGlassCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp),
         shape = GuidePillShape,

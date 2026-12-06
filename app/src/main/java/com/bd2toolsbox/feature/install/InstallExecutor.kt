@@ -7,14 +7,10 @@ import com.bd2toolsbox.core.model.OperationId
 import com.bd2toolsbox.core.storage.JournalTarget
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.MoveInstallStaging
-import com.bd2toolsbox.core.storage.StreamingDigest
-import com.bd2toolsbox.core.storage.clearTargetLedger
-import com.bd2toolsbox.core.storage.TargetContentAudit
 import com.bd2toolsbox.data.repository.ConvertedSubmitResult
 import com.bd2toolsbox.data.repository.InstalledModRepository
 import com.bd2toolsbox.data.repository.MoveInstallSubmitter
 import java.io.File
-import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -49,35 +45,14 @@ class InstallExecutor @Inject constructor(
         val notices = mutableListOf<LedgerNotice>()
         val connection = access.acquire()
         try {
-            val restoreFacts = targets.mapNotNull { target ->
-                target.recoveryFacts?.takeIf { it.clearTargetLedger }?.let { facts ->
-                    if (target.modUris.isNotEmpty() || facts.formatVersion != 1 ||
-                        !TargetContentAudit.isValidSha256(facts.expectedContentSha256)) {
-                        throw IOException("还原事实无效：${target.bundleName}")
-                    }
-                    target.bundleName to facts.copy(ledgerUpserts = emptyList())
-                }
-            }.toMap()
-            // The legacy staging codec expects upsert facts. Bind restore digests to its
-            // owned copy before reattaching the clear-ledger facts for submission.
-            val prepared = MoveInstallStaging(stagingRoot).prepare(shared, targets.map {
-                if (it.bundleName in restoreFacts) it.copy(recoveryFacts = null) else it
-            })
+            val prepared = MoveInstallStaging(stagingRoot).prepare(shared, targets)
             try {
                 prepared.verifyUnchanged()?.let {
                     return MoveExecutionResult(ConvertedSubmitResult(false, it, it.message, false))
                 }
-                val boundTargets = prepared.targets.map { target ->
-                    val facts = restoreFacts[target.bundleName] ?: return@map target
-                    val stagedData = File(prepared.sourceDir, "${target.bundleName}/${target.hashDir}/__data")
-                    if (StreamingDigest.sha256().digest(stagedData) != facts.expectedContentSha256) {
-                        throw IOException("还原文件已改变，拒绝提交：${target.bundleName}")
-                    }
-                    target.copy(recoveryFacts = facts)
-                }
                 val submitted = MoveInstallSubmitter(repository).submitTargets(
                     operationId = id.value,
-                    targets = boundTargets,
+                    targets = prepared.targets,
                     validate = { prepared.verifyTarget(it.bundleName) },
                     replace = { target ->
                         val copied = access.installConvertedBundle(
@@ -86,7 +61,7 @@ class InstallExecutor @Inject constructor(
                         val drift = if (copied.first) prepared.verifyTarget(target.bundleName) else null
                         if (drift == null) copied else false to drift.message
                     },
-                    commitLedger = { recordSuccessfulInstall(boundTargets, restoredTargets, notices) }
+                    commitLedger = { recordSuccessfulInstall(prepared.targets, restoredTargets, notices) }
                 )
                 val result = if (submitted.completedSuccessfully) {
                     val warnings = prepared.cleanupSources()

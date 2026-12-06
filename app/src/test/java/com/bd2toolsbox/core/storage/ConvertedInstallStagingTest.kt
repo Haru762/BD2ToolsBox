@@ -4,6 +4,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -39,6 +40,32 @@ class ConvertedInstallStagingTest {
             assertEquals(sha(it.dataFile.readBytes()), it.target.recoveryFacts!!.expectedContentSha256)
             assertEquals(records, it.target.recoveryFacts!!.ledgerUpserts)
             assertNull(it.verifyUnchanged())
+        }
+    }
+
+    @Test fun streamedReceiptBindsCopiedBytesAndDetectsSameLengthTampering() {
+        val bytes = ByteArray(300_000) { it.toByte() }
+        var largestRead = 0
+        var closed = false
+        val result = stagingForJvm(temp.newFolder()).prepareSingleFileFromStream("bundle-a", "hash-a", records) {
+            object : ByteArrayInputStream(bytes) {
+                override fun read(buffer: ByteArray, offset: Int, count: Int): Int {
+                    largestRead = maxOf(largestRead, count)
+                    return super.read(buffer, offset, count)
+                }
+
+                override fun close() { closed = true }
+            }
+        } as ConvertedInstallPreparation.Ready
+        result.prepared.use {
+            assertTrue(closed)
+            assertEquals(256 * 1024, largestRead)
+            assertEquals(bytes.size.toLong(), it.target.dataBytes)
+            assertEquals(sha(bytes), it.target.recoveryFacts!!.expectedContentSha256)
+            assertNull(it.verifyUnchanged())
+            bytes[0] = 99
+            it.dataFile.writeBytes(bytes)
+            assertNotNull(it.verifyUnchanged())
         }
     }
 

@@ -8,10 +8,12 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.Collections
 import java.util.concurrent.CancellationException
 
 sealed class ConvertedInstallPreparation {
@@ -46,6 +48,9 @@ class PreparedConvertedInstall internal constructor(
         if (now != manifest) {
             return OperationError(OperationErrorKind.MALFORMED_DATA, "暂存内容与准备时不一致，拒绝提交")
         }
+        if (!lease.stillOwned()) {
+            return OperationError(OperationErrorKind.MALFORMED_DATA, "暂存目录身份已改变，拒绝提交")
+        }
         return null
     }
 
@@ -77,41 +82,58 @@ class ConvertedInstallStaging internal constructor(
         hashDir: String?,
         ledgerUpserts: List<LedgerRecord>,
         copySource: (File) -> Boolean,
-    ): ConvertedInstallPreparation = prepare(bundleName, hashDir, ledgerUpserts, singleFile = false, copySource = copySource)
+    ): ConvertedInstallPreparation = prepare(bundleName, hashDir, ledgerUpserts, singleFile = false) { lease ->
+        if (copySource(lease.dir.toFile())) Copied() else null
+    }
 
     fun prepareSingleFile(
         bundleName: String,
         hashDir: String?,
         ledgerUpserts: List<LedgerRecord>,
         copyData: (File) -> Boolean,
-    ): ConvertedInstallPreparation = prepare(bundleName, hashDir, ledgerUpserts, singleFile = true) { root ->
-        val hash = File(root, requireNotNull(hashDir))
-        hash.mkdir() && copyData(File(hash, "__data"))
+    ): ConvertedInstallPreparation = prepare(bundleName, hashDir, ledgerUpserts, singleFile = true) { lease ->
+        val hash = File(lease.dir.toFile(), requireNotNull(hashDir))
+        if (hash.mkdir() && copyData(File(hash, "__data"))) Copied() else null
     }
+
+    /** Own the stream copy so its receipt can bind the bytes without rereading __data. */
+    internal fun prepareSingleFileFromStream(
+        bundleName: String,
+        hashDir: String?,
+        ledgerUpserts: List<LedgerRecord>,
+        openData: () -> InputStream?,
+    ): ConvertedInstallPreparation = prepare(bundleName, hashDir, ledgerUpserts, singleFile = true) { lease ->
+        val source = openData() ?: throw IOException("无法打开转换产物 __data")
+        source.use { input ->
+            if (!lease.stillOwned()) throw IOException("打开数据源后暂存目录身份已改变，拒绝复制")
+            val hash = Files.createDirectory(lease.dir.resolve(requireNotNull(hashDir)))
+            Copied(StreamingDigest.copySha256(input, hash.resolve("__data")))
+        }
+    }
+
+    private data class Copied(val dataFact: FileFact? = null)
 
     private fun prepare(
         bundleName: String,
         hashDir: String?,
         ledgerUpserts: List<LedgerRecord>,
         singleFile: Boolean,
-        copySource: (File) -> Boolean,
+        copySource: (StagingDirectoryLease) -> Copied?,
     ): ConvertedInstallPreparation {
         // 1) 冻结账本列表，copy 前做完整目标/账本校验。
-        val frozen = ledgerUpserts.toList()
-        val modUris = frozen.map { it.modUri }
+        val frozen = Collections.unmodifiableList(ledgerUpserts.toList())
+        val modUris = Collections.unmodifiableList(frozen.map { it.modUri })
         validateInput(bundleName, hashDir, frozen, modUris)?.let { return ConvertedInstallPreparation.Failed(it) }
         val safeHash = hashDir!!
 
         // 2) root 必须是真实目录或可创建；拒绝文件/链接/junction（copy 前）。
         val rootAttrs = try {
+            Files.createDirectories(stagingRoot.toPath())
             Files.readAttributes(stagingRoot.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-        } catch (e: NoSuchFileException) {
-            null
         } catch (e: Exception) {
-            return failed("暂存根状态读取失败：" + e.message.orEmpty(), e)
+            return failed("无法创建或读取暂存根：" + e.message.orEmpty(), e)
         }
         when {
-            rootAttrs == null -> if (!stagingRoot.mkdirs()) return failed("无法创建暂存根：${stagingRoot.path}")
             rootAttrs.isSymbolicLink || rootAttrs.isOther -> return failed("暂存根是链接/特殊文件，拒绝：${stagingRoot.path}")
             !rootAttrs.isDirectory -> return failed("暂存根不是目录：${stagingRoot.path}")
         }
@@ -126,13 +148,13 @@ class ConvertedInstallStaging internal constructor(
 
         // 4) 复制回调：取消清理后原样重抛；false/异常一律清理并转 Failed，保留清理错误。
         val copied = try {
-            copySource(sourceDir)
+            copySource(lease)
         } catch (c: CancellationException) {
             releasePreservingSuppressed(lease, c); throw c
         } catch (e: Exception) {
             return failed("暂存复制失败：" + e.message.orEmpty(), e, lease)
         }
-        if (!copied) {
+        if (copied == null) {
             return failed("暂存复制回调返回 false", null, lease)
         }
 
@@ -144,7 +166,11 @@ class ConvertedInstallStaging internal constructor(
         // 6) 枚举实际暂存树（拒绝链接/特殊文件），确认 __data 是普通文件。
         val relative = "$safeHash/__data"
         val manifest = try {
-            BoundStagingTree.snapshot(lease.dir) { !singleFile || it == relative }
+            if (copied.dataFact != null) {
+                BoundStagingTree.snapshotCopied(lease.dir, mapOf(relative to copied.dataFact), setOf(safeHash))
+            } else {
+                BoundStagingTree.snapshot(lease.dir) { !singleFile || it == relative }
+            }
         } catch (e: Exception) {
             return failed("暂存树枚举失败：" + e.message.orEmpty(), e, lease)
         }

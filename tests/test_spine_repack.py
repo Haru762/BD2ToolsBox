@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -283,10 +284,19 @@ class RepackTest(unittest.TestCase):
             self.assertTrue(self.repack()[0])
         self.assertEqual([(texture, [(255, 0, 0, 255), (0, 0, 255, 255)])], images)
 
-    def test_astc_codec_context_uses_one_thread_per_image(self):
+    def test_small_astc_image_runs_on_the_calling_thread(self):
         lib = mock.Mock()
-        for function in (lib.astcenc_config_init, lib.astcenc_context_alloc, lib.astcenc_compress_image):
+        for function in (lib.astcenc_config_init, lib.astcenc_context_alloc):
             function.return_value = 0
+        caller = threading.get_ident()
+
+        def compress(*args):
+            self.assertEqual(caller, threading.get_ident())
+            self.assertEqual(0, args[-1])
+            return 0
+
+        lib.astcenc_compress_image.side_effect = compress
+        lib.astcenc_compress_reset.return_value = 1
         with mock.patch.multiple(repacker, _astcenc=None, _astcenc_types={}):
             with mock.patch.object(repacker.ctypes.cdll, "LoadLibrary", return_value=lib):
                 output, error = repacker.compress_image_astc(bytes(64), 4, 4, 4, 4)
@@ -295,6 +305,79 @@ class RepackTest(unittest.TestCase):
         self.assertEqual(1, lib.astcenc_context_alloc.call_args.args[1])
         self.assertEqual(0, lib.astcenc_compress_image.call_args.args[-1])
         lib.astcenc_context_free.assert_called_once()
+
+
+class AstcParallelTest(unittest.TestCase):
+    def setUp(self):
+        self.lib = mock.Mock()
+        self.lib.astcenc_config_init.return_value = 0
+        self.lib.astcenc_compress_reset.return_value = 0
+        self.lib.astcenc_get_error_string.return_value = b"codec error"
+        self.lib.astcenc_context_alloc.side_effect = self.allocate
+        self.lib.astcenc_compress_image.side_effect = self.compress
+        self.teams = {}
+        self.lock = threading.Lock()
+        self.all_teams_ready = None
+        self.failure_index = None
+        self.runtime = repacker.AstcRuntime(thread_limit=8)
+        self.addCleanup(self.runtime.close)
+        self.enterContext(mock.patch.multiple(repacker, _astcenc=None, _astcenc_types={},
+                                             _astc_runtime=self.runtime))
+        self.enterContext(mock.patch.object(repacker.ctypes.cdll, "LoadLibrary",
+                                            return_value=self.lib))
+
+    def allocate(self, config, count, out):
+        with self.lock:
+            address = len(self.teams) + 1
+            self.teams[address] = threading.Barrier(count)
+            out._obj.value = address
+        return 0
+
+    def compress(self, context, image, swizzle, out, size, index):
+        # A partially scheduled native team would block here. Time out on regressions.
+        self.teams[context.value].wait(timeout=5)
+        if self.all_teams_ready:
+            self.all_teams_ready.wait(timeout=5)
+        return int(index == self.failure_index)
+
+    def encode(self):
+        return repacker.compress_image_astc(bytes(256 * 256 * 4), 256, 256, 4, 4)
+
+    def test_large_image_uses_all_workers_and_reuses_reset_context(self):
+        for _ in range(2):
+            output, error = self.encode()
+            self.assertIsNone(error)
+            self.assertEqual(256 * 256, len(output))
+        self.lib.astcenc_context_alloc.assert_called_once()
+        self.assertEqual(8, self.lib.astcenc_context_alloc.call_args.args[1])
+        self.lib.astcenc_config_init.assert_called_once()
+        self.assertEqual(10.0, self.lib.astcenc_config_init.call_args.args[4])
+        indices = [call.args[-1] for call in self.lib.astcenc_compress_image.call_args_list]
+        self.assertEqual(list(range(8)) * 2, sorted(indices[:8]) + sorted(indices[8:]))
+        self.assertEqual(2, self.lib.astcenc_compress_reset.call_count)
+        self.lib.astcenc_context_free.assert_not_called()
+
+    def test_concurrent_images_use_distinct_contexts_within_one_thread_budget(self):
+        self.all_teams_ready = threading.Barrier(8)
+        with self.runtime.plan_textures(2):
+            futures = [self.runtime.textures.submit(self.encode) for _ in range(2)]
+            for future in futures:
+                self.assertIsNone(future.result(timeout=8)[1])
+        self.assertEqual([4, 4], [c.args[1] for c in self.lib.astcenc_context_alloc.call_args_list])
+        for address in (1, 2):
+            self.assertEqual(list(range(4)), sorted(
+                c.args[-1] for c in self.lib.astcenc_compress_image.call_args_list
+                if c.args[0].value == address))
+        self.assertEqual(2, self.lib.astcenc_compress_reset.call_count)
+
+    def test_failed_context_is_freed_and_never_reused(self):
+        self.failure_index = 1
+        self.assertEqual((None, "astcenc_compress_image failed: codec error"), self.encode())
+        self.lib.astcenc_context_free.assert_called_once()
+        self.lib.astcenc_compress_reset.assert_not_called()
+        self.failure_index = None
+        self.assertIsNone(self.encode()[1])
+        self.assertEqual(2, self.lib.astcenc_context_alloc.call_count)
 
 
 if __name__ == "__main__":

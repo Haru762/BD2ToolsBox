@@ -19,19 +19,21 @@
 内存是这个模块的第一约束：一个 bundle 里可能有一百多张贴图，逐张
 处理完成即写回即释放，峰值压在几张图的量级。
 """
+import atexit
 import ctypes
 import gc
 import os
 import re
-import sys
 import tempfile
 import threading
 from ctypes import (POINTER, Structure, byref, c_float, c_int, c_size_t,
                     c_ubyte, c_uint, c_void_p)
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, wait
+from contextlib import closing
 
 from PIL import Image
 
+from .astc_runtime import AstcRuntime, astc_thread_limit
 from .json_to_skel import json_to_skel
 from resolver import SPECIAL_ILLUST_ADDRESS_TO_ASSET, asset_name_candidates
 from utils.atlas_operations import (
@@ -39,12 +41,6 @@ from utils.atlas_operations import (
 )
 from utils.file_operations import find_file_case_insensitive  # noqa: F401 兼容导入
 from utils.spine_binary import spine_binary_version
-
-# 并行压缩的工人数：贴图解码吃内存，压到 CPU 数的一半、上限 4
-MAX_PARALLEL_TEXTURES = min(4, max(1, (os.cpu_count() or 4) // 2))
-
-# Chaquopy 环境没有进程 fork，Android 上线程池代替进程池
-IS_ANDROID = hasattr(sys, 'getandroidapilevel') or 'ANDROID_ROOT' in os.environ
 
 from UnityPy.helpers import TypeTreeHelper
 TypeTreeHelper.read_typetree_boost = False
@@ -63,6 +59,8 @@ TEXTURE_FORMAT_RGBA32 = 4
 _astcenc = None          # 加载成功 = 库句柄；加载失败 = False（只试一次）
 _astcenc_types = {}
 _astcenc_lock = threading.Lock()
+_astc_runtime = AstcRuntime(astc_thread_limit())
+atexit.register(_astc_runtime.close)
 
 
 def _load_astcenc():
@@ -87,7 +85,7 @@ def _bind_astcenc():
     t = _astcenc_types
     t['SUCCESS'] = 0
     t['PRF_LDR_SRGB'] = 0
-    t['PRE_MEDIUM'] = 60.0
+    t['PRE_FAST'] = 10.0
     t['TYPE_U8'] = 0
     t['FLG_USE_DECODE_UNORM8'] = 1 << 1
 
@@ -125,6 +123,8 @@ def _bind_astcenc():
     lib.astcenc_context_alloc.restype = c_int
     lib.astcenc_compress_image.argtypes = [c_void_p, POINTER(Image), POINTER(Swizzle), POINTER(c_ubyte), c_size_t, c_uint]
     lib.astcenc_compress_image.restype = c_int
+    lib.astcenc_compress_reset.argtypes = [c_void_p]
+    lib.astcenc_compress_reset.restype = c_int
     lib.astcenc_context_free.argtypes = [c_void_p]
     lib.astcenc_context_free.restype = None
     lib.astcenc_get_error_string.argtypes = [c_int]
@@ -149,41 +149,46 @@ def compress_image_astc(image_bytes, width, height, block_x, block_y):
         return None, "libastcenc.so could not be loaded."
     t = _astcenc_types
 
-    config = t['Config']()
-    status = lib.astcenc_config_init(
-        t['PRF_LDR_SRGB'], block_x, block_y, 1, t['PRE_MEDIUM'],
-        t['FLG_USE_DECODE_UNORM8'], byref(config))
-    if status != t['SUCCESS']:
-        return None, f"astcenc_config_init failed: {_astcenc_error(lib, status)}"
+    with _astc_runtime.reserve_threads(allow_parallel=width * height >= 256 * 256) as threads:
+        key = (lib, block_x, block_y, threads)
+        context = _astc_runtime.take_context(key)
+        if context is None:
+            config = t['Config']()
+            status = lib.astcenc_config_init(
+                t['PRF_LDR_SRGB'], block_x, block_y, 1, t['PRE_FAST'],
+                t['FLG_USE_DECODE_UNORM8'], byref(config))
+            if status != t['SUCCESS']:
+                return None, f"astcenc_config_init failed: {_astcenc_error(lib, status)}"
 
-    context = c_void_p()
-    # Parallelism is across images; each context only gets worker index 0.
-    status = lib.astcenc_context_alloc(byref(config), 1, byref(context))
-    if status != t['SUCCESS']:
-        return None, f"astcenc_context_alloc failed: {_astcenc_error(lib, status)}"
+            context = c_void_p()
+            status = lib.astcenc_context_alloc(byref(config), threads, byref(context))
+            if status != t['SUCCESS']:
+                return None, f"astcenc_context_alloc failed: {_astcenc_error(lib, status)}"
 
-    try:
-        data_ptr = (c_void_p * 1)()
-        data_ptr[0] = ctypes.cast(image_bytes, c_void_p)
-        image = t['Image']()
-        image.dim_x, image.dim_y, image.dim_z = width, height, 1
-        image.data_type = t['TYPE_U8']
-        image.data = data_ptr
+        reusable = False
+        try:
+            data_ptr = (c_void_p * 1)(ctypes.cast(image_bytes, c_void_p))
+            image = t['Image'](width, height, 1, t['TYPE_U8'], data_ptr)
+            swizzle = t['Swizzle'](r=0, g=1, b=2, a=3)
+            blocks_x = (width + block_x - 1) // block_x
+            blocks_y = (height + block_y - 1) // block_y
+            buf_size = blocks_x * blocks_y * 16
+            out = (c_ubyte * buf_size)()
 
-        swizzle = t['Swizzle'](r=0, g=1, b=2, a=3)
-        blocks_x = (width + block_x - 1) // block_x
-        blocks_y = (height + block_y - 1) // block_y
-        buf_size = blocks_x * blocks_y * 16
-        out = (c_ubyte * buf_size)()
+            def compress(index):
+                return lib.astcenc_compress_image(context, byref(image), byref(swizzle),
+                                                  out, buf_size, index)
 
-        status = lib.astcenc_compress_image(context, byref(image), byref(swizzle),
-                                            out, buf_size, 0)
-    finally:
-        lib.astcenc_context_free(context)
-
-    if status != t['SUCCESS']:
-        return None, f"astcenc_compress_image failed: {_astcenc_error(lib, status)}"
-    return bytes(out), None
+            for status in _astc_runtime.run_team(threads, compress):
+                if status != t['SUCCESS']:
+                    return None, f"astcenc_compress_image failed: {_astcenc_error(lib, status)}"
+            reusable = lib.astcenc_compress_reset(context) == t['SUCCESS']
+            return bytes(out), None
+        finally:
+            if reusable:
+                _astc_runtime.recycle_context(key, context)
+            else:
+                lib.astcenc_context_free(context)
 
 
 # ---------------------------------------------------------------------------
@@ -402,7 +407,7 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
 
 
 # ---------------------------------------------------------------------------
-# 纹理压缩 worker（线程/进程池里跑）
+# 纹理压缩 worker
 # ---------------------------------------------------------------------------
 
 def _compress_texture_worker(args):
@@ -417,16 +422,14 @@ def _compress_texture_worker(args):
         'mod_filepath': mod_filepath, 'compressed_data': None,
         'width': 0, 'height': 0, 'error': None,
     }
-    img = flipped = None
     try:
-        with Image.open(mod_filepath) as source:
-            img = source.convert("RGBA")
-        result['width'] = img.width
-        result['height'] = img.height
-        # Unity 纹理行序与 PNG 相反，压之前先翻
-        flipped = img.transpose(Image.FLIP_TOP_BOTTOM)
+        with closing(Image.open(mod_filepath)) as source, closing(source.convert("RGBA")) as img:
+            result['width'], result['height'] = img.size
+            # Unity 纹理行序与 PNG 相反，压之前先翻
+            with closing(img.transpose(Image.FLIP_TOP_BOTTOM)) as flipped:
+                pixels = flipped.tobytes()
         compressed, err = compress_image_astc(
-            flipped.tobytes(), img.width, img.height, block_x, block_y)
+            pixels, result['width'], result['height'], block_x, block_y)
         if err:
             result['error'] = err
         else:
@@ -434,11 +437,6 @@ def _compress_texture_worker(args):
             result['compressed_data'] = compressed
     except Exception as e:
         result['error'] = str(e)
-    finally:
-        for x in (flipped, img):
-            if x:
-                x.close()
-        gc.collect()
     return result
 
 
@@ -609,7 +607,7 @@ def _replace_text_assets(items, asset_map, report, edited):
 
 def _process_astc_textures(items, asset_map, report, edited):
     """Keep at most one in-flight image per worker and never save partial results."""
-    workers = min(MAX_PARALLEL_TEXTURES, len(items))
+    workers = min(_astc_runtime.texture_limit, len(items))
     report(f"Phase 3: ASTC compression ({len(items)} textures, {workers} workers)...")
 
     def write_result(result):
@@ -623,27 +621,27 @@ def _process_astc_textures(items, asset_map, report, edited):
             raise RepackFailure(f"ASTC write failed for '{name}': {e}") from e
 
     args = iter((path, target, 4, 4) for path, target in items)
-    if workers <= 1:
-        for job in args:
-            write_result(_compress_texture_worker(job))
-    else:
-        executor_type = ThreadPoolExecutor if IS_ANDROID else ProcessPoolExecutor
-        with executor_type(max_workers=workers) as executor:
-            pending = {executor.submit(_compress_texture_worker, next(args)) for _ in range(workers)}
-            completed = 0
-            try:
-                while pending:
-                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                    while done:
-                        write_result(done.pop().result())
-                        completed += 1
-                        report(f"  ASTC progress: {completed}/{len(items)}")
-                        job = next(args, None)
-                        if job is not None:
-                            pending.add(executor.submit(_compress_texture_worker, job))
-            finally:
-                for future in pending:
-                    future.cancel()
+    with _astc_runtime.plan_textures(workers):
+        executor = _astc_runtime.textures
+        pending = set()
+        completed = 0
+        try:
+            for _ in range(workers):
+                pending.add(executor.submit(_compress_texture_worker, next(args)))
+            while pending:
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                while done:
+                    write_result(done.pop().result())
+                    completed += 1
+                    report(f"  ASTC progress: {completed}/{len(items)}")
+                    job = next(args, None)
+                    if job is not None:
+                        pending.add(executor.submit(_compress_texture_worker, job))
+        finally:
+            for future in pending:
+                future.cancel()
+            # Active jobs still own images from this repack's temporary directory.
+            wait(pending)
     return edited or bool(items)
 
 
@@ -713,8 +711,21 @@ def repack_bundle(original_bundle_path, modded_assets_folder, output_path,
     返回 (成功, 消息)。任何资产都没替换上按失败处理（多半是 mod 文件名
     与 bundle 内资产对不上）。
     """
+    try:
+        return _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path,
+                                    use_astc, progress_callback)
+    finally:
+        try:
+            large_bundle = os.path.getsize(original_bundle_path) > 64 * 1024 * 1024
+        except OSError:
+            large_bundle = False
+        if large_bundle:
+            gc.collect()
+
+
+def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path,
+                         use_astc, progress_callback):
     report = (lambda m: (progress_callback and progress_callback(m), print(m)))
-    env = None
     try:
         working_dir = modded_assets_folder
         report(f"Using mod directory: {working_dir}")
@@ -873,7 +884,6 @@ def repack_bundle(original_bundle_path, modded_assets_folder, output_path,
                 raise RepackFailure(f"RGBA replacement failed for '{filename}': {e}") from e
 
         del asset_map
-        gc.collect()
 
         # ---- SpriteAtlas 子图替换兜底（针对卡带/活动大厅壁纸 .modfile + textures/*.png）----
         if sprite_inputs:
@@ -922,7 +932,3 @@ def repack_bundle(original_bundle_path, modded_assets_folder, output_path,
         error_message = traceback.format_exc()
         report(f"Error processing bundle: {error_message}")
         return False, error_message
-    finally:
-        if env is not None:
-            del env
-        gc.collect()

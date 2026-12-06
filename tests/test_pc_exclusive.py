@@ -5,7 +5,10 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import Future, ThreadPoolExecutor
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY_DIR = os.path.join(ROOT, "app", "src", "main", "python")
@@ -15,7 +18,94 @@ for p in (PY_DIR, VENDOR_DIR):
         sys.path.insert(0, p)
 
 import catalog_parser
+import cdn_downloader
+import maintenance_info_pb2
 import pc_exclusive
+
+
+class CdnVersionCacheTest(unittest.TestCase):
+
+    def setUp(self):
+        cdn_downloader.clear_cdn_version_cache()
+        self.addCleanup(cdn_downloader.clear_cdn_version_cache)
+
+    @staticmethod
+    def _maintenance(hd, sd):
+        response = maintenance_info_pb2.MaintenanceInfoResponse()
+        response.market_info.bundle_version = hd
+        response.market_info.bundle_version_sd = sd
+        return response.SerializeToString()
+
+    def test_hd_sd_and_fhd_share_one_fetch(self):
+        with mock.patch.object(cdn_downloader, "_fetch_maintenance_binary",
+                               return_value=self._maintenance("hd-1", "sd-1")) as fetch:
+            self.assertEqual(cdn_downloader.get_cdn_version("HD"), "hd-1")
+            self.assertEqual(cdn_downloader.get_cdn_version("SD"), "sd-1")
+            self.assertEqual(cdn_downloader.get_cdn_version("FHD"), "hd-1")
+            fetch.assert_called_once_with()
+
+    def test_force_refresh_replaces_both_versions(self):
+        with mock.patch.object(cdn_downloader, "_fetch_maintenance_binary", side_effect=[
+            self._maintenance("hd-1", "sd-1"),
+            self._maintenance("hd-2", "sd-2"),
+        ]) as fetch:
+            self.assertEqual(cdn_downloader.get_cdn_version("HD"), "hd-1")
+            self.assertEqual(cdn_downloader.get_cdn_version("SD", force_refresh=True), "sd-2")
+            self.assertEqual(cdn_downloader.get_cdn_version("HD"), "hd-2")
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_cache_expires_at_a_monotonic_deadline(self):
+        with (mock.patch.object(cdn_downloader.time, "monotonic", return_value=100.0) as clock,
+              mock.patch.object(cdn_downloader, "_fetch_maintenance_binary", side_effect=[
+                  self._maintenance("hd-1", "sd-1"),
+                  self._maintenance("hd-2", "sd-2"),
+              ]) as fetch):
+            self.assertEqual(cdn_downloader.get_cdn_version("HD"), "hd-1")
+            clock.return_value = 699.999
+            self.assertEqual(cdn_downloader.get_cdn_version("SD"), "sd-1")
+            clock.return_value = 700.0
+            self.assertEqual(cdn_downloader.get_cdn_version("SD"), "sd-2")
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_failed_or_empty_maintenance_fetch_is_retried(self):
+        failures = [None, b"", b"\xff", self._maintenance("", ""), OSError("failed lookup")]
+        with mock.patch.object(cdn_downloader, "_fetch_maintenance_binary",
+                               side_effect=failures + [self._maintenance("hd-2", "sd-2")]) as fetch:
+            for _ in failures:
+                self.assertIsNone(cdn_downloader.get_cdn_version("HD"))
+            self.assertEqual(cdn_downloader.get_cdn_version("HD"), "hd-2")
+            self.assertEqual(cdn_downloader.get_cdn_version("SD"), "sd-2")
+            self.assertEqual(fetch.call_count, len(failures) + 1)
+
+    def test_concurrent_misses_share_an_in_flight_failure(self):
+        fetch_started = threading.Event()
+        waiter_joined = threading.Event()
+        release_fetch = threading.Event()
+
+        class ObservedFuture(Future):
+            def result(self, timeout=None):
+                waiter_joined.set()
+                return super().result(timeout=5)
+
+        def fail_fetch():
+            fetch_started.set()
+            release_fetch.wait(5)
+            return None
+
+        with (mock.patch.object(cdn_downloader, "Future", ObservedFuture),
+              mock.patch.object(cdn_downloader, "_fetch_maintenance_binary",
+                                side_effect=fail_fetch) as fetch,
+              ThreadPoolExecutor(max_workers=2) as pool):
+            hd = pool.submit(cdn_downloader.get_cdn_version, "HD")
+            try:
+                self.assertTrue(fetch_started.wait(5))
+                sd = pool.submit(cdn_downloader.get_cdn_version, "SD")
+                self.assertTrue(waiter_joined.wait(5))
+            finally:
+                release_fetch.set()
+            self.assertIsNone(hd.result(timeout=5))
+            self.assertIsNone(sd.result(timeout=5))
+            fetch.assert_called_once_with()
 
 
 def _uvarint(n: int) -> bytes:

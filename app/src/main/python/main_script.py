@@ -158,8 +158,7 @@ def get_bundle_meta(output_dir, quality="HD", progress_callback=None):
         # 派生表已经在盘上就到这儿为止：65MB 的 catalog 一行都不读。
         # 内存里的 catalog_cache 按 (画质, 版本) 存、且只留一个键，HD 与 SD
         # 版本号不同 → 干净检测/画质自检两档交替取表时会互相驱逐，每次刷新
-        # 都要从磁盘 json.loads 两遍 65MB。版本查询照发（要判断表是不是当前
-        # 版本），只省掉 catalog 加载。
+        # 都要从磁盘 json.loads 两遍 65MB。版本号另走两档共享的短时缓存。
         cached = catalog_indexer.load_cached_bundle_meta(output_dir, quality, version)
         if cached is not None:
             report(f"Bundle metadata ready: {len(cached)} bundles "
@@ -790,7 +789,7 @@ def _read_cstr(buf, pos):
     return buf[pos:end].decode("utf-8", "replace"), end + 1
 
 
-def _peek_bundle_header(bundle_path):
+def _peek_bundle_header(stream, actual):
     """UnityFS 头部快检（不整读）：签名合法 + 声明的 bundle 总长不超过实际字节数。
 
     比对只拒「声明 > 实际」（写了一半的截断文件）。反方向（声明 < 实际）实测
@@ -799,16 +798,9 @@ def _peek_bundle_header(bundle_path):
 
     返回 (True, None) 或 (False, 中文原因)。
     """
-    if not os.path.isfile(bundle_path):
-        return False, "文件不存在或过小"
-    try:
-        actual = os.path.getsize(bundle_path)
-    except OSError:
-        return False, "文件不存在或过小"
     if actual < _HEADER_MIN_SIZE:
         return False, "文件不存在或过小"
-    with open(bundle_path, "rb") as f:
-        head = f.read(_HEADER_PEEK)
+    head = stream.read(_HEADER_PEEK)
     if not head.startswith(_UNITYFS_MAGIC):
         return False, "不是有效的 UnityFS bundle（头部签名不符，可能不是 Unity 资源）"
     pos = 8 + 4  # 签名 + 格式版本 int32 大端
@@ -834,31 +826,30 @@ def validate_bundle(bundle_path: str):
     （触发对象表解析，只拿对象计数）—— 不深读 typetree、不导出任何数据。
     返回 (True, "ok") 或 (False, 中文原因消息)。
     """
-    ok, reason = _peek_bundle_header(bundle_path)
-    if not ok:
-        return False, reason
+    if not os.path.isfile(bundle_path):
+        return False, "文件不存在或过小"
 
+    phase = "加载"
     env = None
     try:
-        try:
-            # vendor 路径已在模块顶部入 sys.path；与 restore_bundle 一样延迟导入
-            import UnityPy
-            env = UnityPy.load(bundle_path)
-        except Exception as e:
-            import traceback
-            print(f"validate_bundle failed to load: {e}")
-            print(traceback.format_exc())
-            return False, f"bundle 加载失败：{_brief(e)}"
-        try:
-            object_count = sum(1 for _ in env.objects)
-        except Exception as e:
-            import traceback
-            print(f"validate_bundle failed to parse objects: {e}")
-            print(traceback.format_exc())
-            return False, f"bundle 对象表解析失败：{_brief(e)}"
+        with open(bundle_path, "rb", buffering=256 * 1024) as stream:
+            ok, reason = _peek_bundle_header(stream, os.fstat(stream.fileno()).st_size)
+            if not ok:
+                return False, reason
+            stream.seek(0)
+            env = UnityPy.load(stream)
+            phase = "对象表解析"
+            object_count = len(env.objects)
+        if not object_count:
+            return False, "bundle 对象表为空"
         print(f"validate_bundle ok: {object_count} objects")
         return True, "ok"
+    except Exception as e:
+        import traceback
+        print(traceback.format_exc())
+        return False, f"bundle {phase}失败：{_brief(e)}"
     finally:
-        del env
-        import gc
-        gc.collect()
+        # Large bundles can spill decompressed blocks to disk. No object escapes validation.
+        spill = getattr(getattr(env, "file", None), "_spill_file", None)
+        if spill is not None:
+            spill.close()

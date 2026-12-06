@@ -33,7 +33,13 @@ class MoveInstallStaging internal constructor(
             if (!safeSegment(target.bundleName) || !safeSegment(target.hashDir) || target.dataBytes <= 0) {
                 throw IOException("提交目标路径或长度无效")
             }
-            if (target.recoveryFacts != null) {
+            val facts = target.recoveryFacts
+            if (facts?.clearTargetLedger == true) {
+                if (target.modUris.isNotEmpty() || facts.formatVersion != 1 ||
+                    !TargetContentAudit.isValidSha256(facts.expectedContentSha256)) {
+                    throw IOException("还原事实无效：${target.bundleName}")
+                }
+            } else if (facts != null) {
                 JournalRecoveryFactsCodec.validateTarget(target)?.let {
                     throw IOException("提交事实无效：$it")
                 }
@@ -58,27 +64,28 @@ class MoveInstallStaging internal constructor(
         val lease = StagingDirectoryLease.acquire(root, identity)
         try {
             val expected = LinkedHashMap<String, FileFact>()
+            val expectedDirs = LinkedHashSet<String>()
             for ((index, target) in frozen.withIndex()) {
                 val relative = paths[index]
-                val source = checkedSource(sharedReal, relative)
-                val fact = fileFact(source)
-                if (fact.size != target.dataBytes ||
-                    (target.recoveryFacts != null && fact.sha256 != target.recoveryFacts.expectedContentSha256)) {
+                val source = checkedSource(sharedReal, relative, target.dataBytes)
+                // Legacy restores have no journal digest to compare with the copied bytes.
+                val expectedSha = target.recoveryFacts?.expectedContentSha256 ?: digestSource(source)
+                val bundle = Files.createDirectory(lease.dir.resolve(target.bundleName))
+                val hash = Files.createDirectory(bundle.resolve(requireNotNull(target.hashDir)))
+                val destination = hash.resolve("__data")
+                val fact = Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS).use { input ->
+                    StreamingDigest.copySha256(input, destination)
+                }
+                if (fact.size != target.dataBytes || fact.sha256 != expectedSha) {
                     throw IOException("源文件已改变，拒绝提交：$relative")
                 }
-                val destination = lease.dir.resolve(relative)
-                Files.createDirectories(destination.parent)
-                Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS).use { input ->
-                    Files.newOutputStream(destination, java.nio.file.StandardOpenOption.CREATE_NEW).use { output ->
-                        input.copyTo(output)
-                    }
-                }
                 expected[relative] = fact
+                expectedDirs.add(target.bundleName)
+                expectedDirs.add(relative.substringBeforeLast('/'))
             }
-            val manifest = BoundStagingTree.snapshot(lease.dir)
-            if (!lease.stillOwned() || manifest.files != expected) {
-                throw IOException("暂存内容或目录身份与冻结目标不一致")
-            }
+            if (!lease.stillOwned()) throw IOException("暂存目录身份与冻结目标不一致")
+            val manifest = BoundStagingTree.snapshotCopied(lease.dir, expected, expectedDirs)
+            if (!lease.stillOwned()) throw IOException("暂存目录身份与冻结目标不一致")
             lease.grantCrossUidReadAccess()
             return PreparedMoveInstall(lease, frozen, manifest, sharedRoot, sharedReal, sourceIdentity, identity)
         } catch (failure: Throwable) {
@@ -106,7 +113,7 @@ class PreparedMoveInstall internal constructor(
     fun verifyUnchanged(): OperationError? {
         if (closed) return OperationError(OperationErrorKind.INVALID_INPUT, "暂存已关闭")
         return try {
-            if (!lease.stillOwned() || BoundStagingTree.snapshot(lease.dir) != manifest) {
+            if (!lease.stillOwned() || BoundStagingTree.snapshot(lease.dir) != manifest || !lease.stillOwned()) {
                 OperationError(OperationErrorKind.MALFORMED_DATA, "暂存内容或目录身份已改变，拒绝提交")
             } else null
         } catch (failure: Exception) {
@@ -131,6 +138,9 @@ class PreparedMoveInstall internal constructor(
             return OperationError(OperationErrorKind.MALFORMED_DATA, "暂存清单中找不到目标文件：$bundleName")
         }
         return try {
+            if (!lease.stillOwned()) {
+                return OperationError(OperationErrorKind.MALFORMED_DATA, "暂存目录身份已改变，拒绝提交：$bundleName")
+            }
             val current = BoundStagingTree.snapshot(lease.dir) { it.startsWith(prefix) }
             val expected = manifest.copy(files = manifest.files.mapValues { (path, fact) ->
                 if (path.startsWith(prefix)) fact else fact.copy(sha256 = "")
@@ -177,7 +187,7 @@ private fun requireDirectory(path: Path) {
 }
 
 /** Reject links in every selected path component, not merely the leaf. */
-private fun checkedSource(root: Path, relative: String): Path {
+private fun checkedSource(root: Path, relative: String, expectedSize: Long? = null): Path {
     var current = root
     for (segment in relative.split('/').dropLast(1)) {
         current = current.resolve(segment)
@@ -188,7 +198,14 @@ private fun checkedSource(root: Path, relative: String): Path {
     if (!attrs.isRegularFile || attrs.isSymbolicLink || attrs.isOther || !source.toRealPath().startsWith(root)) {
         throw IOException("源文件不是受控普通文件：$relative")
     }
+    if (expectedSize != null && attrs.size() != expectedSize) {
+        throw IOException("源文件已改变，拒绝提交：$relative")
+    }
     return source
 }
 
-private fun fileFact(path: Path): FileFact = FileFact(Files.size(path), StreamingDigest.sha256().digest(path.toFile()))
+private fun fileFact(path: Path): FileFact = FileFact(Files.size(path), digestSource(path))
+
+private fun digestSource(path: Path): String = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use {
+    StreamingDigest.hex(StreamingDigest.digestChunks(it))
+}

@@ -1,7 +1,9 @@
 package com.bd2toolsbox.ui.dialogs
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -59,10 +63,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -79,6 +83,10 @@ import com.bd2toolsbox.core.model.PcExclusiveTarget
 import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.ui.components.CharacterAvatar
 import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
+import com.bd2toolsbox.ui.components.GlassElevation
+import com.bd2toolsbox.ui.components.GlassSubSceneHost
+import com.bd2toolsbox.ui.components.LiquidGlassCard
+import com.bd2toolsbox.ui.components.bouncyPress
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.components.glassSheetRim
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +124,7 @@ fun PcExclusiveDialog(
             onToggleSkipModded = onToggleSkipModded,
             onInstall = onInstall,
             onRestore = onRestore,
+            onRefresh = onRetry,
             onDismiss = onDismiss,
         )
     }
@@ -197,6 +206,7 @@ private fun PcExclusiveSheet(
     onToggleSkipModded: (Boolean) -> Unit,
     onInstall: () -> Unit,
     onRestore: () -> Unit,
+    onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -204,6 +214,8 @@ private fun PcExclusiveSheet(
     val conflicts = remember(state) { state.conflictingTargets }
     val avatarNames = rememberPcExclusiveAvatarNames(state.targets)
     var filter by rememberSaveable { mutableStateOf(PcExclusiveFilter.ALL) }
+    var actionsHeightPx by remember { mutableIntStateOf(0) }
+    val actionsHeightDp = with(LocalDensity.current) { actionsHeightPx.toDp() }
     // 分类仅筛选预览；应用、下载体积和本地复用仍按完整的有效计划计算。
     val visible = remember(state.targets, state.includeCensorCloud) {
         state.targets
@@ -247,90 +259,107 @@ private fun PcExclusiveSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.90f).dp)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .widthIn(max = pcExclusiveContentMaxWidth)
-                    .fillMaxWidth()
-                    .weight(1f, fill = false),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item(key = "overview") {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        PcExclusiveHeader(state, onDismiss)
-                        PcExclusiveOverview(
-                            availableCount = effective.size,
-                            installedCount = state.activeInstalledBundles.size,
-                            protectedCount = if (state.skipModdedBundles) conflicts.size else 0,
-                            degraded = state.degraded,
-                        )
-                        Text(
-                            "本地可复用 ${state.locallyCachedCount} 项 · 预计下载 ${formatBytes(state.estimatedDownloadBytes)}",
-                            color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        PcExclusiveOptions(
-                            includeCensorCloud = state.includeCensorCloud,
-                            skipModdedBundles = state.skipModdedBundles,
-                            conflictCount = conflicts.size,
-                            onToggleCensorCloud = onToggleCensorCloud,
-                            onToggleSkipModded = onToggleSkipModded,
-                        )
+            GlassSubSceneHost(
+                modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+                fillHeight = false,
+                content = {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        LazyColumn(
+                            modifier = Modifier.widthIn(max = pcExclusiveContentMaxWidth).fillMaxWidth(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 4.dp,
+                                bottom = actionsHeightDp + 12.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            item(key = "overview") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    PcExclusiveHeader(state, onRefresh = onRefresh, onDismiss = onDismiss)
+                                    PcExclusiveOverview(
+                                        availableCount = effective.size,
+                                        installedCount = state.activeInstalledBundles.size,
+                                        protectedCount = if (state.skipModdedBundles) conflicts.size else 0,
+                                        degraded = state.degraded,
+                                    )
+                                    Text(
+                                        "本地可复用 ${state.locallyCachedCount} 项 · 预计下载 ${formatBytes(state.estimatedDownloadBytes)}",
+                                        color = colors.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    PcExclusiveOptions(
+                                        includeCensorCloud = state.includeCensorCloud,
+                                        skipModdedBundles = state.skipModdedBundles,
+                                        conflictCount = conflicts.size,
+                                        onToggleCensorCloud = onToggleCensorCloud,
+                                        onToggleSkipModded = onToggleSkipModded,
+                                    )
+                                }
+                            }
+                            item(key = "filters") {
+                                PcExclusiveFilters(
+                                    selected = filter,
+                                    visibleCount = visible.size,
+                                    counts = counts,
+                                    onSelect = { filter = it },
+                                )
+                            }
+                            if (filtered.isEmpty()) {
+                                item(key = "empty") {
+                                    Text(
+                                        if (filter == PcExclusiveFilter.FOG && !state.includeCensorCloud) {
+                                            "已关闭全局去迷雾"
+                                        } else {
+                                            "此分类暂无资源"
+                                        },
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                                        color = colors.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                            items(filtered, key = { "target_${it.bundleName}" }) { item ->
+                                PcExclusiveTargetRow(
+                                    item = item,
+                                    characterName = avatarNames[item.bundleName],
+                                    skippedByConflict = state.skipModdedBundles && item.conflictingModNames.isNotEmpty(),
+                                )
+                            }
+                        }
                     }
-                }
-                item(key = "filters") {
-                    PcExclusiveFilters(
-                        selected = filter,
-                        visibleCount = visible.size,
-                        counts = counts,
-                        onSelect = { filter = it },
+                },
+                floatingHeader = {
+                    PcExclusiveActions(
+                        effectiveCount = effective.size,
+                        canRestore = state.activeInstalledBundles.isNotEmpty(),
+                        onInstall = onInstall,
+                        onRestore = onRestore,
+                        onDismiss = onDismiss,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .onSizeChanged { actionsHeightPx = it.height },
                     )
-                }
-                if (filtered.isEmpty()) {
-                    item(key = "empty") {
-                        Text(
-                            if (filter == PcExclusiveFilter.FOG && !state.includeCensorCloud) {
-                                "已关闭全局去迷雾"
-                            } else {
-                                "此分类暂无资源"
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 24.dp),
-                            color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-                items(filtered, key = { "target_${it.bundleName}" }) { item ->
-                    PcExclusiveTargetRow(
-                        item = item,
-                        characterName = avatarNames[item.bundleName],
-                        skippedByConflict = state.skipModdedBundles && item.conflictingModNames.isNotEmpty(),
-                    )
-                }
-            }
-            PcExclusiveActions(
-                effectiveCount = effective.size,
-                canRestore = state.activeInstalledBundles.isNotEmpty(),
-                onInstall = onInstall,
-                onRestore = onRestore,
-                onDismiss = onDismiss,
+                },
             )
         }
     }
 }
 
 @Composable
-private fun PcExclusiveHeader(state: PcExclusivePlanState.Ready, onDismiss: () -> Unit) {
+private fun PcExclusiveHeader(
+    state: PcExclusivePlanState.Ready,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
+    val refreshInteractionSource = remember { MutableInteractionSource() }
+    val closeInteractionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -364,7 +393,22 @@ private fun PcExclusiveHeader(state: PcExclusivePlanState.Ready, onDismiss: () -
                 }
             }
         }
-        IconButton(onClick = onDismiss) {
+        IconButton(
+            onClick = onRefresh,
+            modifier = Modifier.bouncyPress(refreshInteractionSource, pressedScale = 0.95f),
+            interactionSource = refreshInteractionSource,
+        ) {
+            Icon(
+                Icons.Default.Refresh,
+                contentDescription = "重新拉取目录",
+                tint = colors.onSurfaceVariant,
+            )
+        }
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.bouncyPress(closeInteractionSource, pressedScale = 0.95f),
+            interactionSource = closeInteractionSource,
+        ) {
             Icon(
                 Icons.Default.Close,
                 contentDescription = "关闭 PC 独占资源",
@@ -484,14 +528,22 @@ private fun PcExclusiveSwitchRow(
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
     GlassSurface(
+        modifier = Modifier.bouncyPress(interactionSource, pressedScale = 0.98f),
         shape = RoundedCornerShape(20.dp),
         color = dialogPanelContainerColor(),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+                .toggleable(
+                    value = checked,
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                )
                 .heightIn(min = 48.dp)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -528,7 +580,7 @@ private fun PcExclusiveFilters(
         selectedLabelColor = colors.onPrimaryContainer,
     )
     Column(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 "资源预览",
                 modifier = Modifier.semantics { heading() },
@@ -545,19 +597,21 @@ private fun PcExclusiveFilters(
             modifier = Modifier
                 .fillMaxWidth()
                 .selectableGroup()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             PcExclusiveFilter.entries.forEach { filter ->
                 val count = if (filter == PcExclusiveFilter.ALL) visibleCount else counts[filter] ?: 0
+                val interactionSource = remember { MutableInteractionSource() }
                 FilterChip(
                     selected = filter == selected,
                     onClick = { onSelect(filter) },
                     label = { Text("${filter.label} $count") },
+                    modifier = Modifier.bouncyPress(interactionSource, pressedScale = 0.95f),
                     shape = CircleShape,
                     colors = chipColors,
                     border = null,
+                    interactionSource = interactionSource,
                 )
             }
         }
@@ -578,8 +632,7 @@ private fun PcExclusiveTargetRow(item: PcExclusiveTarget, characterName: String?
     GlassSurface(
         modifier = Modifier
             .fillMaxWidth()
-            .semantics(mergeDescendants = true) {}
-            .padding(horizontal = 16.dp),
+            .semantics(mergeDescendants = true) {},
         shape = RoundedCornerShape(18.dp),
         color = dialogPanelContainerColor(),
     ) {
@@ -672,18 +725,18 @@ private fun PcExclusiveActions(
     onInstall: () -> Unit,
     onRestore: () -> Unit,
     onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(26.dp)
+    val colors = MaterialTheme.colorScheme
     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-    GlassSurface(
-        modifier = Modifier
+    LiquidGlassCard(
+        modifier = modifier
             .widthIn(max = pcExclusiveContentMaxWidth)
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-            .shadow(6.dp, shape, clip = false),
-        shape = shape,
-        color = dialogPanelContainerColor(),
+            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+        shape = RoundedCornerShape(22.dp),
+        elevation = GlassElevation.Floating,
+        tint = colors.surfaceContainerHigh.copy(alpha = 0.24f),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth().padding(8.dp)) {
             val stackActions = maxWidth < (232 * LocalDensity.current.fontScale).dp && maxHeight >= 160.dp

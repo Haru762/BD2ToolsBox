@@ -3,6 +3,7 @@ package com.bd2toolsbox.data.repository
 import android.content.Context
 import android.util.Log
 import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
+import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
 import com.bd2toolsbox.core.storage.BackupProvenance
 import com.bd2toolsbox.core.storage.BaselineSource
 import com.bd2toolsbox.core.storage.Digester
@@ -197,7 +198,7 @@ class BundleBackupRepository(
                     check(sha256 == existingAnchor.sha256 && size == existingAnchor.size) { "原版与可信摘要不符" }
                 }
             }) { output ->
-                source.inputStream().use { it.copyTo(output) }
+                source.inputStream().use { it.copyTo(output, FILE_COPY_BUFFER_BYTES) }
             }
             // Exact recovery of previously anchored bytes keeps the stronger provenance.
             existingAnchor != null || writeMeta(bundleName, hashDir, sha256, size, provenance)

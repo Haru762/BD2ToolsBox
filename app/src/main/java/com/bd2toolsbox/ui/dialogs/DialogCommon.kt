@@ -4,6 +4,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.bd2toolsbox.data.model.MoveState
 import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
+import com.bd2toolsbox.ui.components.bouncyPress
 import com.bd2toolsbox.ui.components.glassCardContainerColor
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.components.glassSpecularFinish
@@ -102,6 +104,7 @@ internal fun GlassAlertDialog(
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
+            // This required slot runs inside the dialog window even with an empty action.
             ConfigureGlassPopupWindow()
             confirmButton()
         },
@@ -129,9 +132,10 @@ internal fun GlassPrimaryButton(
     content: @Composable RowScope.() -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.bouncyPress(interactionSource, enabled = enabled, pressedScale = 0.95f),
         enabled = enabled,
         shape = CircleShape,
         border = if (enabled) {
@@ -146,6 +150,7 @@ internal fun GlassPrimaryButton(
             null
         },
         contentPadding = contentPadding,
+        interactionSource = interactionSource,
         content = content
     )
 }
@@ -159,9 +164,10 @@ internal fun GlassSecondaryButton(
     content: @Composable RowScope.() -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.bouncyPress(interactionSource, enabled = enabled, pressedScale = 0.95f),
         enabled = enabled,
         shape = CircleShape,
         colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.onSurface.copy(alpha = 0.08f)),
@@ -171,6 +177,7 @@ internal fun GlassSecondaryButton(
             BorderStroke(1.dp, colors.onSurface.copy(alpha = 0.12f))
         },
         contentPadding = contentPadding,
+        interactionSource = interactionSource,
         content = content
     )
 }
@@ -432,6 +439,7 @@ internal fun ManualInstallDetails(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
 
     GlassSurface(
         modifier = Modifier.fillMaxWidth(),
@@ -442,9 +450,10 @@ internal fun ManualInstallDetails(
         Column {
             TextButton(
                 onClick = { expanded = !expanded },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().bouncyPress(interactionSource, pressedScale = 0.95f),
                 shape = moveCardShape,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                interactionSource = interactionSource
             ) {
                 Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))

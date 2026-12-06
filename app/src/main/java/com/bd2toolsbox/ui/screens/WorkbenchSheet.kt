@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,12 +20,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -38,11 +42,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Brightness6
-import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.ContentCopy
@@ -52,13 +53,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.School
-import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.CircularProgressIndicator
@@ -76,6 +72,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -85,15 +82,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -104,14 +103,16 @@ import com.bd2toolsbox.core.model.ThemeMode
 import com.bd2toolsbox.feature.settings.LicensesScreen
 import com.bd2toolsbox.feature.update.UpdateViewModel
 import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
+import com.bd2toolsbox.ui.components.GlassElevation
+import com.bd2toolsbox.ui.components.GlassSubSceneHost
+import com.bd2toolsbox.ui.components.LiquidGlassCard
+import com.bd2toolsbox.ui.components.LiquidGlassPill
+import com.bd2toolsbox.ui.components.LiquidSegmentedSwitch
 import com.bd2toolsbox.ui.components.WorkbenchIconBadge
 import com.bd2toolsbox.ui.components.WorkbenchIconSize
-import com.bd2toolsbox.ui.components.WorkbenchSection
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.components.glassSheetRim
-import com.bd2toolsbox.ui.components.workbenchGlassSurface
 import com.bd2toolsbox.ui.dialogs.GlassAlertDialog
-import com.bd2toolsbox.ui.dialogs.GlassBadge
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSheetDragHandle
@@ -126,6 +127,7 @@ import kotlin.math.roundToInt
 fun WorkbenchSheet(
     viewModel: MainViewModel,
     updateViewModel: UpdateViewModel,
+    @Suppress("UNUSED_PARAMETER")
     onOpenPcExclusive: () -> Unit = { viewModel.openPcExclusiveDialog() },
     onUninstallAll: () -> Unit,
     onUnpackTool: () -> Unit,
@@ -149,7 +151,6 @@ fun WorkbenchSheet(
     val previewCache by viewModel.previewCacheUsage.collectAsStateWithLifecycle()
     val previewPurge by viewModel.previewPurgeResult.collectAsStateWithLifecycle()
     val prepackProgress by viewModel.prepackProgress.collectAsStateWithLifecycle()
-    val pcExclusiveActiveCount by viewModel.pcExclusiveActiveCount.collectAsStateWithLifecycle()
 
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val context = LocalContext.current
@@ -157,13 +158,13 @@ fun WorkbenchSheet(
     val betaChannel by updateViewModel.betaChannel.collectAsStateWithLifecycle()
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var showLicenses by rememberSaveable { mutableStateOf(false) }
-    val versionText = remember(context) {
+    val (versionName, versionText) = remember(context) {
         try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            val code = info.longVersionCode
-            "${info.versionName}（$code）"
+            val name = info.versionName?.takeIf { it.isNotBlank() }
+            name to "${name ?: "未知"}（${info.longVersionCode}）"
         } catch (_: Exception) {
-            "未知"
+            null to "未知"
         }
     }
 
@@ -183,62 +184,59 @@ fun WorkbenchSheet(
         },
     ) {
         ConfigureGlassPopupWindow(dimAmount = 0f)
-        Text(
-            "设置",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
+        WorkbenchSettingsLayout(
+            versionName = versionName,
+            onOpenAbout = { showAbout = true },
             modifier = Modifier
                 .align(Alignment.CenterHorizontally)
-                .widthIn(max = WorkbenchContentMaxWidth)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
-                .semantics { heading() }
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .weight(1f, fill = false)
-                .widthIn(max = WorkbenchContentMaxWidth)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 12.dp)
+                .weight(1f, fill = false),
         ) {
-            WorkbenchSection("外观与壁纸") {
-                SettingsIconRow("明暗模式", Icons.Default.Brightness6, SettingsAccent.VIOLET)
-                ThemeModePill(themeMode, viewModel::setThemeMode)
-                SettingsDivider()
-                SettingsSwitchRow(
-                    title = "跟随壁纸取色",
-                    icon = Icons.Default.Colorize,
-                    accent = SettingsAccent.TEAL,
-                    subtitle = if (dynamicSupported) "使用系统壁纸的配色，不再使用下方预设"
-                    else "需要 Android 12 或更高版本",
-                    enabled = dynamicSupported,
-                    checked = dynamicColor && dynamicSupported,
-                    onCheckedChange = viewModel::setDynamicColor,
-                )
-                SettingsDivider()
-                val presetsLocked = dynamicColor && dynamicSupported
+            SettingsSection("外观与壁纸") {
                 SettingsIconRow(
-                    title = "界面配色",
-                    icon = Icons.Default.Palette,
-                    accent = SettingsAccent.AMBER,
-                    subtitle = if (presetsLocked) "已被「跟随壁纸取色」接管" else "当前：${appTheme.label}",
+                    title = "明暗模式",
+                    icon = Icons.Default.Brightness6,
+                    accent = SettingsAccent.VIOLET,
+                    trailing = { ThemeModePill(themeMode, viewModel::setThemeMode) },
                 )
-                ThemeSwatches(appTheme, presetsLocked, viewModel::setAppTheme)
+                if (dynamicSupported) {
+                    SettingsDivider()
+                    SettingsSwitchRow(
+                        title = "跟随系统取色",
+                        icon = Icons.Default.Colorize,
+                        accent = SettingsAccent.TEAL,
+                        checked = dynamicColor,
+                        onCheckedChange = viewModel::setDynamicColor,
+                    )
+                }
+                if (!(dynamicColor && dynamicSupported)) {
+                    SettingsDivider()
+                    Text(
+                        "主题配色 · ${appTheme.label}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = SettingsRowPadding).padding(top = 6.dp),
+                    )
+                    ThemeSwatches(appTheme, viewModel::setAppTheme)
+                }
                 SettingsDivider()
                 SettingsIconRow(
-                    title = if (wallpaperUri == null) "自定义壁纸" else "更换壁纸",
+                    title = "背景壁纸",
                     icon = Icons.Default.Wallpaper,
                     accent = SettingsAccent.ROSE,
-                    onClick = onPickWallpaper,
                     trailing = {
-                        if (wallpaperUri == null) {
-                            SettingsChevron()
-                        } else {
-                            SettingsClearButton("移除") { viewModel.setWallpaper(null) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsActionPill(
+                                label = if (wallpaperUri == null) "选择" else "更换",
+                                onClick = onPickWallpaper,
+                                onClickLabel = "选择背景壁纸",
+                            )
+                            if (wallpaperUri != null) {
+                                SettingsActionPill(
+                                    label = "移除",
+                                    onClick = { viewModel.setWallpaper(null) },
+                                    onClickLabel = "移除背景壁纸",
+                                )
+                            }
                         }
                     },
                 )
@@ -246,164 +244,101 @@ fun WorkbenchSheet(
                     var sliderClarity by remember(wallpaperScrim) {
                         mutableFloatStateOf((1f - wallpaperScrim).coerceIn(WallpaperClarityRange))
                     }
-                    SettingsDivider()
-                    SettingsIconRow(
-                        title = "壁纸清晰度",
-                        icon = Icons.Default.Tune,
-                        accent = SettingsAccent.BLUE,
-                        trailing = {
-                            Text(
-                                "${(sliderClarity * 100).roundToInt()}%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        },
-                    )
-                    Slider(
-                        value = sliderClarity,
-                        onValueChange = {
-                            sliderClarity = it
-                            viewModel.previewWallpaperScrim(1f - it)
-                        },
-                        onValueChangeFinished = { viewModel.commitWallpaperScrim() },
-                        valueRange = WallpaperClarityRange,
+                    Row(
                         modifier = Modifier.fillMaxWidth()
-                            .padding(start = SettingsTextInset, end = SettingsRowPadding, bottom = 6.dp)
-                            .semantics { contentDescription = "壁纸清晰度" },
-                    )
+                            .heightIn(min = 40.dp)
+                            .padding(start = SettingsTextInset, end = SettingsRowPadding),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "清晰度 ${(sliderClarity * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Slider(
+                            value = sliderClarity,
+                            onValueChange = {
+                                sliderClarity = it
+                                viewModel.previewWallpaperScrim(1f - it)
+                            },
+                            onValueChangeFinished = viewModel::commitWallpaperScrim,
+                            valueRange = WallpaperClarityRange,
+                            modifier = Modifier.weight(1f)
+                                .height(40.dp)
+                                .semantics { contentDescription = "壁纸清晰度" },
+                        )
+                    }
                 }
             }
 
-            WorkbenchSection("游戏与原版备份") {
+            SettingsSection("Mod 与存储") {
                 SettingsSwitchRow(
-                    title = "装入前自动备份",
-                    icon = Icons.Default.Backup,
-                    accent = SettingsAccent.BLUE,
-                    subtitle = "卸载时可直接拷回，无需重新下载",
-                    checked = backupOn,
-                    onCheckedChange = viewModel::setBackupOriginals,
-                )
-                SettingsDivider()
-                SettingsIconRow(
-                    title = "原版备份空间",
-                    icon = Icons.Default.Archive,
-                    accent = SettingsAccent.GREEN,
-                    subtitle = "已备份 ${backupUsage.second} 个 · 占用 ${formatBytes(backupUsage.first)}" +
-                        if (backupUsage.second > 0) " · 清空后卸载将改为重新下载" else "",
-                    trailing = {
-                        if (backupUsage.second > 0) {
-                            SettingsClearButton("清空", onManageBackups)
-                        }
-                    },
-                )
-                SettingsDivider()
-                SettingsIconRow(
-                    title = "官方 PC 独占与反和谐",
-                    icon = Icons.Default.AutoAwesome,
-                    accent = SettingsAccent.VIOLET,
-                    subtitle = if (pcExclusiveActiveCount > 0) "点击管理或还原资源包"
-                    else "一键装入官方 PC 端 _v3 动画、演出与去圣光迷雾",
-                    onClick = onOpenPcExclusive,
-                    trailing = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (pcExclusiveActiveCount > 0) {
-                                GlassBadge(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ) {
-                                    Text(
-                                        "已生效 $pcExclusiveActiveCount",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
-                                }
-                            }
-                            SettingsChevron()
-                        }
-                    },
-                )
-                SettingsDivider()
-                SettingsIconRow(
-                    title = "重新检测 Shizuku",
-                    icon = Icons.Default.Sync,
-                    accent = SettingsAccent.BLUE,
-                    subtitle = "无需重跑转换",
-                    onClick = onRecheckShizuku,
-                )
-                SettingsDivider()
-                SettingsIconRow(
-                    title = "重建游戏资源索引",
-                    icon = Icons.Default.FindInPage,
-                    accent = SettingsAccent.TEAL,
-                    subtitle = "游戏大版本更新后若未自动提示，可手动扫描",
-                    onClick = {
-                        onDismiss()
-                        viewModel.requestGameScan()
-                    },
-                )
-                SettingsDivider()
-                SettingsIconRow(
-                    title = "一键还原全部原版",
-                    icon = Icons.Default.DeleteSweep,
-                    accent = SettingsAccent.WARNING,
-                    subtitle = "卸载全部 Mod，恢复官方资源",
-                    onClick = onUninstallAll,
-                )
-            }
-
-            WorkbenchSection("转换与缓存") {
-                SettingsSwitchRow(
-                    title = "ASTC 压缩",
+                    title = "ASTC 贴图压缩",
                     icon = Icons.Default.GridOn,
                     accent = SettingsAccent.TEAL,
-                    subtitle = "产物体积更小，转换更慢",
+                    subtitle = "减小产物体积",
                     checked = useAstc,
                     onCheckedChange = viewModel::setUseAstc,
                 )
                 SettingsDivider()
-                val progress = prepackProgress
                 SettingsIconRow(
-                    title = "批量预解包",
-                    icon = Icons.Default.Layers,
-                    accent = SettingsAccent.AMBER,
-                    subtitle = "提前解包，之后预览秒开",
-                    enabled = progress == null,
-                    onClick = onPrepack,
+                    title = "原版自动备份",
+                    icon = Icons.Default.Backup,
+                    accent = SettingsAccent.BLUE,
+                    subtitle = "已备份 ${backupUsage.second} 项 · ${formatBytes(backupUsage.first)}",
                     trailing = {
-                        if (progress != null) {
-                            Text(
-                                "${progress.done}/${progress.total}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (backupUsage.second > 0) {
+                                SettingsActionPill(
+                                    label = "管理",
+                                    onClick = onManageBackups,
+                                    onClickLabel = "管理原版备份",
+                                )
+                            }
+                            Switch(
+                                checked = backupOn,
+                                onCheckedChange = viewModel::setBackupOriginals,
+                                modifier = Modifier.semantics { contentDescription = "原版自动备份" },
                             )
-                        } else {
-                            SettingsChevron()
                         }
                     },
                 )
                 SettingsDivider()
+                val progress = prepackProgress
                 val hasPreviewCache = previewCache.second > 0 || previewCache.first > 0L
                 SettingsIconRow(
                     title = "预览缓存",
-                    icon = Icons.Default.Storage,
-                    accent = SettingsAccent.TEAL,
-                    subtitle = "已缓存 ${previewCache.second} 个 · 占用 ${formatBytes(previewCache.first)}" +
-                        if (hasPreviewCache) " · 清空后预览需重新解包" else "",
+                    icon = Icons.Default.Layers,
+                    accent = SettingsAccent.AMBER,
+                    subtitle = "已缓存 ${previewCache.second} 项 · ${formatBytes(previewCache.first)}",
                     trailing = {
-                        if (hasPreviewCache) {
-                            SettingsClearButton("清空", viewModel::clearPreviewCache)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsActionPill(
+                                label = if (progress == null) "预解包" else "${progress.done}/${progress.total}",
+                                onClick = onPrepack,
+                                enabled = progress == null,
+                            )
+                            if (hasPreviewCache) {
+                                SettingsActionPill(
+                                    label = "清空",
+                                    onClick = viewModel::clearPreviewCache,
+                                    onClickLabel = "清空预览缓存",
+                                    warning = true,
+                                )
+                            }
                         }
                     },
                 )
-                // T29：清理失败或部分成功时显示实际剩余用量。
                 previewPurge?.let { outcome ->
                     if (CachePurge.needsAttention(outcome)) {
                         Row(
                             modifier = Modifier.fillMaxWidth()
                                 .padding(start = SettingsTextInset, end = SettingsRowPadding),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -416,36 +351,24 @@ fun WorkbenchSheet(
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = viewModel::clearPreviewPurgeResult) {
-                                Text("知道了")
-                            }
+                            SettingsActionPill("知道了", viewModel::clearPreviewPurgeResult)
                         }
                     }
                 }
-                if (onClearWikiCache != null) {
-                    SettingsDivider()
-                    SettingsIconRow(
-                        title = "清空 Wiki 离线缓存",
-                        icon = Icons.AutoMirrored.Filled.MenuBook,
-                        accent = SettingsAccent.ROSE,
-                        subtitle = "移除本地攻略缓存，下次打开时重新加载",
-                        onClick = onClearWikiCache,
-                    )
-                }
-            }
-
-            WorkbenchSection("工具与更新", showDivider = false) {
-                SettingsIconRow(
-                    title = "解包工具",
-                    icon = Icons.Default.FolderOpen,
-                    accent = SettingsAccent.AMBER,
-                    subtitle = "导出资源到 Download/outputs/",
-                    onClick = onUnpackTool,
+                SettingsDivider()
+                MaintenanceGrid(
+                    onRecheckShizuku = onRecheckShizuku,
+                    onRebuildIndex = {
+                        onDismiss()
+                        viewModel.requestGameScan()
+                    },
+                    onUnpackTool = onUnpackTool,
+                    onClearWikiCache = onClearWikiCache,
                 )
                 if (hiddenCount > 0) {
                     SettingsDivider()
                     SettingsIconRow(
-                        title = "恢复已隐藏的项（当前隐藏了 $hiddenCount 个）",
+                        title = "恢复已隐藏项 ($hiddenCount)",
                         icon = Icons.Default.Visibility,
                         accent = SettingsAccent.VIOLET,
                         onClick = viewModel::clearHidden,
@@ -453,59 +376,66 @@ fun WorkbenchSheet(
                 }
                 SettingsDivider()
                 SettingsIconRow(
-                    title = "导出诊断日志",
-                    icon = Icons.Default.BugReport,
-                    accent = SettingsAccent.BLUE,
-                    subtitle = "遇到异常时导出运行日志便于排查",
-                    onClick = {
-                        onDismiss()
-                        viewModel.exportLogs()
-                    },
+                    title = "一键还原全部原版",
+                    icon = Icons.Default.DeleteSweep,
+                    accent = SettingsAccent.WARNING,
+                    onClick = onUninstallAll,
                 )
-                SettingsDivider()
-                SettingsSwitchRow(
-                    title = "接收 Beta 测试版更新",
-                    icon = Icons.Default.Science,
-                    accent = SettingsAccent.ROSE,
-                    subtitle = if (betaChannel) "当前：Beta 通道（测试版与正式版）"
-                    else "当前：GA 稳定通道（仅正式版）",
-                    checked = betaChannel,
-                    onCheckedChange = updateViewModel::setBetaChannel,
-                )
-                SettingsDivider()
+            }
+
+            SettingsSection("更新与关于", showDivider = false) {
                 SettingsIconRow(
-                    title = "检查更新",
+                    title = "应用更新",
                     icon = Icons.Default.Refresh,
                     accent = SettingsAccent.GREEN,
                     subtitle = when {
-                        updateChecking -> "正在检查…"
-                        betaChannel -> "检查最新 Beta / 正式版"
-                        else -> "检查最新正式版 (GA)"
+                        updateChecking -> "正在检查更新…"
+                        betaChannel -> "Beta 测试通道"
+                        else -> "稳定版通道"
                     },
-                    enabled = !updateChecking,
-                    onClick = { updateViewModel.checkForUpdates() },
                     trailing = {
-                        if (updateChecking) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            SettingsChevron()
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SettingsActionPill(
+                                label = "Beta",
+                                onClick = { updateViewModel.setBetaChannel(!betaChannel) },
+                                checked = betaChannel,
+                            )
+                            SettingsActionPill(
+                                label = "检查",
+                                onClick = { updateViewModel.checkForUpdates() },
+                                onClickLabel = "检查应用更新",
+                                enabled = !updateChecking,
+                                busy = updateChecking,
+                            )
                         }
                     },
-                )
-                SettingsDivider()
-                SettingsIconRow(
-                    title = "重看使用引导",
-                    icon = Icons.Default.School,
-                    accent = SettingsAccent.GREEN,
-                    onClick = onReplayOnboarding,
                 )
                 SettingsDivider()
                 SettingsIconRow(
                     title = "关于与开源许可",
                     icon = Icons.Default.Info,
                     accent = SettingsAccent.BLUE,
-                    subtitle = "BD2 ToolsBox · 版本 $versionText",
+                    subtitle = "BD2 ToolsBox · $versionText",
+                    maxSubtitleLines = 1,
                     onClick = { showAbout = true },
+                    trailing = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SettingsActionPill(
+                                label = "导出日志",
+                                onClick = {
+                                    onDismiss()
+                                    viewModel.exportLogs()
+                                },
+                            )
+                            SettingsChevron()
+                        }
+                    },
                 )
             }
         }
@@ -515,15 +445,100 @@ fun WorkbenchSheet(
                 onDismissRequest = { showLicenses = false },
                 properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {
+                ConfigureGlassPopupWindow()
                 LicensesScreen(onBack = { showLicenses = false })
             }
         } else if (showAbout) {
             AboutDialog(
                 versionText = versionText,
                 onOpenLicenses = { showLicenses = true },
+                onReplayOnboarding = {
+                    showAbout = false
+                    onReplayOnboarding()
+                },
                 onDismiss = { showAbout = false },
             )
         }
+    }
+}
+
+@Composable
+private fun WorkbenchSettingsLayout(
+    versionName: String?,
+    onOpenAbout: () -> Unit,
+    modifier: Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val headerHeight = if (headerHeightPx == 0) SettingsRowHeight else with(density) { headerHeightPx.toDp() }
+    GlassSubSceneHost(
+        modifier = modifier
+            .widthIn(max = WorkbenchContentMaxWidth)
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+        fillHeight = false,
+        content = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = headerHeight + 4.dp, bottom = 8.dp),
+                content = content,
+            )
+        },
+        floatingHeader = {
+            LiquidGlassCard(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = SettingsCardInset)
+                    .onSizeChanged { headerHeightPx = it.height },
+                shape = RoundedCornerShape(20.dp),
+                elevation = GlassElevation.Floating,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(min = SettingsRowHeight)
+                        .padding(start = 12.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "设置",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    SettingsActionPill(
+                        label = versionName?.let { "v$it" } ?: "版本未知",
+                        onClick = onOpenAbout,
+                        onClickLabel = "打开关于",
+                        modifier = Modifier.widthIn(max = 176.dp),
+                    )
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    showDivider: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = SettingsCardInset)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp).semantics { heading() },
+        )
+        LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth(), content = content)
+        }
+        if (showDivider) Spacer(Modifier.height(8.dp))
     }
 }
 
@@ -537,8 +552,10 @@ private enum class SettingsAccent(val tint: Color) {
     WARNING(Color(0xFF9F3556)),
 }
 
+private val SettingsCardInset = 12.dp
 private val SettingsRowPadding = 12.dp
-private val SettingsRowSpacing = 10.dp
+private val SettingsRowSpacing = 8.dp
+private val SettingsRowHeight = 48.dp
 private val SettingsTextInset = SettingsRowPadding + WorkbenchIconSize + SettingsRowSpacing
 private val WorkbenchContentMaxWidth = 760.dp
 private val WallpaperClarityRange = 0f..0.95f
@@ -549,7 +566,7 @@ private fun SettingsIconRow(
     icon: ImageVector,
     accent: SettingsAccent,
     subtitle: String? = null,
-    enabled: Boolean = true,
+    maxSubtitleLines: Int = Int.MAX_VALUE,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     trailing: @Composable (() -> Unit)? = null,
@@ -557,36 +574,33 @@ private fun SettingsIconRow(
     val colors = MaterialTheme.colorScheme
     val warning = accent == SettingsAccent.WARNING
     val action = if (onClick != null) {
-        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        Modifier.clickable(role = Role.Button, onClick = onClick)
     } else {
         Modifier
     }
     Row(
         modifier = modifier.fillMaxWidth()
             .then(action)
-            .heightIn(min = 58.dp)
-            .padding(horizontal = SettingsRowPadding, vertical = 7.dp),
+            .heightIn(min = SettingsRowHeight)
+            .padding(horizontal = SettingsRowPadding),
         horizontalArrangement = Arrangement.spacedBy(SettingsRowSpacing),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        WorkbenchIconBadge(icon = icon, tint = accent.tint, enabled = enabled)
-        Column(modifier = Modifier.weight(1f)) {
+        WorkbenchIconBadge(icon = icon, tint = accent.tint)
+        Column(modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = when {
-                    !enabled -> colors.onSurfaceVariant
-                    warning -> colors.error
-                    else -> colors.onSurface
-                },
+                color = if (warning) colors.error else colors.onSurface,
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
+                    maxLines = maxSubtitleLines,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -599,24 +613,21 @@ private fun SettingsSwitchRow(
     title: String,
     icon: ImageVector,
     accent: SettingsAccent,
-    subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    enabled: Boolean = true,
+    subtitle: String? = null,
 ) {
     SettingsIconRow(
         title = title,
         icon = icon,
         accent = accent,
         subtitle = subtitle,
-        enabled = enabled,
         modifier = Modifier.toggleable(
             value = checked,
-            enabled = enabled,
             role = Role.Switch,
             onValueChange = onCheckedChange,
         ),
-        trailing = { Switch(checked = checked, enabled = enabled, onCheckedChange = null) },
+        trailing = { Switch(checked = checked, onCheckedChange = null) },
     )
 }
 
@@ -639,66 +650,92 @@ private fun SettingsChevron() {
 }
 
 @Composable
-private fun SettingsClearButton(label: String, onClick: () -> Unit) {
-    GlassSecondaryButton(
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-    ) { Text(label, color = MaterialTheme.colorScheme.error) }
+private fun SettingsActionPill(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onClickLabel: String? = null,
+    enabled: Boolean = true,
+    checked: Boolean? = null,
+    warning: Boolean = false,
+    busy: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    val action = if (checked != null) {
+        Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = { onClick() })
+    } else {
+        Modifier.clickable(enabled = enabled, onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
+    }
+    LiquidGlassPill(
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = SettingsRowHeight)
+            .clip(CircleShape)
+            .then(action)
+            .padding(vertical = 7.dp),
+        enabled = enabled,
+        active = checked == true,
+        contentColor = when {
+            !enabled -> colors.onSurfaceVariant
+            warning -> colors.error
+            checked == true -> colors.primary
+            else -> colors.onSurface
+        },
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp).semantics { contentDescription = label },
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 @Composable
 private fun ThemeModePill(selectedMode: ThemeMode, onSelect: (ThemeMode) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier.fillMaxWidth()
-            .padding(start = SettingsTextInset, end = SettingsRowPadding, bottom = 10.dp)
-            .workbenchGlassSurface(CircleShape)
-            .selectableGroup()
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        ThemeMode.entries.forEach { mode ->
-            val selected = mode == selectedMode
-            Box(
-                modifier = Modifier.weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) colors.primaryContainer else Color.Transparent)
-                    .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(mode) })
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = when (mode) {
-                        ThemeMode.LIGHT -> "浅色"
-                        ThemeMode.DARK -> "深色"
-                        ThemeMode.SYSTEM -> "跟随系统"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
+    LiquidSegmentedSwitch(
+        items = ThemeMode.entries,
+        selected = selectedMode,
+        onSelect = onSelect,
+        modifier = Modifier.width(150.dp),
+        elevation = GlassElevation.Subtle,
+    ) { mode, selected ->
+        Text(
+            text = when (mode) {
+                ThemeMode.LIGHT -> "浅色"
+                ThemeMode.DARK -> "深色"
+                ThemeMode.SYSTEM -> "系统"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ThemeSwatches(selectedTheme: AppTheme, locked: Boolean, onSelect: (AppTheme) -> Unit) {
+private fun ThemeSwatches(selectedTheme: AppTheme, onSelect: (AppTheme) -> Unit) {
     FlowRow(
         modifier = Modifier.fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = 6.dp)
+            .padding(horizontal = 8.dp)
             .selectableGroup(),
     ) {
         AppTheme.entries.forEach { theme ->
-            val selected = theme == selectedTheme && !locked
+            val selected = theme == selectedTheme
             Box(
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(40.dp)
                     .clip(CircleShape)
                     .selectable(
                         selected = selected,
-                        enabled = !locked,
                         role = Role.RadioButton,
                         onClick = { onSelect(theme) },
                     )
@@ -706,8 +743,8 @@ private fun ThemeSwatches(selectedTheme: AppTheme, locked: Boolean, onSelect: (A
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
-                    modifier = Modifier.size(34.dp)
-                        .background(if (locked) theme.swatch.copy(alpha = 0.35f) else theme.swatch, CircleShape)
+                    modifier = Modifier.size(28.dp)
+                        .background(theme.swatch, CircleShape)
                         .then(
                             if (selected) {
                                 Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
@@ -718,7 +755,7 @@ private fun ThemeSwatches(selectedTheme: AppTheme, locked: Boolean, onSelect: (A
                     contentAlignment = Alignment.Center,
                 ) {
                     if (selected) {
-                        Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = Color.White)
+                        Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = Color.White)
                     }
                 }
             }
@@ -726,9 +763,65 @@ private fun ThemeSwatches(selectedTheme: AppTheme, locked: Boolean, onSelect: (A
     }
 }
 
+@Composable
+private fun MaintenanceGrid(
+    onRecheckShizuku: () -> Unit,
+    onRebuildIndex: () -> Unit,
+    onUnpackTool: () -> Unit,
+    onClearWikiCache: (() -> Unit)?,
+) {
+    val spacing = Arrangement.spacedBy(8.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = spacing,
+    ) {
+        Row(horizontalArrangement = spacing) {
+            MaintenanceTile("重连 Shizuku", Icons.Default.Sync, onRecheckShizuku, Modifier.weight(1f))
+            MaintenanceTile("重建资源索引", Icons.Default.FindInPage, onRebuildIndex, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = spacing) {
+            MaintenanceTile("解包工具", Icons.Default.FolderOpen, onUnpackTool, Modifier.weight(1f))
+            if (onClearWikiCache != null) {
+                MaintenanceTile("清 Wiki 缓存", Icons.AutoMirrored.Filled.MenuBook, onClearWikiCache, Modifier.weight(1f))
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MaintenanceTile(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LiquidGlassCard(
+        modifier = modifier.heightIn(min = 42.dp),
+        shape = RoundedCornerShape(14.dp),
+        elevation = GlassElevation.Subtle,
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+            Text(label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
 /** 应用版本、双语开源声明和项目地址。 */
 @Composable
-private fun AboutDialog(versionText: String, onOpenLicenses: () -> Unit, onDismiss: () -> Unit) {
+private fun AboutDialog(
+    versionText: String,
+    onOpenLicenses: () -> Unit,
+    onReplayOnboarding: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     GlassAlertDialog(
@@ -736,7 +829,10 @@ private fun AboutDialog(versionText: String, onOpenLicenses: () -> Unit, onDismi
         icon = { WorkbenchIconBadge(icon = Icons.Default.Info, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("关于") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     "BD2 ToolsBox · 版本 $versionText",
                     style = MaterialTheme.typography.bodyMedium
@@ -775,6 +871,9 @@ private fun AboutDialog(versionText: String, onOpenLicenses: () -> Unit, onDismi
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                }
+                TextButton(onClick = onReplayOnboarding) {
+                    Text("重看引导", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         },

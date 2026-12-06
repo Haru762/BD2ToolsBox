@@ -10,6 +10,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
 
+internal const val FILE_COPY_BUFFER_BYTES = 256 * 1024
+
 /**
  * 同目录暂存 → 校验 → 原子替换（T07）。
  *
@@ -123,7 +125,7 @@ class AtomicFileWriter {
             }
             verifyBeforeCommit(tempStaged)
             FileOutputStream(target).use { out ->
-                tempStaged.inputStream().use { input -> input.copyTo(out) }
+                tempStaged.inputStream().use { input -> input.copyTo(out, FILE_COPY_BUFFER_BYTES) }
                 out.flush()
                 syncIfSupported(out)
             }
@@ -320,7 +322,7 @@ class AtomicFileWriter {
             // 若 staged 已通过 verifyBeforeCommit 且 target 本身可写，则流式写回 target 并删除 staged。
             if (target.isFile && target.canWrite() && staged.isFile) {
                 FileOutputStream(target).use { out ->
-                    staged.inputStream().use { input -> input.copyTo(out) }
+                    staged.inputStream().use { input -> input.copyTo(out, FILE_COPY_BUFFER_BYTES) }
                     out.flush()
                     syncIfSupported(out)
                 }

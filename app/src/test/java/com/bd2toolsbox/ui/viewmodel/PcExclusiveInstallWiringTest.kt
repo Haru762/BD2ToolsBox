@@ -37,12 +37,14 @@ import com.bd2toolsbox.service.InstallService
 import com.bd2toolsbox.service.ShizukuManager
 import io.mockk.Runs
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -304,6 +306,117 @@ class PcExclusiveInstallWiringTest {
         assertTrue(ready.effectiveTargets.isEmpty())
         assertEquals(0L, ready.estimatedDownloadBytes)
     }
+
+    @Test
+    fun cleanReopenReusesCatalogAndReflectsInstalledAndRemovedLedgerRecords() = runTest(dispatcher) {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        val target = PcExclusiveTarget("pc_bundle", "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
+        every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returns
+            (true to PcExclusiveCatalogResult("v1", false, listOf(target)))
+        every { engine.getBundleMeta(any(), "HD", any()) } returns
+            (mapOf(target.bundleName to (100L to "hash")) to false)
+        coEvery { ShizukuManager.listGameBundles() } returns mapOf(target.bundleName to ("hash" to 42L))
+
+        vm.openPcExclusiveDialog()
+        val initial = awaitPcExclusiveReady()
+        assertFalse(initial.targets.single().isInstalled)
+        assertTrue(initial.targets.single().conflictingModNames.isNotEmpty())
+        vm.setPcExclusiveIncludeCensorCloud(false)
+        vm.setPcExclusiveSkipModdedBundles(false)
+        vm.dismissPcExclusiveDialog()
+
+        val uri = pcExclusiveUriFor(target.bundleName)
+        assertEquals(LedgerWrite.Written, repo.put(
+            InstalledModRecord(uri, "PC", uri, target.bundleName, "HD", true, 1L)
+        ))
+        vm.openPcExclusiveDialog()
+        assertFalse(vm.pcExclusiveState.value is PcExclusivePlanState.Loading)
+        val installed = awaitPcExclusiveReady()
+        assertTrue(installed.targets.single().isInstalled)
+        assertTrue(installed.targets.single().conflictingModNames.isEmpty())
+        assertEquals(setOf(target.bundleName), installed.activeInstalledBundles)
+        assertEquals(1, vm.pcExclusiveActiveCount.value)
+        assertFalse(installed.includeCensorCloud)
+        assertFalse(installed.skipModdedBundles)
+        vm.dismissPcExclusiveDialog()
+
+        assertEquals(LedgerWrite.Written, repo.remove(uri))
+        vm.setSelectedQuality("FHD")
+        vm.openPcExclusiveDialog()
+        assertFalse(vm.pcExclusiveState.value is PcExclusivePlanState.Loading)
+        val restored = awaitPcExclusiveReady()
+        assertFalse(restored.targets.single().isInstalled)
+        assertTrue(restored.activeInstalledBundles.isEmpty())
+        assertEquals(0, vm.pcExclusiveActiveCount.value)
+        verify(exactly = 1) { engine.listPcExclusiveTargets(any(), "HD", true, any()) }
+        verify(exactly = 1) { engine.getBundleMeta(any(), any(), any()) }
+        coVerify(exactly = 1) { ShizukuManager.listGameBundles() }
+    }
+
+    @Test
+    fun dirtyReopenRelistsGameBundlesWithoutRefetchingCatalogOrMetadata() = runTest(dispatcher) {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        every { ShizukuManager.isAvailable() } returns true
+        val target = PcExclusiveTarget("pc_bundle", "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
+        every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returns
+            (true to PcExclusiveCatalogResult("v1", false, listOf(target)))
+        every { engine.getBundleMeta(any(), "HD", any()) } returns
+            (mapOf(target.bundleName to (100L to "hash")) to false)
+        coEvery { ShizukuManager.listGameBundles() } returns mapOf(target.bundleName to ("hash" to 100L))
+
+        vm.openPcExclusiveDialog()
+        assertEquals(listOf(target.bundleName), awaitPcExclusiveReady().effectiveTargets.map { it.bundleName })
+        vm.dismissPcExclusiveDialog()
+        coEvery { ShizukuManager.listGameBundles() } returns mapOf(target.bundleName to ("hash" to 42L))
+        assertTrue(vm.recheckShizuku())
+        vm.openPcExclusiveDialog()
+        val modified = awaitPcExclusiveReady()
+        assertEquals(listOf(target.bundleName), modified.conflictingTargets.map { it.bundleName })
+        assertTrue(modified.effectiveTargets.isEmpty())
+        verify(exactly = 1) { engine.listPcExclusiveTargets(any(), "HD", true, any()) }
+        verify(exactly = 1) { engine.getBundleMeta(any(), any(), any()) }
+        coVerify(exactly = 2) { ShizukuManager.listGameBundles() }
+    }
+
+    @Test
+    fun offlineReopenSettlesUntilShizukuReturnsAndForcedRefreshRetainsLastGoodCatalog() = runTest(dispatcher) {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        every { ShizukuManager.isRunning() } returns false
+        val target = PcExclusiveTarget("pc_bundle", "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset")
+        every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returnsMany listOf(
+            true to PcExclusiveCatalogResult("v1", false, listOf(target)),
+            true to PcExclusiveCatalogResult("offline", true, listOf(target)),
+        )
+        every { engine.getBundleMeta(any(), "HD", any()) } returns
+            (mapOf(target.bundleName to (100L to "hash")) to false)
+
+        vm.openPcExclusiveDialog()
+        assertEquals("v1", awaitPcExclusiveReady().version)
+        vm.dismissPcExclusiveDialog()
+        vm.refreshPcExclusiveDialog()
+        assertTrue(awaitPcExclusiveReady().degraded)
+        vm.dismissPcExclusiveDialog()
+
+        vm.openPcExclusiveDialog()
+        assertFalse(vm.pcExclusiveState.value is PcExclusivePlanState.Loading)
+        assertEquals("v1", awaitPcExclusiveReady().version)
+        vm.dismissPcExclusiveDialog()
+
+        every { ShizukuManager.isRunning() } returns true
+        coEvery { ShizukuManager.listGameBundles() } returns mapOf(target.bundleName to ("hash" to 42L))
+        vm.openPcExclusiveDialog()
+        assertEquals(listOf(target.bundleName), awaitPcExclusiveReady().conflictingTargets.map { it.bundleName })
+        verify(exactly = 2) { engine.listPcExclusiveTargets(any(), "HD", true, any()) }
+        verify(exactly = 1) { engine.getBundleMeta(any(), any(), any()) }
+        coVerify(exactly = 3) { ShizukuManager.listGameBundles() }
+    }
+
+    private suspend fun awaitPcExclusiveReady(): PcExclusivePlanState.Ready =
+        vm.pcExclusiveState.first { it is PcExclusivePlanState.Ready || it is PcExclusivePlanState.Failed }
+            as PcExclusivePlanState.Ready
 
     @Test
     fun removingTheLastOrdinaryModKeepsPcExclusiveUnlessItWasAlsoSelectedForRemoval() = runTest(dispatcher) {
