@@ -1477,13 +1477,30 @@ class MainViewModel @Inject constructor(
             }
             val snapshot = statPcExclusiveBundles(catalog.targets, version, force = forceStat)
             if (snapshot.hashes.isNotEmpty()) {
-                val currentMatches = catalog.targets.count { snapshot.hashes[it.bundleName] == it.bundleHash }
                 val otherQuality = if (version.quality == "HD") "SD" else "HD"
                 val otherCatalog = synchronized(bundleCleanLock) { pcExclusiveCatalogFor(otherQuality) }
                     ?: LocalCatalogCacheReader.readLatestPcExclusiveCatalog(appContext.filesDir, otherQuality)
                 if (otherCatalog != null) {
-                    val otherMatches = otherCatalog.targets.count { snapshot.hashes[it.bundleName] == it.bundleHash }
-                    if (otherMatches > currentMatches) {
+                    val curByName = catalog.targets.associateBy { it.bundleName }
+                    val othByName = otherCatalog.targets.associateBy { it.bundleName }
+                    val names = curByName.keys union othByName.keys
+                    val discriminatingNames = names.filter { curByName[it]?.bundleHash != othByName[it]?.bundleHash }
+                    val pool = if (discriminatingNames.isNotEmpty()) discriminatingNames else names
+                    fun pristineCount(targets: Map<String, PcExclusiveTarget>) = pool.count { name ->
+                        val target = targets[name]
+                        target != null && snapshot.hashes[name] == target.bundleHash &&
+                            snapshot.sizes[name] == target.sizeBytes
+                    }
+                    fun hashCount(targets: Map<String, PcExclusiveTarget>) = pool.count { name ->
+                        val target = targets[name]
+                        target != null && snapshot.hashes[name] == target.bundleHash
+                    }
+                    val curPristine = pristineCount(curByName)
+                    val othPristine = pristineCount(othByName)
+                    // Pristine downloads are stronger evidence than leftover modded hash directories.
+                    if (othPristine > curPristine ||
+                        (othPristine == curPristine && hashCount(othByName) > hashCount(curByName))
+                    ) {
                         synchronized(bundleCleanLock) {
                             if (canPublish() && version == bundleCleanVersion()) {
                                 Log.i("MainViewModel", "PC独占画质自检：游戏资源匹配 $otherQuality（原设置 ${version.quality}），已自动切换")
@@ -2673,6 +2690,12 @@ class MainViewModel @Inject constructor(
             ?.removePrefix("catalog_${normalized}_")?.removeSuffix(".json")
     }
 
+    private fun bundleCatalogEntry(bundleName: String): Pair<Long, String>? = synchronized(bundleCleanLock) {
+        catalogBundleMeta?.get(bundleName) ?: pcExclusiveCatalogFor(_selectedQuality.value)?.targets
+            ?.firstOrNull { it.bundleName == bundleName }
+            ?.let { it.sizeBytes to it.bundleHash }
+    }
+
     /** 采集一份备份的来源声明。三个调用点共用，保证 sidecar 字段形状一致。 */
     private fun provenanceFor(
         source: BaselineSource,
@@ -2681,7 +2704,7 @@ class MainViewModel @Inject constructor(
         anchoredInputSize: Long? = null,
     ): BackupProvenance = BackupProvenance(
         source = source,
-        catalogSize = catalogBundleMeta?.get(bundleName)?.takeIf { it.second == hashDir }?.first,
+        catalogSize = bundleCatalogEntry(bundleName)?.takeIf { it.second == hashDir }?.first,
         anchoredInputSize = anchoredInputSize,
         catalogVersion = currentCatalogVersion(selectedQuality.value),
         quality = selectedQuality.value,
@@ -2751,7 +2774,7 @@ class MainViewModel @Inject constructor(
     }
 
     private fun originalHashDir(bundleName: String): String? =
-        (catalogBundleMeta?.get(bundleName)?.second ?: gameBundleHashes[bundleName])
+        (bundleCatalogEntry(bundleName)?.second ?: gameBundleHashes[bundleName])
             ?.takeIf(JournalMoveFacts::isSafeSegment)
 
     private fun localReuseBaseline(bundleName: String, hashDir: String) =
@@ -4881,6 +4904,7 @@ class MainViewModel @Inject constructor(
         val states: Map<String, BundleCleanState>,
         val hashes: Map<String, String>,
         val meta: Map<String, Pair<Long, String>>?,
+        val sizes: Map<String, Long> = emptyMap(),
     )
 
     private data class PcExclusiveCleanCache(
@@ -4909,7 +4933,7 @@ class MainViewModel @Inject constructor(
     }
 
     private fun bundleCleanSnapshot() = synchronized(bundleCleanLock) {
-        BundleCleanSnapshot(bundleCleanStates, gameBundleHashes, catalogBundleMeta)
+        BundleCleanSnapshot(bundleCleanStates, gameBundleHashes, catalogBundleMeta, sizes = gameBundleSizes)
     }
 
     /** 上次干净检测的结果：bundle 名 -> 干净程度。装 mod 时用它决定基底从哪来。 */
@@ -4917,6 +4941,7 @@ class MainViewModel @Inject constructor(
 
     /** 同一次检测里记下的 bundle 名 -> hash 目录名，避免每个 job 都重新遍历游戏目录。 */
     private var gameBundleHashes: Map<String, String> = emptyMap()
+    private var gameBundleSizes: Map<String, Long> = emptyMap()
 
     /**
      * 上次干净检测失败的原因，null 表示上次检测跑完了（结果可能是空表，那是「确实都干净」）。
@@ -5046,9 +5071,13 @@ class MainViewModel @Inject constructor(
             null
         }
         val snapshot = BundleCleanSnapshot(
-            states = if (local != null) classifyBundleListings(local, anchors) else emptyMap(),
+            states = if (local != null) {
+                val activeInstalledTargets = installedModRepository.load().values.map { it.snapshotTargetHash }.toSet()
+                classifyBundleListings(local, anchors, activeInstalledTargets)
+            } else emptyMap(),
             hashes = local?.mapValues { it.value.first }.orEmpty(),
             meta = anchors,
+            sizes = local?.mapValues { it.value.second }.orEmpty(),
         )
         currentCoroutineContext().ensureActive()
         synchronized(bundleCleanLock) {
@@ -5074,13 +5103,21 @@ class MainViewModel @Inject constructor(
         }
 
         // 空表和「检测失败」必须分开：拿不到实际值就不做判断，而非假定干净。
-        val states = if (local != null && meta != null) classifyBundleListings(local, meta) else emptyMap()
+        val states = if (local != null && meta != null) {
+            val activeInstalledTargets = installedModRepository.load().values.map { it.snapshotTargetHash }.toSet()
+            classifyBundleListings(local, meta, activeInstalledTargets)
+        } else emptyMap()
         val error = when {
             local == null -> "无法读取游戏目录。请确认 Shizuku 正在运行，然后在设置里点「重新检测 Shizuku」。"
             meta == null -> "无法获取官方资源清单，请检查网络后重试。"
             else -> null
         }
-        val snapshot = BundleCleanSnapshot(states, local.orEmpty().mapValues { it.value.first }, meta)
+        val snapshot = BundleCleanSnapshot(
+            states = states,
+            hashes = local?.mapValues { it.value.first }.orEmpty(),
+            meta = meta,
+            sizes = local?.mapValues { it.value.second }.orEmpty(),
+        )
         currentCoroutineContext().ensureActive()
         synchronized(bundleCleanLock) {
             if (version != bundleCleanVersion()) return snapshot
@@ -5092,6 +5129,7 @@ class MainViewModel @Inject constructor(
             catalogMetaDegraded = degraded
             bundleCleanStates = states
             gameBundleHashes = snapshot.hashes
+            gameBundleSizes = snapshot.sizes
             cleanScanError = error
             cleanScanDetail = if (local != null && meta == null) {
                 "判断哪些资源被改过，要先从官方 CDN（cdn.bd2.pmang.cloud）" +
@@ -5107,6 +5145,7 @@ class MainViewModel @Inject constructor(
     private fun classifyBundleListings(
         local: Map<String, Pair<String, Long>>,
         meta: Map<String, Pair<Long, String>>,
+        activeInstalledTargets: Set<String> = emptySet(),
     ): Map<String, BundleCleanState> {
         val states = HashMap<String, BundleCleanState>(meta.size)
         for ((name, expected) in meta) {
@@ -5130,7 +5169,9 @@ class MainViewModel @Inject constructor(
             // tryUseBackup），那里读得到字节，走的是 classify() 的摘要比对。
             val catalogAnchor = CatalogAnchor(expectedHashDir = expectedHash, size = expectedSize)
             val hashDir = actual.first
-            val backupBaseline = backupRepository.byteAnchoredBaseline(name, hashDir)
+            // A modded bundle can be the same size as a recompressed restore product.
+            val backupBaseline = if (name in activeInstalledTargets) null
+                else backupRepository.byteAnchoredBaseline(name, hashDir)
             states[name] = verifier.classifyListing(
                 hashDir = hashDir,
                 size = actual.second,
@@ -5162,9 +5203,9 @@ class MainViewModel @Inject constructor(
      * 按游戏目录里实际存在的内容哈希推断资源档位，返回该用的 bundle 元数据。
      *
      * 游戏 Shared/<bundle>/<hash>/ 的 hash 来自游戏自己下载时用的那份 catalog
-     * （HD / SD 各一份），所以跟两档 catalog 的权威哈希比对即可：哪档对得多
-     * 就是哪档。推断出与设置不同的档位就顺手切换 —— 选错档会让干净检测把
-     * 全部资源判成「版本不符」，下载的原版也和游戏目录对不上。
+     * （HD / SD 各一份）。优先比对两档哈希不同的资源：先比原版大小和哈希均匹配
+     * 的数量，再比仅哈希匹配的数量。推断出与设置不同的档位就顺手切换，避免
+     * 干净检测和原版下载使用错误的资源清单。
      *
      * 游戏比 catalog 旧（更新后没进过游戏）时两档都对不上，保持现状 ——
      * 那种情况有「游戏资源需要更新」的提醒兜底。另一档的 catalog 只在真的
@@ -5179,35 +5220,47 @@ class MainViewModel @Inject constructor(
     ): Pair<Map<String, Pair<Long, String>>, Boolean>? {
         val selectedResult = modEngine.getBundleMeta(context.filesDir.absolutePath, selected, onProgress)
             ?: return null
+        if (local.isEmpty()) return selectedResult
         val selectedMeta = selectedResult.first
-        // 游戏目录还没东西（刚装游戏）或当前档位对得上 —— 不需要判别
-        if (local.isEmpty() || hashMatchRatio(local, selectedMeta) > 0.5) {
+        val commonWithSelected = local.keys intersect selectedMeta.keys
+        if (commonWithSelected.isNotEmpty() &&
+            commonWithSelected.all { name -> local[name]?.first == selectedMeta[name]?.second }
+        ) {
             return selectedResult
         }
 
-        // 当前档位对不上：试另一档。对得明显更多才切，避免半更新状态误判。
-        // 画质判别在线下没意义（离线降级表对哪一档都只有一份缓存），直接返回本档。
-        if (selectedResult.second) return selectedResult
         val other = if (selected == "HD") "SD" else "HD"
-        val otherResult = modEngine.getBundleMeta(context.filesDir.absolutePath, other) { }
-            ?: return selectedResult
-        if (hashMatchRatio(local, otherResult.first) > hashMatchRatio(local, selectedMeta)) {
+        val otherResult = runCatching { modEngine.getBundleMeta(context.filesDir.absolutePath, other) { } }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull() ?: return selectedResult
+        if (selectedResult.second || otherResult.second) return selectedResult
+
+        val otherMeta = otherResult.first
+        val discriminating = local.keys.filter { name ->
+            val s = selectedMeta[name]
+            val o = otherMeta[name]
+            s != null && o != null && s.second != o.second
+        }
+        val pool = discriminating.ifEmpty { local.keys.filter { it in selectedMeta || it in otherMeta } }
+        fun pristineCount(meta: Map<String, Pair<Long, String>>) = pool.count { name ->
+            val expected = meta[name]
+            val actual = local[name]
+            expected != null && actual != null && actual.first == expected.second && actual.second == expected.first
+        }
+        fun hashCount(meta: Map<String, Pair<Long, String>>) = pool.count { name ->
+            val expected = meta[name]
+            expected != null && local[name]?.first == expected.second
+        }
+        val selectedPristine = pristineCount(selectedMeta)
+        val otherPristine = pristineCount(otherMeta)
+        if (otherPristine > selectedPristine ||
+            (otherPristine == selectedPristine && hashCount(otherMeta) > hashCount(selectedMeta))
+        ) {
             Log.i("MainViewModel", "画质自检：游戏资源是 $other（原设置 $selected），已自动切换")
             onQualityDetected(other)
             return otherResult
         }
         return selectedResult
-    }
-
-    /** 游戏目录与 catalog 都有的 bundle 里，内容哈希一致的比例。 */
-    private fun hashMatchRatio(
-        local: Map<String, Pair<String, Long>>,
-        meta: Map<String, Pair<Long, String>>
-    ): Double {
-        val common = local.keys intersect meta.keys
-        if (common.isEmpty()) return 0.0
-        val matched = common.count { name -> local[name]?.first == meta[name]?.second }
-        return matched.toDouble() / common.size
     }
 
     /**

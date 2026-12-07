@@ -2,18 +2,15 @@
 
 核心事实：
   1. 安卓 CDN 的 AssetBundle 已经内置完整的官方 PC 端 _v3 骨骼动画、部件贴图（原生 ASTC）
-     与演出容器资产，只是手机端运行时默认请求无后缀（或 _v1）名称并叠加 CensorCloud 迷雾。
+     与演出容器资产，只是手机端运行时请求无后缀、_v1 或 _v2 名称并叠加 CensorCloud 迷雾。
   2. 因此无需跨平台转码 PC DX11 纹素，直接在原版安卓 bundle 内做结构级提升即可零画质损失生效：
-     - ReferenceAsset 过场 SkeletonData 包保留 .skel 中的原始动画名（包括 <base> 与
-       <base>_v3），保证 3.5 版 _v3 prefab / 控制器硬编码的动画名仍可查找。
-       <base>_v3 AnimationReferenceAsset 保持不变，<base> / <base>_v1 引用的
-       animationName 升级为 <base>_v3，使未重定向的直接引用也能播放 PC 动画。
-     - 无 _v3 AnimationReferenceAsset 的 standing / dating 骨骼包（Spine 4.1 / 4.2），
-       定位 .skel 动画区，将成对的 <base> 与 <base>_v3 提升为 <base>_v0 与 <base>，
-       总字节数保持严格不变。
+     - 保留 Spine 4.1 / 4.2 .skel 中的所有动画名，将 <base>_v3 的动画数据复制到已有的
+       <base> / <base>_v1 / <base>_v2，使直接查找这些名称时也能播放 PC 动画。
+     - <base>_v3 AnimationReferenceAsset 保持不变，低档位引用的 animationName 升级
+       为 <base>_v3，不影响 3.5 版 _v3 prefab / 控制器对原动画名的查找。
      - 多档位容器包（CutScenes / Battle / GachaPickupGUI）：将 AssetBundle.m_Container 中
-       无后缀或 _v1 入口重定向至同包内的 _v3 资产；若同包内存在成对的 Texture2D / Sprite
-       （如 pickup_char302_v1 ← pickup_char302_v3），直接复用同包 .resS 流指针，零重编码。
+       无后缀、_v1 或 _v2 入口重定向至同包内的 _v3 资产；若同包内存在成对的 Texture2D /
+       Sprite（如 pickup_char302_v2 ← pickup_char302_v3），直接复用 .resS 流指针，零重编码。
      - 全局反和谐迷雾包（CensorCloud/Entries）：将各骨骼 JSON TextAsset 的 "clouds" 置为空数组。
 """
 import gc
@@ -32,7 +29,8 @@ from catalog_parser import Catalog
 import catalog_indexer
 from repacker.repacker import _validate_unityfs_header, _try_remove
 from utils.spine_binary import (
-    animation_name_spans, find_skel_after_slots_offset, find_skel_animations_offset,
+    animation_name_spans, animation_record_spans, find_skel_after_slots_offset,
+    find_skel_animations_offset,
 )
 
 PC_EXCLUSIVE_SCHEMA_VERSION = 1
@@ -58,7 +56,7 @@ _SKEL_DEP_RE = re.compile(
     re.IGNORECASE,
 )
 _V3_CONTAINER_EXTS = frozenset({"prefab", "playable", "asset", "png"})
-_FALLBACK_SUFFIX_CHARS = "01456789abcdefghijklmnopqrstuvwxyz"
+_PROMOTION_SUFFIXES = ("", "_v1", "_v2")
 
 
 # ---------------------------------------------------------------------------
@@ -286,50 +284,34 @@ def filter_pc_exclusive_targets(targets, include_censor_cloud=True):
 # Spine 4.1 / 4.2 二进制 .skel 动画无损提升与 AnimationReferenceAsset 同步
 # ---------------------------------------------------------------------------
 
-def _encode_skel_name(name):
-    encoded = name.encode("utf-8")
-    length = len(encoded) + 1
-    prefix = bytearray()
-    while length >= 128:
-        prefix.append((length & 127) | 128)
-        length >>= 7
-    prefix.append(length)
-    return bytes(prefix) + encoded
-
-
 def patch_skel_v3_animations(raw):
-    """Promote an actual animation-table entry, leaving every payload byte intact."""
-    spans = animation_name_spans(raw)
-    counts = Counter(name for name, _, _ in spans)
-    used = set(counts)
+    """Copy _v3 payloads to existing lower-tier animations without changing names."""
+    spans = animation_record_spans(raw)
+    counts = Counter(name for name, _, _, _ in spans)
+    view = memoryview(raw)
     promoted = {}
-    renamed = {}
-    for name, _, _ in spans:
-        if not name.endswith("_v3"):
+    replacements = {}
+    for name, _, name_end, anim_end in spans:
+        if not name.endswith("_v3") or counts[name] != 1:
             continue
         base = name[:-3]
-        if counts[name] != 1 or counts[base] != 1 or name in renamed or base in renamed:
-            continue
-        backup = next((f"{base}_v{ch}" for ch in _FALLBACK_SUFFIX_CHARS
-                       if f"{base}_v{ch}" not in used), None)
-        if backup is None:
-            raise ValueError(f"Unable to allocate backup animation name for {base!r}")
-        used.add(backup)
-        renamed[base], renamed[name] = backup, base
-        promoted[name] = base
+        v3_payload = view[name_end:anim_end]
+        for suffix in _PROMOTION_SUFFIXES:
+            target = base + suffix
+            if counts[target] == 1:
+                replacements[target] = v3_payload
+                promoted[target] = name
 
-    if not renamed:
+    if not promoted:
         return raw, {}
     output = bytearray()
     cursor = 0
-    for name, start, end in spans:
-        if name in renamed:
-            output.extend(raw[cursor:start])
-            output.extend(_encode_skel_name(renamed[name]))
-            cursor = end
-    output.extend(raw[cursor:])
-    if len(output) != len(raw):
-        raise AssertionError("Renaming Spine animations changed the total file size")
+    for name, _, name_end, anim_end in spans:
+        if name in replacements:
+            output.extend(view[cursor:name_end])
+            output.extend(replacements[name])
+            cursor = anim_end
+    output.extend(view[cursor:])
     return bytes(output), promoted
 
 
@@ -398,7 +380,7 @@ def patch_animation_reference_raw(raw, rewrite_map):
 # ---------------------------------------------------------------------------
 
 def _redirect_asset_bundle_container(env):
-    """将 AssetBundle.m_Container 中无后缀或 _v1 条目重定向至同包内的 _v3 条目。"""
+    """将 AssetBundle.m_Container 中无后缀、_v1 或 _v2 条目重定向至同包内的 _v3 条目。"""
     redirected = 0
     for obj in env.objects:
         if obj.type.name != "AssetBundle":
@@ -433,8 +415,8 @@ def _redirect_asset_bundle_container(env):
             low_key = key.lower()
             prefix, sep, ext = low_key.rpartition(".")
             stem_candidate = None
-            if sep and not prefix.endswith(("_v2", "_v3")):
-                if prefix.endswith("_v1"):
+            if sep and not prefix.endswith("_v3"):
+                if prefix.endswith(("_v1", "_v2")):
                     stem_candidate = (prefix[:-3], ext)
                 else:
                     stem_candidate = (prefix, ext)
@@ -456,7 +438,7 @@ def _redirect_asset_bundle_container(env):
 
 
 def _promote_same_bundle_textures_and_sprites(env):
-    """同包内存在 <stem>_v3 与 <stem> / <stem>_v1 的 Texture2D / Sprite 时，直接复用 _v3 的流指针/属性。"""
+    """同包的低档位 Texture2D / Sprite 直接复用 _v3 的流指针和属性。"""
     patched = 0
     for type_name in ("Texture2D", "Sprite"):
         objs_by_lower = {}
@@ -472,8 +454,8 @@ def _promote_same_bundle_textures_and_sprites(env):
             if not low_name.endswith("_v3"):
                 continue
             stem = low_name[:-3]
-            for target_low in (stem, f"{stem}_v1"):
-                target_entry = objs_by_lower.get(target_low)
+            for suffix in _PROMOTION_SUFFIXES:
+                target_entry = objs_by_lower.get(stem + suffix)
                 if not target_entry:
                     continue
                 base_obj, base_tt = target_entry
@@ -485,7 +467,7 @@ def _promote_same_bundle_textures_and_sprites(env):
 
 
 def _clear_censor_clouds_and_patch_skels(env):
-    """先识别 _v3 动画引用，再选择保留或提升 .skel 动画名，并清空 CensorCloud。"""
+    """提升 .skel 动画内容和动画引用，并清空 CensorCloud。"""
     skel_patched = 0
     cloud_cleared = 0
     all_promoted = {}
@@ -504,8 +486,8 @@ def _clear_censor_clouds_and_patch_skels(env):
         if m_name.endswith("_v3"):
             base = m_name[:-3]
             if base:
-                v3_ref_upgrades[base] = m_name
-                v3_ref_upgrades[f"{base}_v1"] = m_name
+                for suffix in _PROMOTION_SUFFIXES:
+                    v3_ref_upgrades[base + suffix] = m_name
 
     for obj in env.objects:
         if obj.type.name != "TextAsset":
@@ -513,13 +495,12 @@ def _clear_censor_clouds_and_patch_skels(env):
         data = obj.read()
         name = getattr(data, "m_Name", "") or ""
         script = getattr(data, "m_Script", None)
-        if not isinstance(script, str) or not script:
+        if not isinstance(script, (str, bytes)) or not script:
             continue
 
-        raw = script.encode("utf-8", "surrogateescape")
+        raw = script.encode("utf-8", "surrogateescape") if isinstance(script, str) else script
 
-        # _v3 过场 prefab / 控制器依赖原始动画名，只有直接加载的骨骼包才重命名。
-        if not v3_ref_upgrades and (
+        if (
             name.lower().endswith((".skel", ".skel.bytes")) or (
                 len(raw) >= 32 and (b"4.2" in raw[8:20] or b"4.1" in raw[8:20])
             )
@@ -555,7 +536,7 @@ def _clear_censor_clouds_and_patch_skels(env):
                 cloud_cleared += 1
 
     anim_ref_patched = 0
-    rewrite_map = v3_ref_upgrades if v3_ref_upgrades else all_promoted
+    rewrite_map = {**all_promoted, **v3_ref_upgrades}
     for obj, raw_mb in animation_refs:
         patched_mb = patch_animation_reference_raw(raw_mb, rewrite_map)
         if patched_mb is not None:

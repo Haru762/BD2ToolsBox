@@ -10,17 +10,23 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import zlib
 
 from PIL import Image
 
 PYTHON_DIR = Path(__file__).resolve().parents[1] / "app/src/main/python"
-sys.path[:0] = [str(PYTHON_DIR), str(PYTHON_DIR / "vendor")]
+sys.path[:0] = [str(PYTHON_DIR), str(PYTHON_DIR / "vendor"),
+                str(PYTHON_DIR.parents[1] / "androidTest/assets/engine")]
 
 from repacker import repacker
-from repacker.json_to_skel import json_to_skel, write_skeleton_data_to_binary
+from repacker.json_to_skel import (
+    json_to_skel, skel_to_dict, transcode_skel, transcode_skel_bytes, write_skeleton_data_to_binary,
+)
 import spine_merger
+from text_asset_bundle import build_bundle
 from utils.atlas_operations import _shift_bounds, parse_atlas_file
-from utils.spine_binary import animation_name_spans, spine_binary_version
+from utils.image_operations import open_image_rgba_or_repair
+from utils.spine_binary import _SkeletonLayout, animation_name_spans, spine_binary_version
 
 
 ATLAS = """Hero.PNG
@@ -41,56 +47,105 @@ back
 """
 
 
-class SpineBinaryWriterTest(unittest.TestCase):
-    def document(self, version):
-        return {
-            "skeleton": {"spine": version, "hash": None},
-            "bones": [{"name": "root"}, {"name": "arm", "parent": "root"}],
-            "slots": [{"name": "slot", "bone": "root", "attachment": "mesh",
-                       "dark": "112233"}],
-            "ik": [{"name": "arm", "target": "root", "bones": ["arm"], "mix": 0.5}],
-            "path": [{"name": "path", "target": "slot", "bones": ["arm"], "rotation": 2}],
-            "transform": [{"name": "stretch", "target": "root", "bones": ["arm"],
-                           "shearY": 2, "mixRotate": 0.2}],
-            "skins": [
-                {"name": "default", "attachments": {"slot": {
-                    "mesh": {"type": "mesh", "hull": 3, "uvs": [0, 0, 1, 0, 1, 1],
-                             "triangles": [0, 1, 2], "vertices": [0, 0, 1, 0, 1, 1]},
+BEZIER = [0.25, -0.5, 0.75, 1.5]
+OFFSETS = {"rotation": -2, "x": 3, "y": -4, "scaleX": -0.5, "scaleY": 0.25, "shearY": 0.75}
+MIXES = {"mixRotate": 0.25, "mixX": 0.5, "mixY": 0, "mixScaleX": 0.75,
+         "mixScaleY": 0, "mixShearY": 0.125}
+PATH_MIXES = {key: MIXES[key] for key in ("mixRotate", "mixX", "mixY")}
+RAW_HASH = b"\xff\x00\xc0\x80\xde\xad\xbe\xef"
+
+
+def spine_document(version):
+    return {
+        "skeleton": {"spine": version, "x": -64, "y": 32, "width": 128, "height": 256},
+        "bones": [{"name": "root"}, {"name": "arm", "parent": "root", "length": 4.5,
+                                    "x": 2.25, "y": -1.5, "inherit": "onlyTranslation", "skin": True}],
+        "slots": [{"name": "slot", "bone": "arm", "attachment": "mesh", "dark": "112233",
+                   "color": "aabbccdd", "blend": "multiply"}, {"name": "fx", "bone": "root"}],
+        "ik": [{"name": "arm", "target": "root", "bones": ["arm"], "mix": 0.5,
+                "softness": 0.25, "bendPositive": False, "compress": True, "uniform": True}],
+        "path": [{"name": "path", "target": "fx", "bones": ["arm"], "rotation": 2,
+                  "order": 2, "positionMode": "fixed", "spacingMode": "proportional",
+                  "rotateMode": "chainscale", "position": 3.5, "spacing": 2, **PATH_MIXES}],
+        "transform": [{"name": "stretch", "target": "root", "bones": ["arm"], "order": 1,
+                       "skin": True, "local": True, "relative": True, **OFFSETS, **MIXES}],
+        "skins": [
+            {"name": "default", "attachments": {
+                "slot": {
+                    "mesh": {"type": "mesh", "name": "body", "path": "body-texture",
+                             "color": "aabbccdd", "hull": 3, "uvs": [0, 0, 1, 0, 1, 1],
+                             "triangles": [0, 1, 2], "vertices": [
+                                 2, 0, 0, 0, 0.75, 1, 0, 0, 0.25,
+                                 1, 1, 1, 0, 1, 1, 1, 1, 1, 1],
+                             "sequence": {"count": 3, "start": 2, "digits": 3, "setup": 1}},
                     "point": {"type": "point", "x": 1, "y": 2, "rotation": 3},
-                }}},
-                {"name": "variant", "attachments": {"slot": {
-                    "mesh": {"type": "linkedmesh", "skin": "default", "parent": "mesh",
-                             "sequence": {"count": 2}},
-                }}},
-            ],
-            "events": {"voice": {"audio": "voice.mp3", "int": -4, "string": "original"}},
-            "animations": {
-                "idle": {
-                    "bones": {"arm": {"scale": [{"x": 1, "curve": "stepped"}, {"time": 1, "x": 2}]}},
-                    "slots": {"slot": {"rgba2": [{"light": "11223344", "dark": "223344"}],
-                                       "attachment": [{"name": "mesh"}]}},
-                    "ik": {"arm": [{"curve": [0, 0, 1, 1, 0, 0, 1, 1]}, {"time": 1, "mix": 0.5}]},
-                    "transform": {"stretch": [{"mixRotate": 0.5}]},
-                    "path": {"path": {"position": [{"value": 0.1}]}},
-                    "attachments": {"default": {"slot": {"mesh": {"deform": [
-                        {"vertices": [0, 0, 1, 1], "curve": [0, 0, 1, 1]},
-                        {"time": 1, "vertices": [1, 1]},
-                    ]}}}},
-                    "drawOrder": [{"time": 1}],
-                    "events": [{"time": 0.2, "name": "voice", "string": "idle_v3"}],
+                    "clip": {"type": "clipping", "end": "fx", "vertexCount": 3,
+                             "vertices": [0, 0, 1, 0, 1, 1]},
+                    "box": {"type": "boundingbox", "vertexCount": 3, "vertices": [0, 0, 0, 1, 1, 0]},
                 },
-                "idle_v3": {},
+                "fx": {
+                    "spark": {"type": "region", "x": -1, "y": 2, "rotation": 4,
+                              "scaleX": 2, "scaleY": 0.5, "width": 64, "height": 32},
+                    "track": {"type": "path", "vertexCount": 3, "closed": True,
+                              "constantSpeed": False, "lengths": [3.5], "vertices": [0, 0, 1, 0, 1, 1]},
+                },
+            }},
+            {"name": "variant", "bones": ["arm"], "ik": ["arm"], "transform": ["stretch"], "path": ["path"],
+             "attachments": {"slot": {"mesh": {"type": "linkedmesh", "parent": "mesh",
+                                                "timelines": False, "sequence": {"count": 2}}}}},
+        ],
+        "events": {"voice": {"audio": "voice.mp3", "int": -129, "float": -1.5, "string": "original",
+                             "volume": 0.75, "balance": -0.5},
+                   "pulse": {"int": 3, "string": ""}},
+        "animations": {
+            "idle": {
+                "bones": {"arm": {"scale": [{"x": 1, "curve": "stepped"}, {"time": 1, "x": 2}],
+                                  "rotate": [{"value": -2, "curve": BEZIER}, {"time": 1, "value": 3}]}},
+                "slots": {"slot": {
+                    "rgba2": [{"light": "11223344", "dark": "223344", "curve": BEZIER * 7},
+                              {"time": 1, "light": "aabbccdd", "dark": "010203"}],
+                    "alpha": [{"value": 128 / 255}],
+                    "attachment": [{"name": "mesh"}, {"time": 1}],
+                }},
+                "ik": {"arm": [{"curve": BEZIER * 2, "softness": 1, "bendPositive": False},
+                               {"time": 1, "mix": 0, "curve": "stepped", "stretch": True},
+                               {"time": 2, "mix": 0.5, "compress": True}]},
+                "transform": {"stretch": [{"curve": BEZIER * 6, **MIXES}, {"time": 1, "mixX": 0.25}]},
+                "path": {"path": {"position": [{"value": 0.125}], "spacing": [{"value": 2}],
+                                  "mix": [{"curve": "stepped", **PATH_MIXES}, {"time": 1}]}},
+                "attachments": {
+                    "default": {"slot": {"mesh": {
+                        "deform": [{"offset": 2, "vertices": [0, 0, 1, 1], "curve": BEZIER},
+                                   {"time": 1, "curve": "stepped"}, {"time": 2, "vertices": [1, 1]}],
+                        "sequence": [{"mode": "pingpongreverse", "index": 2, "delay": 0.125},
+                                     {"time": 1, "mode": "hold"}],
+                    }}},
+                    "variant": {"slot": {"mesh": {"sequence": [{"mode": "once", "index": 1}]}}},
+                },
+                "drawOrder": [{"time": 1, "offsets": [{"slot": "fx", "offset": -1}]}],
+                "events": [{"time": 0.25, "name": "voice", "string": "idle_v3", "int": -257,
+                            "volume": 0.5, "balance": -0.25}, {"time": 0.5, "name": "voice"},
+                           {"time": 0.75, "name": "pulse", "string": ""}],
             },
-        }
+            "idle_v3": {},
+        },
+    }
+
+
+class SpineBinaryWriterTest(unittest.TestCase):
 
     def test_41_and_42_emit_complete_records(self):
         for version in ("4.1.24", "4.2.43"):
-            doc = self.document(version)
+            doc = spine_document(version)
             if version == "4.2.43":
-                doc["physics"] = [{"name": "spring", "bone": "arm", "mass": 0.5, "mix": 0.8}]
+                doc["skeleton"]["referenceScale"] = 50
+                doc["physics"] = [{"name": "spring", "bone": "arm", "mass": 0.5, "mix": 0.75,
+                                   "x": 1, "shearX": 0.25, "limit": 25, "fps": 30,
+                                   "massGlobal": True, "mixGlobal": True}]
+                doc["skins"][1]["physics"] = ["spring"]
                 doc["animations"]["idle"]["physics"] = {
-                    "spring": {"mix": [{"value": 0.8}, {"time": 1, "value": 0.2}],
-                               "reset": [{"time": 2}]}
+                    "spring": {"mix": [{"value": 0.75}, {"time": 1, "value": 0.25}]},
+                    "": {"reset": [{"time": 2}]},
                 }
                 doc["animations"]["idle"]["bones"]["arm"]["inherit"] = [{"inherit": "onlyTranslation"}]
             with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
@@ -105,11 +160,106 @@ class SpineBinaryWriterTest(unittest.TestCase):
                 nonessential = 8 + 1 + len(version) + (20 if version.startswith("4.2") else 16)
                 self.assertEqual(0, raw[nonessential])
                 self.assertNotEqual(0, raw[nonessential + 1])  # nonempty string table
+                parsed = skel_to_dict(raw)
+                self.assertEqual(parsed, skel_to_dict(transcode_skel_bytes(raw, version)))
+                if version == "4.2.43":
+                    self.assertEqual(50, parsed["skeleton"]["referenceScale"])
+                    self.assertEqual(0.5, parsed["physics"][0]["mass"])
+                    self.assertEqual(["spring"], parsed["skins"][1]["physics"])
+                    idle = parsed["animations"]["idle"]
+                    self.assertEqual({"reset": [{"time": 2}]}, idle["physics"][""])
+                    self.assertEqual([{"time": 0, "inherit": "onlytranslation"}],
+                                     idle["bones"]["arm"]["inherit"])
+                    with self.assertRaisesRegex(ValueError, "Physics constraints require"):
+                        transcode_skel_bytes(raw, "4.1.24")
+
+    def test_transcodes_rich_binary_skeleton_in_both_directions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original, downgraded = Path(tmp) / "source.skel", Path(tmp) / "downgraded.skel"
+            doc = spine_document("4.1.24")
+            doc["skeleton"]["_raw_hash"] = RAW_HASH
+            write_skeleton_data_to_binary(doc, original)
+            raw = original.read_bytes()
+            upgraded = transcode_skel_bytes(raw, "4.2.43")
+            self.assertEqual("4.2.43", spine_binary_version(upgraded))
+            self.assertEqual(RAW_HASH, raw[:8])
+            self.assertEqual(RAW_HASH, upgraded[:8])
+
+            layout = _SkeletonLayout(upgraded)
+            layout.animations()
+            for _ in range(layout.varint()):
+                layout.string()
+                layout.animation()
+            self.assertEqual(len(upgraded), layout.pos)
+
+            source = skel_to_dict(raw)
+            original.write_bytes(upgraded)
+            transcode_skel(original, downgraded, "4.1.24")
+            self.assertEqual(source, skel_to_dict(downgraded.read_bytes()))
+            source["skeleton"]["spine"] = "4.2.43"
+            self.assertEqual(source, skel_to_dict(upgraded))
+
+        self.assertEqual(["112233", None], [slot["dark"] for slot in source["slots"]])
+        self.assertEqual(OFFSETS | MIXES, {key: source["transform"][0][key] for key in OFFSETS | MIXES})
+        self.assertEqual(PATH_MIXES, {key: source["path"][0][key] for key in PATH_MIXES})
+        mesh = source["skins"][0]["attachments"]["slot"]["mesh"]
+        self.assertEqual([0, 1, 2], mesh["triangles"])
+        self.assertEqual(doc["skins"][0]["attachments"]["slot"]["mesh"]["vertices"], mesh["vertices"])
+        self.assertEqual("default", source["skins"][1]["attachments"]["slot"]["mesh"]["skin"])
+        self.assertEqual(doc["events"]["voice"], source["events"]["voice"])
+        anim = source["animations"]["idle"]
+        self.assertEqual(BEZIER, anim["bones"]["arm"]["rotate"][0]["curve"])
+        self.assertNotIn("curve", anim["bones"]["arm"]["rotate"][1])
+        self.assertEqual(BEZIER * 2, anim["ik"]["arm"][0]["curve"])
+        self.assertEqual("stepped", anim["ik"]["arm"][1]["curve"])
+        self.assertEqual({"time": 0, "curve": BEZIER * 6, **MIXES}, anim["transform"]["stretch"][0])
+        self.assertEqual({"time": 0, "curve": "stepped", **PATH_MIXES}, anim["path"]["path"]["mix"][0])
+        attach = anim["attachments"]["default"]["slot"]["mesh"]
+        self.assertEqual({"time": 0, "offset": 2, "vertices": [0, 0, 1, 1], "curve": BEZIER},
+                         attach["deform"][0])
+        self.assertEqual({"time": 1, "curve": "stepped"}, attach["deform"][1])
+        self.assertEqual({"time": 0, "mode": "pingpongreverse", "index": 2, "delay": 0.125},
+                         attach["sequence"][0])
+        self.assertEqual(doc["animations"]["idle"]["drawOrder"], anim["drawOrder"])
+        self.assertEqual([-257, -129, 3], [frame["int"] for frame in anim["events"]])
+        self.assertEqual(["idle_v3", None, ""], [frame["string"] for frame in anim["events"]])
+        self.assertEqual((0.5, -0.25), (anim["events"][0]["volume"], anim["events"][0]["balance"]))
+
+    def test_empty_default_skin_does_not_shift_attachment_skin_indices(self):
+        doc = spine_document("4.1.24")
+        doc["skins"][0]["name"] = "body"
+        doc["skins"][1]["attachments"]["slot"]["mesh"]["skin"] = "body"
+        doc["skins"].insert(0, {"name": "default", "attachments": {}})
+        attachments = doc["animations"]["idle"]["attachments"]
+        attachments["body"] = attachments.pop("default")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "source.skel"
+            write_skeleton_data_to_binary(doc, path)
+            raw = path.read_bytes()
+        converted = skel_to_dict(transcode_skel_bytes(raw, "4.2.43"))
+        self.assertEqual(["body", "variant"], [skin["name"] for skin in converted["skins"]])
+        self.assertEqual("body", converted["skins"][1]["attachments"]["slot"]["mesh"]["skin"])
+        self.assertEqual(skel_to_dict(raw)["animations"], converted["animations"])
+
+    def test_transcodes_mesh_triangle_indices_that_need_multibyte_varints(self):
+        doc = spine_document("4.1.24")
+        count = 130
+        triangles = [index for i in range(1, count - 1) for index in (0, i, i + 1)]
+        mesh = doc["skins"][0]["attachments"]["slot"]["mesh"]
+        mesh.update(hull=count, triangles=triangles, vertices=[0, 0] * count, uvs=[0, 0] * count)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mesh.skel"
+            write_skeleton_data_to_binary(doc, path)
+            raw = path.read_bytes()
+        upgraded = transcode_skel_bytes(raw, "4.2.43")
+        converted_mesh = skel_to_dict(upgraded)["skins"][0]["attachments"]["slot"]["mesh"]
+        self.assertEqual(triangles, converted_mesh["triangles"])
+        self.assertEqual(skel_to_dict(raw), skel_to_dict(transcode_skel_bytes(upgraded, "4.1.24")))
 
     def test_bad_json_metadata_or_timeline_leaves_previous_output_intact(self):
         docs = [None, {}, {"skeleton": None}, {"skeleton": {}},
                 {"skeleton": {"spine": None}}, {"skeleton": {"spine": "4.20.43"}}]
-        doc = self.document("4.2.43")
+        doc = spine_document("4.2.43")
         doc["animations"]["idle"]["bones"]["arm"]["scale"][0]["curve"] = [1, 2, 3]
         docs.append(doc)
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,6 +270,58 @@ class SpineBinaryWriterTest(unittest.TestCase):
                     write_skeleton_data_to_binary(data, out)
                 self.assertEqual(b"previous", out.read_bytes())
                 self.assertEqual(["test.skel"], [p.name for p in Path(tmp).iterdir()])
+
+
+def scrub_png_metadata(raw, kind=b"tEXt"):
+    payload = {
+        b"tEXt": b"Author\0hidden",
+        b"zTXt": b"Author\0\0" + zlib.compress(b"hidden"),
+        b"iTXt": b"Author\0\0\0\0\0hidden",
+    }[kind]
+    crc = zlib.crc32(kind + payload)
+    chunk = struct.pack(">I4s", len(payload), kind) + b"\xff" * len(payload) + struct.pack(">I", crc)
+    after_ihdr = 8 + 12 + 13
+    return raw[:after_ihdr] + chunk + raw[after_ihdr:]
+
+
+def corrupt_idat_crc(raw):
+    chunk = raw.index(b"IDAT")
+    length, = struct.unpack_from(">I", raw, chunk - 4)
+    crc = chunk + 4 + length
+    return raw[:crc] + bytes([raw[crc] ^ 1]) + raw[crc + 1:]
+
+
+def corrupt_idat_payload(raw):
+    chunk = raw.index(b"IDAT")
+    length, = struct.unpack_from(">I", raw, chunk - 4)
+    data = b"IDAT" + bytes(length)
+    return raw[:chunk] + data + struct.pack(">I", zlib.crc32(data)) + raw[chunk + len(data) + 4:]
+
+
+def save_scrubbed_png(path, size, color):
+    with Image.new("RGBA", size, color) as image:
+        image.save(path)
+    path.write_bytes(scrub_png_metadata(path.read_bytes()))
+
+
+class PngRepairTest(unittest.TestCase):
+    def test_repair_preserves_transparency_for_all_png_text_chunk_types(self):
+        with tempfile.TemporaryDirectory() as tmp, io.BytesIO() as buffer:
+            with Image.new("P", (1, 1)) as image:
+                image.putpalette([1, 2, 3] * 256)
+                image.save(buffer, format="PNG", transparency=b"\x7f")
+            normal = buffer.getvalue()
+            path = Path(tmp) / "mod.png"
+            for kind in (b"tEXt", b"zTXt", b"iTXt"):
+                with self.subTest(kind=kind):
+                    raw = scrub_png_metadata(normal, kind)
+                    path.write_bytes(raw)
+                    with self.assertRaises((OSError, SyntaxError)), Image.open(path) as image:
+                        image.load()
+                    with open_image_rgba_or_repair(path) as image:
+                        self.assertEqual("RGBA", image.mode)
+                        self.assertEqual((1, 2, 3, 127), image.getpixel((0, 0)))
+                    self.assertEqual(raw, path.read_bytes())
 
 
 class AtlasMergeTest(unittest.TestCase):
@@ -145,7 +347,7 @@ class AtlasMergeTest(unittest.TestCase):
                 atlas.write_text(ATLAS, encoding="utf-8")
                 # Create the numbered file first and vary file/atlas case.
                 Image.new("RGBA", (3, 2), "blue").save(root / "HERO_2.PNG")
-                Image.new("RGBA", (2, 2), "red").save(root / "hero.png")
+                save_scrubbed_png(root / "hero.png", (2, 2), "red")
                 result = merge(tmp, lambda _: None)
                 self.assertTrue(result is None or result.startswith("Successfully"), result)
                 new_pages, error = parse_atlas_file(atlas)
@@ -188,10 +390,10 @@ class RepackTest(unittest.TestCase):
         self.base = SimpleNamespace(objects=[], file=SimpleNamespace(save=mock.Mock(
             side_effect=lambda stream, **_: stream.write(bundle_bytes()))))
 
-    def repack(self, astc=False):
+    def repack(self, astc=False, report=None):
         with mock.patch.object(repacker.UnityPy, "load", return_value=self.base):
             with contextlib.redirect_stdout(io.StringIO()):
-                return repacker.repack_bundle("unused", self.mod, str(self.out), astc)
+                return repacker.repack_bundle("unused", self.mod, str(self.out), astc, report)
 
     def test_repack_bridges_cutscene_compound_names_and_uses_original_binary_version(self):
         for version in ("4.2.43", "4.1.24"):
@@ -211,6 +413,106 @@ class RepackTest(unittest.TestCase):
                                  atlas.data.m_Script)
                 self.assertEqual(bundle_bytes(), self.out.read_bytes())
                 texture.data.save.assert_called_once()
+
+    def test_repack_transcodes_binary_mod_in_a_serialized_42_bundle(self):
+        skel = self.mod / "Hero.skel"
+        doc = spine_document("4.1.24")
+        doc["skeleton"]["_raw_hash"] = RAW_HASH
+        write_skeleton_data_to_binary(doc, skel)
+        orig_skel = self.root / "original.skel"
+        write_skeleton_data_to_binary({"skeleton": {"spine": "4.2.43"}}, orig_skel)
+
+        original_bundle = self.root / "original.bundle"
+        env = repacker.UnityPy.load(build_bundle())
+        asset = next(iter(env.objects)).read()
+        asset.m_Name = "Cutscene_Hero.Skel.Bytes"
+        asset.m_Script = orig_skel.read_bytes().decode("utf-8", "surrogateescape")
+        asset.save()
+        original_bundle.write_bytes(env.file.save(packer="lz4"))
+        reports = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok, message = repacker.repack_bundle(str(original_bundle), self.mod, str(self.out), False,
+                                                 reports.append)
+        self.assertTrue(ok, message)
+        self.assertIn("Transcoded binary Spine 4.1.24 -> 4.2.43: Hero.skel", reports)
+        output = repacker.UnityPy.load(str(self.out))
+        text_asset = next(iter(output.objects)).read()
+        raw = text_asset.m_Script.encode("utf-8", "surrogateescape")
+        self.assertEqual("4.2.43", spine_binary_version(raw))
+        expected = skel_to_dict(skel.read_bytes())
+        expected["skeleton"]["spine"] = "4.2.43"
+        self.assertEqual(expected, skel_to_dict(raw))
+
+    def test_binary_transcoding_is_cached_by_target_version_and_skipped_within_family(self):
+        skel = self.mod / "hero.skel.bytes"
+        write_skeleton_data_to_binary(spine_document("4.1.24"), skel)
+        raw = skel.read_bytes()
+        versions = ["4.2.43", "4.2.43", "4.2.44", "4.1.23"]
+        for version in versions:
+            filename = self.root / f"{version}.skel"
+            write_skeleton_data_to_binary({"skeleton": {"spine": version}}, filename)
+            self.base.objects.append(FakeObject("TextAsset", "hero.skel.bytes", m_Script=filename.read_bytes()))
+        reports = []
+        with mock.patch.object(repacker, "transcode_skel_bytes", wraps=transcode_skel_bytes) as transcode:
+            ok, message = self.repack(report=reports.append)
+        self.assertTrue(ok, message)
+        self.assertEqual([mock.call(raw, "4.2.43"), mock.call(raw, "4.2.44")], transcode.call_args_list)
+        self.assertEqual(
+            ["Transcoded binary Spine 4.1.24 -> 4.2.43: hero.skel.bytes",
+             "Transcoded binary Spine 4.1.24 -> 4.2.44: hero.skel.bytes"],
+            [message for message in reports if message.startswith("Transcoded binary Spine")],
+        )
+        scripts = [obj.data.m_Script.encode("utf-8", "surrogateescape") for obj in self.base.objects]
+        self.assertEqual(["4.2.43", "4.2.43", "4.2.44", "4.1.24"], list(map(spine_binary_version, scripts)))
+        self.assertEqual(scripts[0], scripts[1])
+        self.assertEqual(raw, scripts[-1])
+
+    def test_repack_decodes_scrubbed_png_for_rgba_and_astc(self):
+        png = self.mod / "hero.png"
+        save_scrubbed_png(png, (2, 1), (1, 2, 3, 127))
+        raw = png.read_bytes()
+        pixels = b"\x01\x02\x03\x7f" * 2
+        for astc in (False, True):
+            with self.subTest(astc=astc):
+                texture = FakeObject("Texture2D", "hero")
+                self.base.objects = [texture]
+                with (mock.patch.object(repacker, "compress_image_astc", return_value=(b"astc", None)) as compress,
+                      mock.patch.object(repacker, "_write_rgba_texture",
+                                        wraps=repacker._write_rgba_texture) as write_rgba):
+                    ok, message = self.repack(astc=astc)
+                self.assertTrue(ok, message)
+                if astc:
+                    compress.assert_called_once_with(pixels, 2, 1, 4, 4)
+                    self.assertEqual(b"astc", texture.data.image_data)
+                    write_rgba.assert_not_called()
+                else:
+                    write_rgba.assert_called_once()
+                    self.assertEqual(pixels, texture.data.image.tobytes())
+                    compress.assert_not_called()
+                texture.data.save.assert_called_once()
+                self.assertEqual(bundle_bytes(), self.out.read_bytes())
+        self.assertEqual(raw, png.read_bytes())
+
+    def test_corrupt_idat_and_non_png_still_fail_without_publishing(self):
+        png = self.mod / "hero.png"
+        Image.new("RGBA", (1, 1), "red").save(png)
+        good = png.read_bytes()
+        bad_crc = corrupt_idat_crc(good)
+        bad_payload = corrupt_idat_payload(good)
+        self.base.objects = [FakeObject("Texture2D", "hero")]
+        self.out.write_bytes(b"previous")
+        for label, raw in (("non PNG", b"not an image"), ("bad IDAT CRC", bad_crc),
+                           ("bad IDAT CRC with scrubbed metadata", scrub_png_metadata(bad_crc)),
+                           ("bad IDAT payload with valid CRC", scrub_png_metadata(bad_payload))):
+            with self.subTest(label=label):
+                png.write_bytes(raw)
+                with self.assertRaises(OSError):
+                    open_image_rgba_or_repair(png)
+                ok, why = self.repack()
+                self.assertFalse(ok)
+                self.assertIn("RGBA replacement failed", why)
+                self.assertEqual(b"previous", self.out.read_bytes())
+        self.base.file.save.assert_not_called()
 
     def test_failure_in_each_phase_preserves_previous_output(self):
         self.out.write_bytes(b"previous bundle")
@@ -271,7 +573,7 @@ class RepackTest(unittest.TestCase):
             tex_dir = mod_dir / "textures"
             tex_dir.mkdir(parents=True)
             (mod_dir / f"{name}.modfile").touch()
-            Image.new("RGBA", (1, 1), color).save(tex_dir / "source.png")
+            save_scrubbed_png(tex_dir / "source.png", (1, 1), color)
             sprite = FakeObject("Sprite", name, m_RenderDataKey=(name, x))
             region = SimpleNamespace(texture=SimpleNamespace(deref=lambda: texture),
                                      textureRect=SimpleNamespace(x=x, y=0, width=1, height=1))

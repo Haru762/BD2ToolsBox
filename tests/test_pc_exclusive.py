@@ -23,6 +23,7 @@ import cdn_downloader
 import main_script
 import maintenance_info_pb2
 import pc_exclusive
+from utils.spine_binary import animation_record_spans
 
 
 class CdnVersionCacheTest(unittest.TestCase):
@@ -176,7 +177,7 @@ def _skel_str(s: str | None) -> bytes:
 
 def _build_minimal_skel(version: str, slot_attachment_names: list[str], anim_names: list[str],
                         nonessential: bool = False, records: bytes = b"",
-                        first_animation: bytes = b"") -> bytes:
+                        animation_payloads: dict[str, bytes] | None = None) -> bytes:
     """Constructs a clean synthetic Spine 4.1 / 4.2 binary .skel up through animations."""
     is_42 = version.startswith("4.2")
     buf = bytearray()
@@ -227,11 +228,21 @@ def _build_minimal_skel(version: str, slot_attachment_names: list[str], anim_nam
 
     # Animations section
     buf.extend(_uvarint(len(anim_names)))
-    for i, anim in enumerate(anim_names):
+    payloads = animation_payloads or {}
+    for anim in anim_names:
         buf.extend(_skel_str(anim))
         # Timeline allocation hint followed by the actual arrays.
-        buf.extend(first_animation if i == 0 and first_animation else bytes(10 if is_42 else 9))
+        buf.extend(payloads.get(anim, bytes(10 if is_42 else 9)))
     return bytes(buf)
+
+
+def _draw_order_animation(version: str, *times: float) -> bytes:
+    return (b"\x01" + bytes(7 if version.startswith("4.2") else 6)
+            + _uvarint(len(times)) + b"".join(struct.pack(">fB", time, 0) for time in times) + b"\x00")
+
+
+def _animation_payloads(raw: bytes) -> dict[str, bytes]:
+    return {name: raw[name_end:anim_end] for name, _, name_end, anim_end in animation_record_spans(raw)}
 
 
 def _unity_str(text: str) -> bytes:
@@ -283,45 +294,56 @@ class _FakeMonoBehaviour:
 
 class PcExclusiveEngineTest(unittest.TestCase):
 
-    def test_skel_42_promotes_v3_without_double_swap_or_header_corruption(self):
+    def test_skel_42_promotes_payloads_without_changing_names_or_header(self):
+        version = "4.2.43"
+        animations = ["idle", "idle_v1", "idle_v2", "idle_v3", "unrelated", "motion", "motion_v3"]
+        v3_payload = _draw_order_animation(version, 1, 2)
         raw = _build_minimal_skel(
-            version="4.2.43",
+            version=version,
             slot_attachment_names=["bra_v3", "bra"],
-            anim_names=["idle", "idle_v2", "idle_v3", "motion", "motion_v3"],
-            nonessential=False,
+            anim_names=animations,
+            animation_payloads={"idle": _draw_order_animation(version, 0.25),
+                                "idle_v2": _draw_order_animation(version, 0.5),
+                                "idle_v3": v3_payload, "unrelated": _draw_order_animation(version, 3)},
         )
         patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
-        self.assertEqual(len(raw), len(patched))
-        self.assertEqual({"idle_v3": "idle", "motion_v3": "motion"}, promoted)
+        self.assertGreater(len(patched), len(raw))
+        self.assertEqual({"idle": "idle_v3", "idle_v1": "idle_v3", "idle_v2": "idle_v3",
+                          "motion": "motion_v3"}, promoted)
+        offset = pc_exclusive.find_skel_animations_offset(raw)
+        self.assertEqual(raw[:offset], patched[:offset])
+        old, new = _animation_payloads(raw), _animation_payloads(patched)
+        self.assertEqual(animations, list(new))
+        for name in animations:
+            self.assertEqual(old[promoted.get(name, name)], new[name])
 
-        # Header bone/slot/string-table tokens before after_slots remain untouched
-        after_slots = pc_exclusive.find_skel_after_slots_offset(raw)
-        self.assertEqual(raw[:after_slots], patched[:after_slots])
-
-        # In animation tail: original "idle" became "idle_v0", and "idle_v3" became "idle"
-        tail = patched[after_slots:]
-        self.assertIn(_skel_str("idle_v0"), tail)
-        self.assertIn(_skel_str("idle"), tail)
-        self.assertNotIn(_skel_str("idle_v3"), tail)
-        self.assertIn(_skel_str("motion_v0"), tail)
-        self.assertIn(_skel_str("motion"), tail)
-        self.assertNotIn(_skel_str("motion_v3"), tail)
-
-    def test_skel_41_with_nonessential_fields_and_suffix_collision_avoidance(self):
-        # Pre-occupy "A_cut_v0" so backup suffix allocator picks "A_cut_v1" cleanly
+    def test_skel_41_promotes_v1_and_v2_even_without_base(self):
+        version = "4.1.24"
+        animations = ["A_cut_v0", "A_cut_v1", "A_cut_v2", "A_cut_v3"]
+        payload = _draw_order_animation(version, 1.5)
         raw = _build_minimal_skel(
-            version="4.1.24",
+            version=version,
             slot_attachment_names=["cape_v3"],
-            anim_names=["A_cut", "A_cut_v0", "A_cut_v3"],
+            anim_names=animations,
             nonessential=True,
+            animation_payloads={"A_cut_v3": payload},
         )
         patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
-        self.assertEqual(len(raw), len(patched))
-        self.assertEqual({"A_cut_v3": "A_cut"}, promoted)
-        tail = patched[pc_exclusive.find_skel_after_slots_offset(patched):]
-        self.assertIn(_skel_str("A_cut_v1"), tail)
-        self.assertIn(_skel_str("A_cut"), tail)
-        self.assertNotIn(_skel_str("A_cut_v3"), tail)
+        self.assertEqual({"A_cut_v1": "A_cut_v3", "A_cut_v2": "A_cut_v3"}, promoted)
+        new = _animation_payloads(patched)
+        self.assertEqual(animations, list(new))
+        self.assertEqual([bytes(9), payload, payload, payload], list(new.values()))
+
+    def test_skel_skips_ambiguous_source_or_target_names(self):
+        version = "4.2.43"
+        names = ["idle", "idle", "idle_v2", "idle_v3", "motion_v2", "motion_v3", "motion_v3"]
+        idle = _draw_order_animation(version, 1, 2)
+        raw = _build_minimal_skel(version, [], names, animation_payloads={"idle_v3": idle})
+        patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
+        self.assertEqual({"idle_v2": "idle_v3"}, promoted)
+        self.assertEqual(names, [name for name, _, _, _ in animation_record_spans(patched)])
+        self.assertEqual([bytes(10), bytes(10), idle, idle, bytes(10), bytes(10), bytes(10)],
+                         [patched[end:anim_end] for _, _, end, anim_end in animation_record_spans(patched)])
 
     def test_skel_without_v3_animations_is_noop_even_if_header_has_v3_strings(self):
         raw = _build_minimal_skel(
@@ -353,24 +375,23 @@ class PcExclusiveEngineTest(unittest.TestCase):
             skin += b"\x01\x00" + bytes(5 if is_42 else 4)
             event = (b"\x01" + (_skel_str("idle_v3") if is_42 else b"\x02")
                      + bytes(5) + _skel_str("idle") + _skel_str("event.ogg") + bytes(8))
-            # The first animation has an event with a value that looks like its name.
+            # The v3 animation has an event with a value that looks like its name.
             timeline = b"\x01" + bytes(8 if is_42 else 7) + b"\x01" + bytes(10)
             timeline += (b"" if is_42 else b"\x01") + _skel_str("idle_v3") + bytes(8)
             raw = _build_minimal_skel(version, ["region", "idle_v3"], ["idle", "idle_v3"], True,
                                       ik + transform + path + physics + default + skin + event,
-                                      timeline)
+                                      {"idle_v3": timeline})
             with self.subTest(version=version):
                 offset = pc_exclusive.find_skel_animations_offset(raw)
                 self.assertEqual(raw[offset:offset + 1 + len(_skel_str("idle"))],
                                  b"\x02" + _skel_str("idle"))
                 patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
-                self.assertEqual({"idle_v3": "idle"}, promoted)
+                self.assertEqual({"idle": "idle_v3"}, promoted)
                 self.assertEqual(raw[:offset], patched[:offset])
                 self.assertEqual([name for name, _, _ in pc_exclusive.animation_name_spans(patched)],
-                                 ["idle_v0", "idle"])
+                                 ["idle", "idle_v3"])
                 self.assertEqual(patched[offset:],
-                                 b"\x02" + _skel_str("idle_v0") + timeline + _skel_str("idle")
-                                 + bytes(10 if is_42 else 9))
+                                 b"\x02" + _skel_str("idle") + timeline + _skel_str("idle_v3") + timeline)
                 with self.assertRaises(ValueError):
                     pc_exclusive.patch_skel_v3_animations(raw[:-1])
 
@@ -378,32 +399,31 @@ class PcExclusiveEngineTest(unittest.TestCase):
         base = "caf\u00e9" * 25
         raw = _build_minimal_skel("4.2.43", [], [base, base + "_v3"])
         patched, promoted = pc_exclusive.patch_skel_v3_animations(raw)
-        self.assertEqual({base + "_v3": base}, promoted)
-        self.assertEqual(len(raw), len(patched))
-        self.assertEqual([base + "_v0", base],
-                         [name for name, _, _ in pc_exclusive.animation_name_spans(patched)])
+        self.assertEqual({base: base + "_v3"}, promoted)
+        self.assertEqual(raw, patched)
 
     def test_animation_reference_asset_rewrites_target_animation_keeping_asset_name(self):
-        raw_mb = _build_animation_reference("A_cut_v3")
+        raw_mb = _build_animation_reference("A_cut_v2")
 
-        patched = pc_exclusive.patch_animation_reference_raw(raw_mb, {"A_cut_v3": "A_cut"})
+        patched = pc_exclusive.patch_animation_reference_raw(raw_mb, {"A_cut_v2": "A_cut_v3"})
         self.assertIsNotNone(patched)
         parsed_name, after_name = pc_exclusive._read_aligned_unity_str(patched, 28)
         parsed_anim, end_pos = pc_exclusive._read_aligned_unity_str(patched, after_name + 12)
-        self.assertEqual("A_cut_v3", parsed_name)
-        self.assertEqual("A_cut", parsed_anim)
+        self.assertEqual("A_cut_v2", parsed_name)
+        self.assertEqual("A_cut_v3", parsed_anim)
         self.assertEqual(len(patched), end_pos)
 
         # Unrelated MonoBehaviour must return None
         self.assertIsNone(pc_exclusive.patch_animation_reference_raw(raw_mb, {"other_v3": "other"}))
 
-    def test_animation_reference_parser_validates_layout_and_upgrades_base_and_v1_names(self):
+    def test_animation_reference_parser_validates_layout_and_upgrades_all_lower_tiers(self):
         cases = (
             ("loop", "loop_v3"),
             ("loop_B", "loop_B_v3"),
             ("A_cut", "A_cut_v3"),
             ("x", "x_v3"),
             ("loop_v1", "loop_v3"),
+            ("loop_v2", "loop_v3"),
         )
         rewrite_map = dict(cases)
         for m_name, target in cases:
@@ -453,73 +473,65 @@ class PcExclusiveEngineTest(unittest.TestCase):
         self.assertEqual(("loop", "loop"), _read_animation_reference_names(raw))
         self.assertIsNone(pc_exclusive.patch_animation_reference_raw(raw, {"loop": "loop"}))
 
-    def test_cutscene_skeleton_bundle_preserves_skel_and_upgrades_base_references(self):
+    def test_cutscene_bundle_promotes_skel_payloads_and_animation_references_together(self):
         animations = [
             "A_cut", "A_cut_v3", "B_cut", "B_cut_v3",
-            "loop", "loop_v3", "loop_1", "loop_1_v3",
+            "loop", "loop_v1", "loop_v2", "loop_v3", "loop_1", "loop_1_v3",
             "loop_2", "loop_2_v3", "loop_B", "loop_B_v3",
-            "cut_B_body", "cut_B_body_v3", "rail",
+            "cut_B_body", "cut_B_body_v3", "motion_v2", "motion_v3", "rail",
         ]
-        raw_skel = _build_minimal_skel("4.2.43", [], animations)
+        version = "4.2.43"
+        raw_skel = _build_minimal_skel(
+            version, [], animations, animation_payloads={
+                "loop_v3": _draw_order_animation(version, 0.75, 1.25),
+                "motion_v3": _draw_order_animation(version, 0.5),
+            },
+        )
         skel = _FakeTextAsset("cutscene_char003502.skel", raw_skel)
         cloud_json = _FakeTextAsset(
             "cutscene_char003502_clouds",
             b'{"skeletonName":"cutscene_char003502","clouds":[{"name":"cloud"}]}',
         )
         ref_names = (
-            "A_cut", "A_cut_v3", "B_cut", "B_cut_v3",
-            "loop", "loop_v1", "loop_v3", "loop_1", "loop_1_v3",
-            "loop_2", "loop_2_v3", "loop_B", "loop_B_v3",
-            "cut_B_body", "cut_B_body_v3", "rail",
+            "A_cut_v2", "A_cut_v3",  # Only an AnimationReferenceAsset pair.
+            "loop", "loop_v1", "loop_v2", "loop_v3", "motion_v2", "rail",
         )
         refs = {name: _FakeMonoBehaviour(_build_animation_reference(name)) for name in ref_names}
-        text_objects = [SimpleNamespace(type=SimpleNamespace(name="TextAsset"), read=asset.read)
-                        for asset in (skel, cloud_json)]
-        mono_objects = [
-            SimpleNamespace(type=SimpleNamespace(name="MonoBehaviour"),
-                            get_raw_data=ref.get_raw_data, set_raw_data=ref.set_raw_data)
-            for ref in refs.values()
-        ]
-        env = SimpleNamespace(objects=text_objects + mono_objects)
-
-        with mock.patch.object(pc_exclusive, "patch_skel_v3_animations") as patch_skel:
-            skel_count, ref_count, cloud_count = pc_exclusive._clear_censor_clouds_and_patch_skels(env)
-
-        patch_skel.assert_not_called()
-        self.assertEqual(raw_skel, skel.m_Script.encode("utf-8", "surrogateescape"))
-        self.assertEqual(0, skel.save_count)
-        skel_tail = raw_skel[pc_exclusive.find_skel_animations_offset(raw_skel):]
-        for name in (
-            "loop_v3", "loop_1_v3", "loop_2_v3", "loop_B_v3",
-            "cut_B_body_v3", "A_cut_v3", "B_cut_v3",
-        ):
-            self.assertIn(_skel_str(name), skel_tail)
+        env = SimpleNamespace(objects=[skel, cloud_json, *refs.values()])
+        skel_count, ref_count, cloud_count = pc_exclusive._clear_censor_clouds_and_patch_skels(env)
+        patched_skel = skel.m_Script.encode("utf-8", "surrogateescape")
+        self.assertEqual(1, skel.save_count)
+        offset = pc_exclusive.find_skel_animations_offset(raw_skel)
+        self.assertEqual(raw_skel[:offset], patched_skel[:offset])
+        old, new = _animation_payloads(raw_skel), _animation_payloads(patched_skel)
+        self.assertEqual(animations, list(new))
+        for target, source in (("loop", "loop_v3"), ("loop_v1", "loop_v3"),
+                               ("loop_v2", "loop_v3"), ("motion_v2", "motion_v3")):
+            self.assertNotEqual(old[target], new[target])
+            self.assertEqual(old[source], new[target])
+        for name in animations:
+            if name.endswith("_v3"):
+                self.assertEqual(old[name], new[name])
 
         upgraded = {
-            "A_cut": "A_cut_v3",
-            "B_cut": "B_cut_v3",
+            "A_cut_v2": "A_cut_v3",
             "loop": "loop_v3",
             "loop_v1": "loop_v3",
-            "loop_1": "loop_1_v3",
-            "loop_2": "loop_2_v3",
-            "loop_B": "loop_B_v3",
-            "cut_B_body": "cut_B_body_v3",
+            "loop_v2": "loop_v3",
+            "motion_v2": "motion_v3",  # From the skeleton promotion, no _v3 ref asset.
         }
         for name, target in upgraded.items():
             with self.subTest(reference=name):
                 self.assertEqual((name, target), _read_animation_reference_names(refs[name].raw))
 
-        untouched = (
-            "A_cut_v3", "B_cut_v3", "loop_v3", "loop_1_v3",
-            "loop_2_v3", "loop_B_v3", "cut_B_body_v3", "rail",
-        )
+        untouched = ("A_cut_v3", "loop_v3", "rail")
         for name in untouched:
             with self.subTest(reference=name):
                 parsed = pc_exclusive.parse_animation_reference_raw(refs[name].raw)
                 self.assertEqual((name, name), parsed[:2])
                 self.assertEqual(0, refs[name].save_count)
 
-        self.assertEqual((0, len(upgraded), 1), (skel_count, ref_count, cloud_count))
+        self.assertEqual((10, len(upgraded), 1), (skel_count, ref_count, cloud_count))
         for name in upgraded:
             self.assertEqual(1, refs[name].save_count)
         self.assertEqual(1, cloud_json.save_count)
@@ -530,22 +542,70 @@ class PcExclusiveEngineTest(unittest.TestCase):
         for asset_name in ("char003502.skel", "illust_dating12.skel"):
             with self.subTest(asset_name=asset_name):
                 raw_skel = _build_minimal_skel(
-                    "4.2.43", [], ["idle", "idle_v3", "motion", "motion_v3"]
+                    "4.2.43", [], ["idle", "idle_v2", "idle_v3", "motion", "motion_v3"]
                 )
                 skel = _FakeTextAsset(asset_name, raw_skel)
-                env = SimpleNamespace(objects=[
-                    SimpleNamespace(type=SimpleNamespace(name="TextAsset"), read=skel.read),
-                ])
+                env = SimpleNamespace(objects=[skel])
 
                 counts = pc_exclusive._clear_censor_clouds_and_patch_skels(env)
 
-                self.assertEqual((2, 0, 0), counts)
-                animations = [
-                    name for name, _, _ in pc_exclusive.animation_name_spans(
-                        skel.m_Script.encode("utf-8", "surrogateescape")
-                    )
-                ]
-                self.assertEqual(["idle_v0", "idle", "motion_v0", "motion"], animations)
+                self.assertEqual((3, 0, 0), counts)
+                self.assertEqual(1, skel.save_count)
+                self.assertEqual(raw_skel, skel.m_Script.encode("utf-8", "surrogateescape"))
+
+    def test_container_redirects_base_v1_and_v2_entries_to_v3_by_extension(self):
+        stems = [
+            ("CutScenes/Char003502/CutScene003502", "prefab"),
+            ("CutScenes/Char003502/Char003502", "playable"),
+            ("Battle/A_cut", "asset"),
+            ("GachaPickupGUI/pickup_char003502", "png"),
+        ]
+        container = []
+        expected = []
+        for stem, extension in stems:
+            v3_info = {"asset": {"m_FileID": 0, "m_PathID": len(container) + 3},
+                       "preloadIndex": 3, "preloadSize": 2}
+            for suffix in ("", "_v1", "_v2", "_V3"):
+                key = f"{stem}{suffix}.{extension}"
+                info = v3_info if suffix == "_V3" else {"asset": {"m_PathID": len(container)}}
+                container.append((key, info))
+                expected.append((key, v3_info))
+        unrelated = ("Battle/A_cut_v2.prefab", {"asset": {"m_PathID": 42}})
+        container.append(unrelated)
+        expected.append(unrelated)
+        bundle = SimpleNamespace(type=SimpleNamespace(name="AssetBundle"),
+                                 read_typetree=lambda: {"m_Container": container},
+                                 save_typetree=mock.Mock())
+
+        self.assertEqual(len(stems) * 3, pc_exclusive._redirect_asset_bundle_container(
+            SimpleNamespace(objects=[bundle])))
+        bundle.save_typetree.assert_called_once_with({"m_Container": expected})
+
+    def test_same_bundle_textures_and_sprites_promote_v2_and_keep_original_names(self):
+        stem = "pickup_char003502"
+        v3_fields = {
+            "Texture2D": {"m_StreamData": {"offset": 50, "size": 4, "path": "CAB-example.resS"},
+                          "m_Width": 32, "m_Height": 64},
+            "Sprite": {"m_RD": {"texture": {"m_FileID": 0, "m_PathID": 123}}},
+        }
+        objects = {}
+        for kind, fields in v3_fields.items():
+            for suffix in ("", "_v1", "_v2", "_v3"):
+                name = f"{stem}{suffix}"
+                tree = {"m_Name": name, **(fields if suffix == "_v3" else {})}
+                objects[kind, suffix] = SimpleNamespace(
+                    type=SimpleNamespace(name=kind), read_typetree=mock.Mock(return_value=tree),
+                    save_typetree=mock.Mock(),
+                )
+        env = SimpleNamespace(objects=list(objects.values()))
+
+        self.assertEqual(6, pc_exclusive._promote_same_bundle_textures_and_sprites(env))
+        for (kind, suffix), obj in objects.items():
+            with self.subTest(kind=kind, suffix=suffix):
+                if suffix == "_v3":
+                    obj.save_typetree.assert_not_called()
+                else:
+                    obj.save_typetree.assert_called_once_with({"m_Name": stem + suffix, **v3_fields[kind]})
 
     def test_catalog_parser_preserves_cutscene_and_skel_precedence_for_240_layout(self):
         # Verify segment-first matching on 2.40 CutScenes/Character/CharXXXXXX/... paths

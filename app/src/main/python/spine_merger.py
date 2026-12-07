@@ -14,6 +14,7 @@ import shutil
 from PIL import Image
 
 from utils.atlas_operations import _shift_bounds, page_header_lines, page_pma, parse_atlas_file
+from utils.image_operations import open_image_rgba_or_repair
 
 # 返回给上层的结论字符串（界面直接展示，保持原文）
 NO_ATLAS = "SKIPPING: No .atlas file found."
@@ -121,14 +122,14 @@ def run(mod_dir_path, progress_callback=print):
             continue
 
         first, second = sources
-        with Image.open(os.path.join(old_dir, first)) as img1, \
-                Image.open(os.path.join(old_dir, second)) as img2:
+        with open_image_rgba_or_repair(os.path.join(old_dir, first)) as img1, \
+                open_image_rgba_or_repair(os.path.join(old_dir, second)) as img2:
             w1, h1 = img1.size
             w2, h2 = img2.size
             size = w1 + w2, max(h1, h2)
             with Image.new('RGBA', size) as merged:
-                merged.paste(img1.convert('RGBA'), (0, 0))
-                merged.paste(img2.convert('RGBA'), (w1, 0))
+                merged.paste(img1, (0, 0))
+                merged.paste(img2, (w1, 0))
                 merged.save(out_path)
 
         p1, p2 = by_basename[first.lower()], by_basename[second.lower()]

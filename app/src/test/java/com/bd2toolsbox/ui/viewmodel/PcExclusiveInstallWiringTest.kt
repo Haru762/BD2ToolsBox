@@ -57,6 +57,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -69,6 +70,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -458,6 +460,94 @@ class PcExclusiveInstallWiringTest {
     }
 
     @Test
+    fun restoreProductSizeCollisionOnlyLooksPristineWithoutAnInstalledRecord() = runTest(dispatcher) {
+        val target = PcExclusiveTarget(
+            "cutscene_bundle", "hash", 302_265L, PcExclusiveCategory.CUTSCENE, "char003502", "Char003502_Skill_v3.playable",
+        )
+        val name = target.bundleName
+        val hash = target.bundleHash
+        val restored = temp.newFile("restore-product")
+        RandomAccessFile(restored, "rw").use { it.setLength(306_210L) }
+        val backups = BundleBackupRepository(context)
+        val provenance = BackupProvenance(
+            BaselineSource.RESTORE_PRODUCT,
+            catalogSize = target.sizeBytes,
+            anchoredInputSize = target.sizeBytes,
+        )
+        assertTrue(backups.saveBackup(name, hash, restored, provenance))
+        assertEquals(306_210L, backups.byteAnchoredBaseline(name, hash)?.size)
+
+        val uri = pcExclusiveUriFor(name)
+        assertEquals(LedgerWrite.Written, repo.put(InstalledModRecord(uri, "PC", uri, name, "HD", true, 1L)))
+        setField("cachedPcExclusiveCatalog", "HD" to PcExclusiveCatalogResult("v1", false, listOf(target)))
+        every { access.isAvailable() } returns true
+        val collision = mapOf(name to (hash to restored.length()))
+        coEvery { ShizukuManager.statGameBundles(listOf(name)) } returns collision
+        coEvery { ShizukuManager.listGameBundles() } returns collision
+        every { engine.getBundleMeta(any(), "HD", any()) } returns (mapOf(name to (target.sizeBytes to hash)) to false)
+
+        vm.openPcExclusiveDialog()
+        assertEquals(setOf(name), awaitPcExclusiveReady().activeInstalledBundles)
+        assertEquals(1, vm.pcExclusiveActiveCount.value)
+        vm.dismissPcExclusiveDialog()
+        assertEquals(listOf(name), scanModifiedBundles())
+
+        coEvery { ShizukuManager.listGameBundles() } returns mapOf(name to (hash to target.sizeBytes))
+        assertTrue("A reset to catalog size is pristine even with a ledger record", scanModifiedBundles().isEmpty())
+
+        assertEquals(LedgerWrite.Written, repo.remove(uri))
+        coEvery { ShizukuManager.listGameBundles() } returns collision
+        assertTrue(scanModifiedBundles().isEmpty())
+        vm.openPcExclusiveDialog()
+        val ready = awaitPcExclusiveReady()
+        assertEquals(0, vm.pcExclusiveActiveCount.value)
+        assertTrue(ready.conflictingTargets.isEmpty())
+        assertEquals(BundleCleanState.PRISTINE, field<Map<String, BundleCleanState>>("bundleCleanStates")[name])
+        coVerify(exactly = 1) { ShizukuManager.statGameBundles(listOf(name)) }
+    }
+
+    @Test
+    fun firstPcExclusiveRunAnchorsAndReusesRestoreBackupWithoutFullMetadata() = runTest(dispatcher) {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        mockkObject(InstallService.Companion)
+        every { InstallService.start(context, 1) } returns true
+        every { InstallService.update(context, any(), any(), any()) } just Runs
+        every { InstallService.stop(context) } just Runs
+        every { ShizukuManager.isAvailable() } returns false
+        val cache = temp.newFolder("cache")
+        every { context.cacheDir } returns cache
+        val cdn = File(temp.newFolder("cdn"), "pc_bundle/hash/__data").apply {
+            parentFile!!.mkdirs()
+            writeText("original")
+        }
+        val target = PcExclusiveTarget("pc_bundle", "hash", cdn.length(), PcExclusiveCategory.GACHA, "id", "asset")
+        every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returns
+            (true to PcExclusiveCatalogResult("v1", false, listOf(target)))
+        every { engine.downloadBundle("pc_bundle", "HD", any(), any(), any()) } returns (true to cdn.absolutePath)
+        every { engine.restoreBundle(cdn.absolutePath, any(), any()) } answers {
+            File(secondArg<String>()).writeText("restored original")
+            true to "restored"
+        }
+        every { engine.applyPcExclusiveBundle(any(), any(), any()) } returns (true to "NOOP")
+
+        vm.openTaskCenter()
+        vm.openPcExclusiveDialog()
+        awaitPcExclusiveReady()
+        vm.startInstallPcExclusive(context)
+        joinMove()
+        val backups = BundleBackupRepository(context)
+        assertTrue(backups.hasVerifiedBackup(target.bundleName, target.bundleHash, forRestore = false))
+
+        vm.openPcExclusiveDialog()
+        awaitPcExclusiveReady()
+        vm.startInstallPcExclusive(context)
+        joinMove()
+        verify(exactly = 1) { engine.downloadBundle("pc_bundle", "HD", any(), any(), any()) }
+        verify(exactly = 1) { engine.applyPcExclusiveBundle(File(cache, "pc_bundle/hash/__data").absolutePath, any(), any()) }
+    }
+
+    @Test
     fun dirtyReopenRelistsGameBundlesWithoutRefetchingCatalogOrMetadata() = runTest(dispatcher) {
         mockkStatic(PythonRuntime::class)
         every { PythonRuntime.ensureStarted(context) } just Runs
@@ -523,6 +613,14 @@ class PcExclusiveInstallWiringTest {
         }
         if (state is PcExclusivePlanState.Failed) throw AssertionError(state.error)
         return state as PcExclusivePlanState.Ready
+    }
+
+    private suspend fun scanModifiedBundles(): List<String> {
+        vm.dismissUninstallPlan()
+        vm.prepareUninstallAll()
+        val plan = vm.uninstallPlan.filterNotNull().first()
+        assertNull(plan.failure)
+        return plan.bundles
     }
 
     @Test fun nonRootPlanSkipsMissingBundlesAndHashDirectoriesButKeepsDownloadedTargets() = runTest(dispatcher) {
@@ -605,6 +703,59 @@ class PcExclusiveInstallWiringTest {
         assertEquals(listOf("sd-hash"), ready.effectiveTargets.map { it.bundleHash })
         assertTrue(ready.missingInGameTargets.isEmpty())
         coVerify(exactly = 2) { ShizukuManager.statGameBundles(listOf("selected")) }
+    }
+
+    @Test fun pcExclusivePlanPrefersPristineSdBundlesOverMoreModifiedHdHashes() = runTest(dispatcher) {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        every { access.isAvailable() } returns true
+        val hd = List(30) { index ->
+            PcExclusiveTarget("bundle-$index", "hd-$index", 100L, PcExclusiveCategory.GACHA, "id", "asset")
+        }
+        val sd = hd.mapIndexed { index, target ->
+            if (index < 13) target else target.copy(bundleHash = "sd-$index", sizeBytes = 80L)
+        }
+        setField("cachedPcExclusiveCatalog", "HD" to PcExclusiveCatalogResult("v1", false, hd))
+        val sdItems = sd.joinToString(",") {
+            """{"bundleName":"${it.bundleName}","bundleHash":"${it.bundleHash}","sizeBytes":${it.sizeBytes},
+                "category":"gacha","fileId":"${it.fileId}","assetHint":"${it.assetHint}"}"""
+        }
+        File(context.filesDir, "pc_exclusive_targets_SD_v2.json").writeText(
+            """{"schemaVersion":1,"targetsMap":{"items":[$sdItems]}}"""
+        )
+        every { engine.listPcExclusiveTargets(any(), "SD", true, any()) } returns
+            (true to PcExclusiveCatalogResult("v2", false, sd))
+
+        // Root left 10 modified HD versions alongside 13 shared and 7 pristine SD bundles.
+        val names = hd.map { it.bundleName }
+        val local = names.withIndex().associate { (index, name) ->
+            name to when (index) {
+                in 0..12 -> hd[index].bundleHash to hd[index].sizeBytes
+                in 13..22 -> hd[index].bundleHash to 150L
+                else -> sd[index].bundleHash to sd[index].sizeBytes
+            }
+        }
+        coEvery { ShizukuManager.statGameBundles(names) } returns local
+
+        vm.openPcExclusiveDialog()
+        val ready = awaitPcExclusiveReady()
+        assertEquals("SD", vm.selectedQuality.value)
+        assertEquals(sd.map { it.bundleHash }, ready.targets.map { it.bundleHash })
+        coVerify(exactly = 2) { ShizukuManager.statGameBundles(names) }
+    }
+
+    @Test fun cleanScanDetectsSdWhenEightyPercentOfHashesAreShared() = runTest(dispatcher) {
+        val names = List(10) { "bundle-$it" }
+        val hdMeta = names.associateWith { 100L to "hd-$it" }
+        val sdMeta = hdMeta + names.takeLast(2).associateWith { 80L to "sd-$it" }
+        every { engine.getBundleMeta(any(), "HD", any()) } returns (hdMeta to false)
+        every { engine.getBundleMeta(any(), "SD", any()) } returns (sdMeta to false)
+        coEvery { ShizukuManager.listGameBundles() } returns sdMeta.mapValues { (_, entry) -> entry.second to entry.first }
+
+        assertEquals("HD", vm.selectedQuality.value)
+        assertTrue(scanModifiedBundles().isEmpty())
+        assertEquals("SD", vm.selectedQuality.value)
+        assertEquals(sdMeta, field<Map<String, Pair<Long, String>>>("catalogBundleMeta"))
     }
 
     @Test fun liveCatalogRevalidationReloadsThePlanAfterDetectingAnotherQuality() = runTest(dispatcher, timeout = 20.seconds) {

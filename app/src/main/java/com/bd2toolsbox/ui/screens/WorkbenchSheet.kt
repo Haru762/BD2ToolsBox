@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
@@ -149,6 +150,7 @@ fun WorkbenchSheet(
     onManageBackups: () -> Unit = { viewModel.clearBackups() },
     onClearWikiCache: (() -> Unit)? = null,
 ) {
+    val selectedQuality by viewModel.selectedQuality.collectAsStateWithLifecycle()
     val useAstc by viewModel.useAstc.collectAsStateWithLifecycle()
     val backupOn by viewModel.backupOriginals.collectAsStateWithLifecycle()
     val backupUsage by viewModel.backupUsage.collectAsStateWithLifecycle()
@@ -321,6 +323,30 @@ fun WorkbenchSheet(
             }
 
             SettingsSection("Mod 与存储", modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
+                SettingsIconRow(
+                    title = "游戏资源画质",
+                    icon = Icons.Default.HighQuality,
+                    accent = SettingsAccent.BLUE,
+                    subtitle = if (selectedQuality == "SD") "当前：标清 SD（自动识别）" else "当前：高清 HD / FHD（自动识别）",
+                    trailing = {
+                        LiquidSegmentedSwitch(
+                            items = listOf("HD", "SD"),
+                            selected = selectedQuality,
+                            onSelect = viewModel::setSelectedQuality,
+                            modifier = Modifier.width(104.dp),
+                            elevation = GlassElevation.Subtle,
+                        ) { quality, selected ->
+                            Text(
+                                text = quality,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                )
+                SettingsDivider()
                 SettingsSwitchRow(
                     title = "ASTC 贴图压缩",
                     icon = Icons.Default.GridOn,

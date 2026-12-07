@@ -34,12 +34,13 @@ from contextlib import closing
 from PIL import Image
 
 from .astc_runtime import AstcRuntime, astc_thread_limit
-from .json_to_skel import json_to_skel
+from .json_to_skel import json_to_skel, transcode_skel_bytes
 from resolver import SPECIAL_ILLUST_ADDRESS_TO_ASSET, asset_name_candidates
 from utils.atlas_operations import (
     _shift_bounds, atlas_page_indices, page_header_lines, page_pma, parse_atlas_file,
 )
 from utils.file_operations import find_file_case_insensitive  # noqa: F401 兼容导入
+from utils.image_operations import open_image_rgba_or_repair
 from utils.spine_binary import spine_binary_version
 
 from UnityPy.helpers import TypeTreeHelper
@@ -344,8 +345,7 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
     images = {}
     try:
         for p in pngs:
-            with Image.open(p) as img:
-                images[os.path.basename(p).lower()] = img.convert('RGBA')
+            images[os.path.basename(p).lower()] = open_image_rgba_or_repair(p)
     except OSError as e:
         for img in images.values():
             img.close()
@@ -423,7 +423,7 @@ def _compress_texture_worker(args):
         'width': 0, 'height': 0, 'error': None,
     }
     try:
-        with closing(Image.open(mod_filepath)) as source, closing(source.convert("RGBA")) as img:
+        with closing(open_image_rgba_or_repair(mod_filepath)) as img:
             result['width'], result['height'] = img.size
             # Unity 纹理行序与 PNG 相反，压之前先翻
             with closing(img.transpose(Image.FLIP_TOP_BOTTOM)) as flipped:
@@ -537,7 +537,7 @@ def _replace_sprite_atlas_entries(env, replacements, use_astc, report, edited_te
                 x, y = round(rect.x), round(base.height - rect.y - rect.height)
                 if width <= 0 or height <= 0 or x < 0 or y < 0 or x + width > base.width or y + height > base.height:
                     raise RepackFailure(f"Invalid SpriteAtlas rectangle for '{sprite}'")
-                with Image.open(png) as source, source.convert('RGBA') as mod:
+                with open_image_rgba_or_repair(png) as mod:
                     if mod.size == (width, height):
                         base.paste(mod, (x, y))
                     else:
@@ -590,6 +590,21 @@ def _replace_text_assets(items, asset_map, report, edited):
                             with open(temp_path, 'rb') as f:
                                 converted[version] = f.read().decode("utf-8", "surrogateescape")
                         _write_text_asset(obj, converted[version])
+            elif target_name.lower().endswith((".skel", ".skel.bytes")):
+                with open(mod_filepath, "rb") as f:
+                    raw = f.read()
+                mod_version = spine_binary_version(raw)
+                mod_family = mod_version.split(".")[:2]
+                converted = {}
+                for obj in objects:
+                    version = spine_binary_version(obj.read().m_Script)
+                    if version not in converted:
+                        script = raw
+                        if mod_family != version.split(".")[:2]:
+                            script = transcode_skel_bytes(raw, version)
+                            report(f"Transcoded binary Spine {mod_version} -> {version}: {mod_filename}")
+                        converted[version] = script.decode("utf-8", "surrogateescape")
+                    _write_text_asset(obj, converted[version])
             else:
                 with open(mod_filepath, "rb") as f:
                     script = f.read().decode("utf-8", "surrogateescape")
@@ -876,7 +891,7 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
             filename = os.path.basename(mod_filepath)
             try:
                 report(f"(RGBA) Processing: {filename}")
-                with Image.open(mod_filepath) as raw, raw.convert("RGBA") as img:
+                with open_image_rgba_or_repair(mod_filepath) as img:
                     for obj in _asset_objects(asset_map, target, "Texture2D"):
                         _write_rgba_texture(obj, img)
                         edited = True

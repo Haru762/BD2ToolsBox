@@ -357,8 +357,8 @@ def find_skel_animations_offset(raw):
     return _SkeletonLayout(raw).animations()
 
 
-def animation_name_spans(raw):
-    """Return (name, start, end) for each length-prefixed animation name."""
+def animation_record_spans(raw):
+    """Return (name, name_start, name_end, animation_end) for each animation."""
     layout = _SkeletonLayout(raw)
     layout.animations()
     spans = []
@@ -368,10 +368,16 @@ def animation_name_spans(raw):
             name = layout.string(decode=True)
             if not name:
                 raise ValueError("Missing .skel animation name")
-            spans.append((name, start, layout.pos))
+            name_end = layout.pos
             layout.animation()
+            spans.append((name, start, name_end, layout.pos))
     except IndexError as e:
         raise ValueError("Invalid .skel animation timeline or event index") from e
     if layout.pos != len(raw):
         raise ValueError(f"Unexpected data after .skel animations at byte {layout.pos}")
     return spans
+
+
+def animation_name_spans(raw):
+    """Return (name, start, end) for each length-prefixed animation name."""
+    return [(name, start, end) for name, start, end, _ in animation_record_spans(raw)]

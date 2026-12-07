@@ -13,12 +13,13 @@
 
 
 import hashlib
+import io
 import json
 import os
 import struct
 import tempfile
 
-from utils.spine_binary import PHYSICS_KEYS, SPINE_VERSION
+from utils.spine_binary import PHYSICS_KEYS, SLOT_COMPONENTS, SPINE_VERSION, _Cursor
 
 
 INHERIT = ('normal', 'onlytranslation', 'norotationorreflection', 'noscale', 'noscaleorreflection')
@@ -29,9 +30,15 @@ SLOT_KEYS = ('attachment', 'rgba', 'rgb', 'rgba2', 'rgb2', 'alpha')
 BONE_KEYS = ('rotate', 'translate', 'translatex', 'translatey', 'scale', 'scalex', 'scaley',
              'shear', 'shearx', 'sheary', 'inherit')
 PATH_KEYS = ('position', 'spacing', 'mix')
+BONE_TRANSFORMS = ('rotation', 'x', 'y', 'scaleX', 'scaleY', 'shearX', 'shearY', 'length')
+REGION_TRANSFORMS = ('x', 'y', 'scaleX', 'scaleY', 'width', 'height')
 TRANSFORM_OFFSETS = ('rotation', 'x', 'y', 'scaleX', 'scaleY', 'shearY')
 TRANSFORM_MIXES = ('mixRotate', 'mixX', 'mixY', 'mixScaleX', 'mixScaleY', 'mixShearY')
+PATH_MODES = (('fixed', 'percent'), ('length', 'fixed', 'percent', 'proportional'),
+              ('tangent', 'chain', 'chainscale'))
 CONSTRAINTS = ('ik', 'transform', 'path', 'physics')
+PHYSICS_OFFSETS = ('x', 'y', 'rotate', 'scaleX', 'shearX')
+PHYSICS_GLOBALS = ('inertia', 'strength', 'damping', 'mass', 'wind', 'gravity', 'mix')
 
 
 def json_spine_version(data):
@@ -47,14 +54,46 @@ def json_to_skel(json_file, output_file, target_version=None):
     write_skeleton_data_to_binary(data, output_file, target_version)
 
 
-def write_skeleton_data_to_binary(skeleton_data, output_file, target_version=None):
+def _output_version(skeleton_data, target_version):
     source = json_spine_version(skeleton_data)
     version = source if target_version is None else target_version
     if not source or not SPINE_VERSION.fullmatch(source):
         raise ValueError(f"Cannot convert this file, unsupported Spine version: {source!r}")
     if not isinstance(version, str) or not SPINE_VERSION.fullmatch(version):
         raise ValueError(f"Cannot convert to unsupported Spine version: {version!r}")
+    return version
 
+
+def skel_to_dict(raw: bytes) -> dict:
+    """Decode the runtime data of a Spine 4.1/4.2 skeleton for the binary writer."""
+    reader = _Reader(raw)
+    try:
+        data = reader.skeleton()
+    except (IndexError, KeyError) as e:
+        raise ValueError(f"Invalid .skel index at byte {reader.pos}") from e
+    if reader.pos != len(raw):
+        raise ValueError(f"Unexpected data after .skel animations at byte {reader.pos}")
+    return data
+
+
+def transcode_skel_bytes(raw: bytes, target_version: str) -> bytes:
+    """Re-encode a binary skeleton in the requested Spine version."""
+    data = skel_to_dict(raw)
+    version = _output_version(data, target_version)
+    with io.BytesIO() as output:
+        _Writer(output, data, version).skeleton()
+        return output.getvalue()
+
+
+def transcode_skel(skel_file, output_file, target_version):
+    """Transcode a binary skeleton file without publishing a partial output."""
+    with open(skel_file, 'rb') as f:
+        data = skel_to_dict(f.read())
+    write_skeleton_data_to_binary(data, output_file, target_version)
+
+
+def write_skeleton_data_to_binary(skeleton_data, output_file, target_version=None):
+    version = _output_version(skeleton_data, target_version)
     part = None
     try:
         with tempfile.NamedTemporaryFile(mode='wb', dir=os.path.dirname(os.path.abspath(output_file)),
@@ -172,7 +211,10 @@ class _Writer:
 
     def skeleton(self):
         meta = self.data['skeleton']
-        self.write(hashlib.sha256((meta.get('hash') or '').encode('utf-8')).digest()[:8])
+        raw_hash = meta.get('_raw_hash')
+        if not isinstance(raw_hash, bytes) or len(raw_hash) != 8:
+            raw_hash = hashlib.sha256((meta.get('hash') or '').encode('utf-8')).digest()[:8]
+        self.write(raw_hash)
         self.string(self.version)
         self.float(*(meta.get(key, 0) for key in ('x', 'y', 'width', 'height')))
         if self.is_42:
@@ -306,9 +348,9 @@ class _Writer:
         self.float(*(value for value in values if value))
 
     def path_constraint(self, item):
-        position = _enum(('fixed', 'percent'), item.get('positionMode', 'percent'))
-        spacing = _enum(('length', 'fixed', 'percent', 'proportional'), item.get('spacingMode', 'length'))
-        rotate = _enum(('tangent', 'chain', 'chainscale'), item.get('rotateMode', 'tangent'))
+        position = _enum(PATH_MODES[0], item.get('positionMode', 'percent'))
+        spacing = _enum(PATH_MODES[1], item.get('spacingMode', 'length'))
+        rotate = _enum(PATH_MODES[2], item.get('rotateMode', 'tangent'))
         rotation = item.get('rotation', 0)
         if self.is_42:
             self.byte(position | (spacing << 1) | (rotate << 3) | (128 if rotation else 0))
@@ -321,7 +363,7 @@ class _Writer:
 
     def physics_constraint(self, item, skin):
         self.var(self.bone_idx[item['bone']])
-        controls = tuple(item.get(key, 0) for key in ('x', 'y', 'rotate', 'scaleX', 'shearX'))
+        controls = tuple(item.get(key, 0) for key in PHYSICS_OFFSETS)
         limit, mass = item.get('limit', 5000), item.get('mass', 1)
         has_limit, has_mass = limit != 5000, mass != 1
         flags = skin | (64 if has_limit else 0) | (128 if has_mass else 0)
@@ -336,8 +378,7 @@ class _Writer:
         if has_mass:
             self.float(1 / mass)
         self.float(item.get('wind', 0), item.get('gravity', 0))
-        flags = sum(1 << i for i, key in enumerate(('inertia', 'strength', 'damping', 'mass',
-                                                    'wind', 'gravity', 'mix'))
+        flags = sum(1 << i for i, key in enumerate(PHYSICS_GLOBALS)
                     if item.get(key + 'Global'))
         mix = item.get('mix', 1)
         self.byte(flags | (128 if mix != 1 else 0))
@@ -573,7 +614,7 @@ class _Writer:
                 self.float(frame.get('time', 0))
                 self.ref(frame.get('name'))
         else:
-            size = (0, 4, 3, 7, 6, 1)[index]
+            size = SLOT_COMPONENTS[index]
 
             def values(frame):
                 if kind == 'alpha':
@@ -687,3 +728,459 @@ class _Writer:
                                 self.float(frames[i + 1].get('time', 0))
                                 self.byte(curves[i][0])
                                 self.float(*curves[i][1])
+
+
+class _Reader(_Cursor):
+    """Mirror _Writer, resolving binary indices to names and omitting editor-only fields."""
+
+    def take(self, size):
+        self.skip(size)
+        return self.raw[self.pos - size:self.pos]
+
+    def unpack(self, fmt):
+        size = struct.calcsize(fmt)
+        self.skip(size)
+        return struct.unpack_from(fmt, self.raw, self.pos - size)
+
+    def floats(self, count):
+        return self.unpack(f'>{count}f')
+
+    def float(self):
+        return self.floats(1)[0]
+
+    def ref(self):
+        return self.strings[self.varint()]
+
+    def text(self):
+        return self.string(decode=True)
+
+    def signed_varint(self):
+        value = self.varint()
+        return (value >> 1) ^ -(value & 1)
+
+    def indexed_name(self, entries):
+        return entries[self.varint()]['name']
+
+    def names(self, entries):
+        return [self.indexed_name(entries) for _ in range(self.varint())]
+
+    def skeleton(self):
+        version = self.version()
+        self.is_42 = version.startswith('4.2')
+        meta = {'spine': version, '_raw_hash': self.raw[:8]}
+        meta.update(zip(('x', 'y', 'width', 'height'), self.floats(4)))
+        meta['referenceScale'] = self.float() if self.is_42 else 100
+        self.nonessential = bool(self.byte())
+        if self.nonessential:
+            self.skip(4)  # fps
+            self.string()  # images path
+            self.string()  # audio path
+
+        self.strings = [None] + [self.text() for _ in range(self.varint())]
+        self.bones = []
+        for _ in range(self.varint()):
+            bone = {'name': self.text()}
+            if self.bones:
+                bone['parent'] = self.indexed_name(self.bones)
+            bone.update(zip(BONE_TRANSFORMS, self.floats(8)))
+            bone['inherit'] = INHERIT[self.byte() if self.is_42 else self.varint()]
+            bone['skin'] = bool(self.byte())
+            if self.nonessential:
+                self.skip(4)
+                if self.is_42:
+                    self.string()  # icon
+                    self.skip(1)  # visible
+            self.bones.append(bone)
+
+        self.slots = []
+        for _ in range(self.varint()):
+            slot = {'name': self.text(), 'bone': self.indexed_name(self.bones),
+                    'color': self.take(4).hex()}
+            dark = self.take(4)
+            slot['dark'] = None if dark == b'\xff' * 4 else dark[1:].hex()
+            slot['attachment'] = self.ref()
+            slot['blend'] = BLEND[self.varint()]
+            if self.is_42 and self.nonessential:
+                self.skip(1)  # visible
+            self.slots.append(slot)
+
+        kinds = CONSTRAINTS if self.is_42 else CONSTRAINTS[:-1]
+        self.constraints = {kind: [] for kind in CONSTRAINTS}
+        for kind in kinds:
+            self.constraints[kind] = [self.constraint(kind) for _ in range(self.varint())]
+
+        self.linked_meshes = []
+        default = self.skin_slots()
+        self.skins = [{'name': 'default', 'attachments': default}] if default else []
+        for _ in range(self.varint()):
+            skin = {'name': self.text() if self.is_42 else self.ref()}
+            if self.is_42 and self.nonessential:
+                self.skip(4)  # skin color
+            skin['bones'] = self.names(self.bones)
+            for kind in kinds:
+                skin[kind] = self.names(self.constraints[kind])
+            if not self.is_42:
+                skin['physics'] = []
+            skin['attachments'] = self.skin_slots()
+            self.skins.append(skin)
+        # A linked mesh can refer to a skin that appears later in the table.
+        for item, index in self.linked_meshes:
+            item['skin'] = self.skins[index]['name']
+
+        self.events = {}
+        for _ in range(self.varint()):
+            name = self.text() if self.is_42 else self.ref()
+            event = {'int': self.signed_varint(), 'float': self.float(), 'string': self.text(),
+                     'audio': self.text()}
+            if event['audio']:
+                event['volume'], event['balance'] = self.floats(2)
+            self.events[name] = event
+        self.event_names = list(self.events)
+
+        animations = {}
+        for _ in range(self.varint()):
+            name = self.text()
+            if not name or name in animations:
+                raise ValueError(f"Missing or duplicate .skel animation name: {name!r}")
+            animations[name] = self.animation()
+        return {'skeleton': meta, 'bones': self.bones, 'slots': self.slots, **self.constraints,
+                'skins': self.skins, 'events': self.events, 'animations': animations}
+
+    def constraint(self, kind):
+        item = {'name': self.text(), 'order': self.varint()}
+        if not self.is_42 or kind == 'path':
+            item['skin'] = bool(self.byte())
+        if kind != 'physics':
+            item['bones'] = self.names(self.bones)
+            item['target'] = self.indexed_name(self.slots if kind == 'path' else self.bones)
+        if kind == 'ik':
+            if self.is_42:
+                flags = self.byte()
+                item['skin'] = bool(flags & 1)
+                item['mix'] = self.ik_mix(flags >> 5)
+                item['softness'] = self.float() if flags & 128 else 0
+                for i, key in enumerate(('bendPositive', 'compress', 'stretch', 'uniform'), 1):
+                    item[key] = bool(flags & (1 << i))
+            else:
+                item['mix'], item['softness'] = self.floats(2)
+                item['bendPositive'] = self.byte() == 1
+                for key in ('compress', 'stretch', 'uniform'):
+                    item[key] = bool(self.byte())
+        elif kind == 'transform':
+            if self.is_42:
+                flags = self.byte()
+                item.update(skin=bool(flags & 1), local=bool(flags & 2), relative=bool(flags & 4))
+                item.update(self.optional_floats(flags, 3, TRANSFORM_OFFSETS[:5]))
+                item.update(self.optional_floats(self.byte(), 0, TRANSFORM_OFFSETS[5:] + TRANSFORM_MIXES))
+            else:
+                item.update(local=bool(self.byte()), relative=bool(self.byte()))
+                item.update(zip(TRANSFORM_OFFSETS + TRANSFORM_MIXES, self.floats(12)))
+        elif kind == 'path':
+            if self.is_42:
+                flags = self.byte()
+                modes = (flags & 1, (flags >> 1) & 3, (flags >> 3) & 3)
+                item['rotation'] = self.float() if flags & 128 else 0
+            else:
+                modes = (self.varint(), self.varint(), self.varint())
+                item['rotation'] = self.float()
+            for key, choices, mode in zip(('positionMode', 'spacingMode', 'rotateMode'), PATH_MODES, modes):
+                item[key] = choices[mode]
+            item.update(zip(('position', 'spacing') + TRANSFORM_MIXES[:3], self.floats(5)))
+        else:
+            self.physics_constraint(item)
+        return item
+
+    def optional_floats(self, flags, start, keys):
+        return {key: self.float() if flags & (1 << i) else 0 for i, key in enumerate(keys, start)}
+
+    def physics_constraint(self, item):
+        item['bone'] = self.indexed_name(self.bones)
+        flags = self.byte()
+        item['skin'] = bool(flags & 1)
+        item.update(self.optional_floats(flags, 1, PHYSICS_OFFSETS))
+        item['limit'] = self.float() if flags & 64 else 5000
+        item['fps'] = self.byte()
+        item['inertia'], item['strength'], item['damping'] = self.floats(3)
+        mass_inverse = self.float() if flags & 128 else 1
+        item['mass'] = 1 / mass_inverse if mass_inverse else float('inf')
+        item['wind'], item['gravity'] = self.floats(2)
+        flags = self.byte()
+        item['mix'] = self.float() if flags & 128 else 1
+        for i, key in enumerate(PHYSICS_GLOBALS):
+            item[key + 'Global'] = bool(flags & (1 << i))
+
+    def skin_slots(self):
+        slots = {}
+        for _ in range(self.varint()):
+            slot = self.indexed_name(self.slots)
+            slots[slot] = {self.ref(): self.attachment() for _ in range(self.varint())}
+        return slots
+
+    def attachment(self):
+        if self.is_42:
+            flags = self.byte()
+            kind = ATTACHMENTS[flags & 7]
+            name = self.ref() if flags & 8 else None
+        else:
+            name = self.ref()
+            kind = ATTACHMENTS[self.byte()]
+            flags = 0
+        item = {'type': kind, 'name': name}
+        textured = kind in ('region', 'mesh', 'linkedmesh')
+        if textured:
+            item['path'] = self.ref() if not self.is_42 or flags & 16 else None
+            if kind != 'region' or self.is_42:
+                item['color'] = self.take(4).hex() if not self.is_42 or flags & 32 else 'ffffffff'
+            if self.is_42:
+                item['sequence'] = self.sequence() if flags & 64 else None
+
+        if kind == 'region':
+            item['rotation'] = self.float() if not self.is_42 or flags & 128 else 0
+            item.update(zip(REGION_TRANSFORMS, self.floats(6)))
+            if not self.is_42:
+                item['color'] = self.take(4).hex()
+        elif kind == 'mesh':
+            self.mesh(item, flags)
+        elif kind == 'linkedmesh':
+            if self.is_42:
+                self.linked_meshes.append((item, self.varint()))
+            else:
+                item['skin'] = self.ref() or 'default'
+            item['parent'] = self.ref()
+            item['timelines'] = bool(flags & 128 if self.is_42 else self.byte())
+        elif kind == 'point':
+            item.update(zip(('rotation', 'x', 'y'), self.floats(3)))
+        else:
+            if kind == 'path':
+                item['closed'] = bool(flags & 16 if self.is_42 else self.byte())
+                item['constantSpeed'] = bool(flags & 32 if self.is_42 else self.byte())
+            elif kind == 'clipping':
+                item['end'] = self.indexed_name(self.slots)
+            count = item['vertexCount'] = self.varint()
+            weighted_flag = 64 if kind == 'path' else 16
+            item['vertices'] = self.vertices(count, flags & weighted_flag if self.is_42 else self.byte())
+            if kind == 'path':
+                item['lengths'] = list(self.floats(count // 3))
+
+        if textured and not self.is_42:
+            item['sequence'] = self.sequence() if self.byte() else None
+        if self.nonessential:
+            if kind == 'mesh':
+                if self.is_42:
+                    self.refs(self.varint())  # edges
+                else:
+                    self.skip(2 * self.varint())
+            if kind in ('mesh', 'linkedmesh'):
+                self.skip(8)  # width, height
+            elif not textured:
+                self.skip(4)  # color
+        return item
+
+    def mesh(self, item, flags):
+        if self.is_42:
+            hull = item['hull'] = self.varint()
+            count = self.varint()
+            item['vertices'] = self.vertices(count, flags & 128)
+            item['uvs'] = list(self.floats(count * 2))
+            triangles = (2 * count - hull - 2) * 3
+            if triangles < 0:
+                raise ValueError("Invalid .skel mesh hull")
+            item['triangles'] = [self.varint() for _ in range(triangles)]
+        else:
+            count = self.varint()
+            item['uvs'] = list(self.floats(count * 2))
+            item['triangles'] = list(self.unpack(f'>{self.varint()}H'))
+            item['vertices'] = self.vertices(count, self.byte())
+            item['hull'] = self.varint()
+
+    def sequence(self):
+        return {key: self.varint() for key in ('count', 'start', 'digits', 'setup')}
+
+    def vertices(self, count, weighted):
+        if not weighted:
+            return list(self.floats(count * 2))
+        vertices = []
+        for _ in range(count):
+            bones = self.varint()
+            vertices.append(bones)
+            for _ in range(bones):
+                vertices.append(self.varint())
+                vertices.extend(self.floats(3))
+        return vertices
+
+    def animation(self):
+        self.varint()  # timeline count hint
+        anim = {
+            'slots': self.timeline_groups(self.slots, SLOT_KEYS, self.slot_timeline),
+            'bones': self.timeline_groups(self.bones, BONE_KEYS, self.bone_timeline),
+            'ik': self.constraint_timelines('ik', self.ik_timeline),
+            'transform': self.constraint_timelines(
+                'transform', lambda n: self.float_frames(n, TRANSFORM_MIXES)),
+            'path': self.timeline_groups(self.constraints['path'], PATH_KEYS, self.path_timeline),
+        }
+        if self.is_42:
+            # Index zero applies a timeline to every physics constraint.
+            owners = [{'name': ''}] + self.constraints['physics']
+            keys = {i: kind for kind, i in PHYSICS_KEYS.items()}
+            anim['physics'] = self.timeline_groups(owners, keys, self.physics_timeline)
+        else:
+            anim['physics'] = {}
+        anim['attachments'] = self.attachment_timelines()
+        anim['drawOrder'] = [self.draw_order_frame() for _ in range(self.varint())]
+        anim['events'] = [self.event_frame() for _ in range(self.varint())]
+        return anim
+
+    def timeline_groups(self, owners, keys, read_frames):
+        groups = {}
+        for _ in range(self.varint()):
+            name = self.indexed_name(owners)
+            timelines = {}
+            for _ in range(self.varint()):
+                kind = keys[self.byte()]
+                timelines[kind] = read_frames(kind, self.varint())
+            groups[name] = timelines
+        return groups
+
+    def constraint_timelines(self, kind, read_frames):
+        owners = self.constraints[kind]
+        return {self.indexed_name(owners): read_frames(self.varint()) for _ in range(self.varint())}
+
+    def curve(self, frame, kind, components):
+        if kind == 1:
+            frame['curve'] = 'stepped'
+        elif kind == 2:
+            frame['curve'] = list(self.floats(4 * components))
+        elif kind != 0:
+            raise ValueError(f"Unknown .skel curve type {kind}")
+
+    def curved_frames(self, count, components, read_values):
+        self.varint()  # bezier count
+        if not count:
+            raise ValueError("Empty .skel curve timeline")
+        frames = []
+        for _ in range(count):
+            frame = {'time': self.float(), **read_values()}
+            if frames:
+                self.curve(frames[-1], self.byte(), components)
+            frames.append(frame)
+        return frames
+
+    def float_frames(self, count, keys):
+        return self.curved_frames(count, len(keys), lambda: dict(zip(keys, self.floats(len(keys)))))
+
+    def slot_timeline(self, kind, count):
+        if kind == 'attachment':
+            return [{'time': self.float(), 'name': self.ref()} for _ in range(count)]
+        size = SLOT_COMPONENTS[SLOT_KEYS.index(kind)]
+
+        def values():
+            if kind == 'alpha':
+                return {'value': self.byte() / 255}
+            if size > 4:
+                return {'light': self.take(size - 3).hex(), 'dark': self.take(3).hex()}
+            return {'color': self.take(size).hex()}
+
+        return self.curved_frames(count, size, values)
+
+    def bone_timeline(self, kind, count):
+        if kind == 'inherit':
+            if not self.is_42:
+                raise ValueError("Inherit timelines require a Spine 4.2 source")
+            return [{'time': self.float(), 'inherit': INHERIT[self.byte()]} for _ in range(count)]
+        return self.float_frames(count, ('x', 'y') if kind in ('translate', 'scale', 'shear') else ('value',))
+
+    def ik_mix(self, flags):
+        return (self.float() if flags & 2 else 1) if flags & 1 else 0
+
+    def ik_timeline(self, count):
+        self.varint()  # bezier count
+        frames = []
+        for _ in range(count):
+            if self.is_42:
+                flags = self.byte()
+                frame = {'time': self.float(), 'mix': self.ik_mix(flags),
+                         'softness': self.float() if flags & 4 else 0,
+                         'bendPositive': bool(flags & 8), 'compress': bool(flags & 16),
+                         'stretch': bool(flags & 32)}
+                if frames:
+                    self.curve(frames[-1], flags >> 6, 2)
+            else:
+                time, mix, softness = self.floats(3)
+                if frames:
+                    self.curve(frames[-1], self.byte(), 2)
+                frame = {'time': time, 'mix': mix, 'softness': softness,
+                         'bendPositive': self.byte() == 1, 'compress': bool(self.byte()),
+                         'stretch': bool(self.byte())}
+            frames.append(frame)
+        return frames
+
+    def path_timeline(self, kind, count):
+        return self.float_frames(count, TRANSFORM_MIXES[:3] if kind == 'mix' else ('value',))
+
+    def physics_timeline(self, kind, count):
+        if kind == 'reset':
+            return [{'time': self.float()} for _ in range(count)]
+        return self.float_frames(count, ('value',))
+
+    def attachment_timelines(self):
+        groups = {}
+        for _ in range(self.varint()):
+            skin = self.indexed_name(self.skins)
+            slots = groups.setdefault(skin, {})
+            for _ in range(self.varint()):
+                slot = self.indexed_name(self.slots)
+                items = slots.setdefault(slot, {})
+                for _ in range(self.varint()):
+                    name = self.ref()
+                    kind, count = self.byte(), self.varint()
+                    if kind == 0:
+                        key, frames = 'deform', self.deform_timeline(count)
+                    elif kind == 1:
+                        key, frames = 'sequence', self.sequence_timeline(count)
+                    else:
+                        raise ValueError(f"Unknown .skel attachment timeline {kind}")
+                    items.setdefault(name, {})[key] = frames
+        return groups
+
+    def deform_timeline(self, count):
+        if not count:
+            raise ValueError("Empty .skel deform timeline")
+        self.varint()  # bezier count
+        time = self.float()
+        frames = []
+        for i in range(count):
+            frame = {'time': time}
+            size = self.varint()
+            if size:
+                frame['offset'] = self.varint()
+                frame['vertices'] = list(self.floats(size))
+            if i + 1 < count:
+                time = self.float()
+                self.curve(frame, self.byte(), 1)
+            frames.append(frame)
+        return frames
+
+    def sequence_timeline(self, count):
+        frames = []
+        for _ in range(count):
+            time, packed, delay = self.unpack('>fif')
+            frames.append({'time': time, 'mode': SEQUENCE[packed & 15], 'index': packed >> 4, 'delay': delay})
+        return frames
+
+    def draw_order_frame(self):
+        time = self.float()
+        offsets = []
+        for _ in range(self.varint()):
+            slot = self.indexed_name(self.slots)
+            value = self.varint()
+            offsets.append({'slot': slot, 'offset': value - 0x100000000 if value >= 0x80000000 else value})
+        return {'time': time, 'offsets': offsets}
+
+    def event_frame(self):
+        time = self.float()
+        name = self.event_names[self.varint()]
+        frame = {'time': time, 'name': name, 'int': self.signed_varint(), 'float': self.float(),
+                 'string': self.text() if self.is_42 or self.byte() else None}
+        if self.events[name]['audio']:
+            frame['volume'], frame['balance'] = self.floats(2)
+        return frame
