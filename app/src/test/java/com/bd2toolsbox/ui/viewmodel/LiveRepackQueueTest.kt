@@ -400,7 +400,9 @@ class LiveRepackQueueTest {
                 } }
                 assertTrue(staged.toString(), staged.single { it.job.hashedName == "bundleB" }.status is JobStatus.Finished)
                 assertTrue(vm.isConversionQueueOpen.value)
-                assertEquals("converted modB", File(shared, "bundleB/hash/__data").readText())
+                val privateData = File(context.getExternalFilesDir(null), "staged_shared/bundleB/hash/__data")
+                assertEquals("converted modB", privateData.readText())
+                assertFalse(File(shared, "bundleB/hash/__data").exists())
                 assertFalse(File(game, "bundleB").exists())
                 verify(exactly = 0) { engine.downloadBundle("bundleB", any(), any(), any(), any()) }
             } finally {

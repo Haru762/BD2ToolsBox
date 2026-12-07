@@ -52,19 +52,21 @@ class InstallExecutor @Inject constructor(
                 prepared.verifyUnchanged()?.let {
                     return MoveExecutionResult(ConvertedSubmitResult(false, it, it.message, false))
                 }
+                val (writableTargets, skippedUnwritableTargets) = if (access is TargetWritePreflight) {
+                    prepared.targets.partition { access.canWriteGameBundleTarget(it.bundleName, it.hashDir) }
+                } else prepared.targets to emptyList()
+                if (writableTargets.isEmpty()) {
+                    val first = skippedUnwritableTargets.first()
+                    val label = first.recoveryFacts?.ledgerUpserts?.firstOrNull()?.modName
+                        ?.takeIf { it.isNotBlank() } ?: first.bundleName
+                    val message = "游戏内尚未缓存「$label」的原版资源，无线/ADB 模式无法新建未下载目录；请先打开游戏查看对应角色（或在游戏设置中下载完整资源）后再试"
+                    val error = OperationError(OperationErrorKind.IO, message, target = first.bundleName)
+                    return MoveExecutionResult(ConvertedSubmitResult(false, error, message, false))
+                }
                 val submitted = MoveInstallSubmitter(repository).submitTargets(
                     operationId = id.value,
-                    targets = prepared.targets,
-                    validate = { target ->
-                        prepared.verifyTarget(target.bundleName)
-                            ?: if ((access as? TargetWritePreflight)?.canWriteGameBundleTarget(target.bundleName, target.hashDir) == false) {
-                                OperationError(
-                                    OperationErrorKind.IO,
-                                    "游戏尚未下载该资源包（${target.bundleName}），无线/ADB Shizuku 无法在游戏目录新建文件夹；请先进入游戏下载完整资源或查看对应角色后再装入",
-                                    target = target.bundleName,
-                                )
-                            } else null
-                    },
+                    targets = writableTargets,
+                    validate = { target -> prepared.verifyTarget(target.bundleName) },
                     replace = { target ->
                         val copied = access.installConvertedBundle(
                             File(prepared.sourceDir, target.bundleName).absolutePath, target.bundleName
@@ -72,13 +74,21 @@ class InstallExecutor @Inject constructor(
                         val drift = if (copied.first) prepared.verifyTarget(target.bundleName) else null
                         if (drift == null) copied else false to drift.message
                     },
-                    commitLedger = { recordSuccessfulInstall(prepared.targets, restoredTargets, notices) }
+                    commitLedger = { recordSuccessfulInstall(writableTargets, restoredTargets, notices) }
                 )
                 val result = if (submitted.completedSuccessfully) {
-                    val warnings = prepared.cleanupSources()
-                    if (warnings.isEmpty()) submitted else submitted.copy(
-                        message = submitted.message + "\n部分源文件已变化或无法清理，已保留：\n" + warnings.joinToString("\n")
-                    )
+                    val warnings = prepared.cleanupSources(writableTargets.map { it.bundleName }.toSet())
+                    val message = buildString {
+                        append(submitted.message)
+                        if (skippedUnwritableTargets.isNotEmpty()) {
+                            append("（另有 ${skippedUnwritableTargets.size} 个游戏内尚未缓存的资源已自动跳过）")
+                        }
+                        if (warnings.isNotEmpty()) {
+                            append("\n部分源文件已变化或无法清理，已保留：\n")
+                            append(warnings.joinToString("\n"))
+                        }
+                    }
+                    submitted.copy(message = message)
                 } else submitted
                 return MoveExecutionResult(result, notices.toList())
             } finally {

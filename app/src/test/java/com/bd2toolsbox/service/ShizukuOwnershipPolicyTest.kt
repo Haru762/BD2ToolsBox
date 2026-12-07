@@ -1,15 +1,20 @@
 package com.bd2toolsbox.service
 
+import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
 import io.mockk.every
 import io.mockk.mockk
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class ShizukuOwnershipPolicyTest {
+    @get:Rule val temp = TemporaryFolder()
     private val gameUid = 10123
 
     @Test fun matchingUidKeepsEveryPermissionModeForRootAndShell() {
@@ -57,15 +62,23 @@ class ShizukuOwnershipPolicyTest {
             every { file.parentFile } returns parent
         }
 
-    @Test fun shellCanOverwriteExistingWritableFileEvenInReadOnlyDirectory() {
+    @Test fun shellCanOverwriteWhenFuseAllowsReadWriteOpenDespiteCanWriteFalse() {
         val parent = entry("2750", directory = true)
-        assertTrue(canProcessWriteTarget(entry("0660", parent = parent), 2000))
+        val target = entry("0660", parent = parent)
+        // Android 14-16 can report the game's u0_aXXX_ext group to faccessat, not the shell's group.
+        every { target.canWrite() } returns false
+        assertFalse(target.canWrite())
+        assertTrue(canProcessWriteTarget(
+            target, 2000,
+            isFileWritable = { assertSame(target, it); true },
+            isDirCreatable = { _, _ -> error("An existing file must not require directory creation") },
+        ))
     }
 
     @Test fun onlyRootCanOverwriteReadOnlyFiles() {
         val target = entry("0440")
-        assertFalse(canProcessWriteTarget(target, 2000))
-        assertTrue(canProcessWriteTarget(target, 0))
+        assertFalse(canProcessWriteTarget(target, 2000, isFileWritable = { false }))
+        assertTrue(canProcessWriteTarget(target, 0, isFileWritable = { error("Root must not probe") }))
     }
 
     @Test fun missingFileAndSubdirectoriesRequireWritableExistingAncestorForShell() {
@@ -74,7 +87,15 @@ class ShizukuOwnershipPolicyTest {
             val missingDir = entry("0000", exists = false, parent = ancestor)
             for (parent in listOf(ancestor, missingDir)) {
                 val target = entry("0000", exists = false, parent = parent)
-                assertEquals(mode, mode == "0770", canProcessWriteTarget(target, 2000))
+                assertEquals(mode, mode == "0770", canProcessWriteTarget(
+                    target, 2000,
+                    isFileWritable = { error("A missing target must not be opened") },
+                    isDirCreatable = { dir, needSubdirectory ->
+                        assertSame(ancestor, dir)
+                        assertEquals(parent === missingDir, needSubdirectory)
+                        dir.canWrite()
+                    },
+                ))
                 assertTrue(mode, canProcessWriteTarget(target, 0))
             }
         }
@@ -90,5 +111,34 @@ class ShizukuOwnershipPolicyTest {
         for (uid in listOf(0, 2000)) {
             for (target in targets) assertFalse(canProcessWriteTarget(target, uid))
         }
+    }
+
+    @Test fun readWriteProbeDoesNotModifyBytesOrLength() {
+        val bytes = byteArrayOf(0, 17, -1, 0, 42)
+        val target = temp.newFile("__data").apply { writeBytes(bytes) }
+        assertTrue(probeFileOpenReadWrite(target))
+        assertEquals(bytes.size.toLong(), target.length())
+        assertArrayEquals(bytes, target.readBytes())
+    }
+
+    @Test fun createProbesLeaveNoFilesOrDirectoriesBehind() {
+        val dir = temp.newFolder("game-cache")
+        File(dir, "__data").writeText("original")
+        assertTrue(probeDirCanCreate(dir, needSubdirectory = false))
+        assertTrue(probeDirCanCreate(dir, needSubdirectory = true))
+        assertEquals(listOf("__data"), dir.list()?.toList())
+    }
+
+    @Test fun writeFallbackUsesTheSameOpenProbeWhenItCannotStageBesideTheTarget() {
+        val backing = temp.newFile("__data").apply { writeText("original bundle") }
+        val unavailableParent = object : File(temp.root, "unavailable") {
+            override fun isDirectory() = true
+        }
+        val target = object : File(backing.path) {
+            override fun getParentFile() = unavailableParent
+            override fun canWrite() = false
+        }
+        AtomicFileWriter(::probeFileOpenReadWrite).write(target) { it.write("new bundle".toByteArray()) }
+        assertEquals("new bundle", backing.readText())
     }
 }

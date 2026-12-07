@@ -24,6 +24,7 @@ import com.bd2toolsbox.core.python.PythonRuntime
 import com.bd2toolsbox.SpinePreviewActivity
 // 领域结果/计划模型已迁出本类（T05）。它们不依赖 android.* / UI 包，也不持有
 // ViewModel、Context、Composable 或 PyObject，因此可以在 JVM 单测里直接构造。
+import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
 import com.bd2toolsbox.core.fileaccess.DirectoryCopyEntry
 import com.bd2toolsbox.core.fileaccess.DirectoryCopySource
 import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
@@ -146,7 +147,9 @@ import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.util.ArrayDeque
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
@@ -511,10 +514,10 @@ class MainViewModel @Inject constructor(
     private val _shizukuReady = MutableStateFlow(false)
     val shizukuReady: StateFlow<Boolean> = _shizukuReady.asStateFlow()
 
-    private val shizukuBinderReceived = Shizuku.OnBinderReceivedListener { refreshShizukuReadiness() }
+    private val shizukuBinderReceived = Shizuku.OnBinderReceivedListener { reconcileOnShizukuConnect() }
     private val shizukuBinderDead = Shizuku.OnBinderDeadListener { refreshShizukuReadiness() }
     private val shizukuPermissionResult = Shizuku.OnRequestPermissionResultListener { _, _ ->
-        refreshShizukuReadiness()
+        reconcileOnShizukuConnect()
     }
 
     private val _showVersionMismatchWarning = MutableStateFlow(false)
@@ -1083,12 +1086,12 @@ class MainViewModel @Inject constructor(
     private val _recoveryDispositions = MutableStateFlow<List<RecoveryDisposition>>(emptyList())
     val recoveryDispositions: StateFlow<List<RecoveryDisposition>> =
         _recoveryDispositions.asStateFlow()
+    private val reconciliationMutex = Mutex()
 
     /**
      * 启动时核对一次「文件已换、账本未存」的窗口，并把结论交给 UI。
      *
-     * **只读**：不改账本、不改 journal、不改游戏目录（见
-     * [InstalledModRepository.checkRecovery] 的说明），它只交出一份判断。
+     * 先只读判断；Shizuku 可用时尝试后台核对，不重新装入。
      */
     private fun checkRecoveryOnStartup() {
         if (!true) return
@@ -1114,6 +1117,8 @@ class MainViewModel @Inject constructor(
             Log.w("MainViewModel", "启动恢复分类失败", e)
             emptyList()
         }
+        val autoReconcile = verdict is OperationJournalStore.RecoveryVerdict.PendingReconciliation &&
+            ShizukuManager.isAvailable()
         when (verdict) {
             is OperationJournalStore.RecoveryVerdict.PendingReconciliation -> {
                 Log.w(
@@ -1123,13 +1128,15 @@ class MainViewModel @Inject constructor(
                 )
                 // 与账本提示共用一条通道：都是「装入记录出了一件你必须知道的事」，
                 // 分成两个对话框只会让用户要连着关两次。
-                notifyLedgerNotice(
-                    "上次装入可能没有完整收尾：游戏里的文件已经换成新的，但装入记录没来得及更新" +
-                        "（涉及 ${verdict.bundleNames.size} 个资源包：" +
-                        verdict.bundleNames.take(3).joinToString("、") +
-                        (if (verdict.bundleNames.size > 3) " 等" else "") +
-                        "）。请用「核对并修复记录」按目标内容补账，不要重新安装。"
-                )
+                if (!autoReconcile) {
+                    notifyLedgerNotice(
+                        "上次装入可能没有完整收尾：游戏里的文件已经换成新的，但装入记录没来得及更新" +
+                            "（涉及 ${verdict.bundleNames.size} 个资源包：" +
+                            verdict.bundleNames.take(3).joinToString("、") +
+                            (if (verdict.bundleNames.size > 3) " 等" else "") +
+                            "）。请用「核对并修复记录」按目标内容补账，不要重新安装。"
+                    )
+                }
             }
             is OperationJournalStore.RecoveryVerdict.Unknown -> {
                 // 不打扰用户：journal 读不出来不损失用户数据（真实事实在游戏目录与账本里），
@@ -1138,6 +1145,7 @@ class MainViewModel @Inject constructor(
             }
             OperationJournalStore.RecoveryVerdict.Consistent -> Unit
         }
+        if (autoReconcile) launchAutomaticReconciliation()
     }
 
     /**
@@ -1486,10 +1494,16 @@ class MainViewModel @Inject constructor(
                     }
                 }
             }
-            val canCreateMissing = if (snapshot.states.isNotEmpty() && GameFileAccess.get().isAvailable()) {
-                ShizukuManager.canWriteGameBundleTarget("__bd2_probe_nonexistent__", "__probe__")
-            } else true
-            val plan = buildPcExclusivePlan(catalog, snapshot, canCreateMissing = canCreateMissing)
+            val probeConnection = if (snapshot.states.isNotEmpty() && GameFileAccess.get().isAvailable()) {
+                ShizukuManager.acquireConnection()
+            } else null
+            val plan = try {
+                val canCreateMissing = probeConnection == null ||
+                    ShizukuManager.canWriteGameBundleTarget("__bd2_probe_nonexistent__", "__probe__")
+                buildPcExclusivePlan(catalog, snapshot, canCreateMissing = canCreateMissing)
+            } finally {
+                probeConnection?.let(ShizukuManager::releaseConnection)
+            }
             currentCoroutineContext().ensureActive()
             synchronized(bundleCleanLock) {
                 if (!canPublish()) return false
@@ -1584,7 +1598,7 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    private fun buildPcExclusivePlan(
+    private suspend fun buildPcExclusivePlan(
         catalog: PcExclusiveCatalogResult,
         snapshot: BundleCleanSnapshot,
         canCreateMissing: Boolean,
@@ -1609,7 +1623,9 @@ class MainViewModel @Inject constructor(
                 isInstalled = name in activeBundles,
                 isLocallyCached = canEstimateLocalReuse(name, raw.bundleHash, snapshot),
                 conflictingModNames = conflicts,
-                requiresGameDownload = !canCreateMissing && states.isNotEmpty() && snapshot.hashes[name] != raw.bundleHash,
+                requiresGameDownload = !canCreateMissing && states.isNotEmpty() &&
+                    snapshot.hashes[name] != raw.bundleHash &&
+                    !ShizukuManager.canWriteGameBundleTarget(name, raw.bundleHash),
             )
         }
         return PcExclusivePlanState.Ready(catalog.version, catalog.degraded, enriched, activeInstalledBundles = activeBundles)
@@ -2455,7 +2471,7 @@ class MainViewModel @Inject constructor(
 
     /**
      * 一个转换任务的完整流水：取基底（备份/游戏目录/CDN）→ 解包 mod 文件 →
-     * 重打包（或纯还原）→ 落到 Download/Shared。任何一步失败即整任务失败，
+     * 重打包（或纯还原）→ 应用暂存（无 Shizuku 时同时导出 Download/Shared）。任何一步失败即整任务失败，
      * 临时文件在 finally 里全部清掉。
      *
      * 空 modsToInstall = 纯还原任务（一键卸载走这条），不替换任何资源。
@@ -2497,9 +2513,7 @@ class MainViewModel @Inject constructor(
                 }
                 if (repacked.length() <= 0L) throw IOException("已转换产物为空：${singleConverted.name}")
                 jobContext.ensureActive()
-                if (saveFileToDownloads(context, repacked, relativePath, "Shared") == null) {
-                    throw IOException("无法写入系统 Download/Shared 目录，请检查存储空间或权限")
-                }
+                stageConversionOutput(context, repacked, relativePath)
                 updateJobStatus(installJob.jobId, JobStatus.Finished(relativePath))
                 return
             }
@@ -2618,14 +2632,9 @@ class MainViewModel @Inject constructor(
                 if (!ok) throw IOException("重打包失败：$message")
             }
 
-            // ---- 落到公共目录 ----
             jobContext.ensureActive()
-            val publicUri = saveFileToDownloads(context, repacked, relativePath, "Shared")
-            if (publicUri != null) {
-                updateJobStatus(installJob.jobId, JobStatus.Finished(relativePath))
-            } else {
-                throw Exception("无法写入系统 Download/Shared 目录，请检查存储空间或权限")
-            }
+            stageConversionOutput(context, repacked, relativePath)
+            updateJobStatus(installJob.jobId, JobStatus.Finished(relativePath))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -3116,6 +3125,7 @@ class MainViewModel @Inject constructor(
             var ok = 0
             var reconcile = 0
             try {
+                reconcileBeforeInstall()
                 if (!InstallService.start(appContext, jobs.size)) {
                     failAllJobsForRefusedForegroundService()
                     return@launch
@@ -4002,14 +4012,30 @@ class MainViewModel @Inject constructor(
 
         val moveConnectionToken = ShizukuManager.acquireConnection()
         var commitRequested = false
+        var usingLegacyShared = false
         try {
+            reconcileBeforeInstall()
             // T22：**提交执行搬进 InstallService**。以前这里直接调 executor，
             // 协程挂在 viewModelScope 上 —— 用户退出界面时 onCleared 会取消它，
             // 在游戏目录留下半个 __data。现在服务持有自己的 scope，
             // 界面销毁不影响提交；ViewModel 只等结果、做 UI 收尾。
             val request = withContext(Dispatchers.IO) {
-                val shared = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Shared")
+                val privateShared = privateConversionSharedDir()
+                usingLegacyShared = !jobs.all { File(privateShared, (it.status as JobStatus.Finished).relativePath).isFile }
+                val shared = if (usingLegacyShared) {
+                    File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Shared")
+                } else privateShared
                 val targets = journalTargetsForJobs(shared, jobs, quality, astc, installedAt)
+                if (usingLegacyShared) {
+                    // File.isFile can hide an access denial as a missing file.
+                    for (target in targets.filter { it.dataBytes == 0L }) {
+                        try {
+                            Files.size(File(shared, "${target.bundleName}/${target.hashDir}/__data").toPath())
+                        } catch (_: NoSuchFileException) {
+                            // Keep the usual missing-output error from staging.
+                        }
+                    }
+                }
                 val removals = targets.filter { it.recoveryFacts?.clearTargetLedger == true }
                     .map { it.bundleName }.toSet()
                 MoveCommitRequest(
@@ -4074,8 +4100,20 @@ class MainViewModel @Inject constructor(
             }
             throw cancelled
         } catch (failure: Exception) {
-            if (commitRequested) reportMoveExecutionFailure(failure.message.orEmpty())
-            else _moveState.value = MoveState.Failed("装入预检失败，未改动游戏文件：${failure.message.orEmpty()}")
+            if (commitRequested) {
+                reportMoveExecutionFailure(failure.message.orEmpty())
+            } else {
+                val permissionDenied = usingLegacyShared && generateSequence<Throwable>(failure) { it.cause }.any {
+                    val detail = it.message.orEmpty()
+                    it is AccessDeniedException || detail.contains("EACCES", ignoreCase = true) ||
+                        detail.contains("Permission denied", ignoreCase = true)
+                }
+                _moveState.value = if (permissionDenied) {
+                    MoveState.Failed("读取旧暂存文件被系统拦截（卸载重装残留权限冲突），请重新点击应用/转换即可自动修复")
+                } else {
+                    MoveState.Failed("装入预检失败，未改动游戏文件：${failure.message.orEmpty()}")
+                }
+            }
         } finally {
             ShizukuManager.releaseConnection(moveConnectionToken)
         }
@@ -4148,6 +4186,13 @@ class MainViewModel @Inject constructor(
         return available
     }
 
+    private fun reconcileOnShizukuConnect() {
+        if (refreshShizukuReadiness() &&
+            _recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.PendingReconciliation
+        ) {
+            launchAutomaticReconciliation()
+        }
+    }
 
     /**
      * 重新检测 Shizuku 是否已启动，并就地更新完成/还原对话框的状态。
@@ -5736,6 +5781,29 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    private fun privateConversionSharedDir(context: Context = appContext): File =
+        File(context.getExternalFilesDir(null) ?: context.filesDir, "staged_shared")
+
+    private fun saveFileToPrivateShared(context: Context, source: File, relativeDestPath: String): Boolean = try {
+        val destination = File(privateConversionSharedDir(context), relativeDestPath)
+        AtomicFileWriter(canOverwriteInPlace = { false }).write(destination) { output ->
+            source.inputStream().use { it.copyTo(output, FILE_COPY_BUFFER_BYTES) }
+        }
+        true
+    } catch (e: Exception) {
+        Log.w("MainViewModel", "无法写入应用暂存文件：$relativeDestPath", e)
+        false
+    }
+
+    private fun stageConversionOutput(context: Context, source: File, relativePath: String) {
+        if (!saveFileToPrivateShared(context, source, relativePath)) {
+            throw IOException("无法写入应用暂存目录，请检查手机剩余存储空间")
+        }
+        if (!ShizukuManager.isAvailable() && saveFileToDownloads(context, source, relativePath, "Shared") == null) {
+            throw IOException("无法写入系统 Download/Shared 目录，请检查存储空间或权限")
+        }
+    }
+
     /**
      * 把一个产物文件写进公共 Download 目录（MediaStore）。
      *
@@ -5868,7 +5936,7 @@ class MainViewModel @Inject constructor(
                 return PreviewAssets(
                     File(tempDir, File(cached.first).name).absolutePath,
                     File(tempDir, File(cached.second).name).absolutePath,
-                    tempDir.listFiles()?.filter { it.name.endsWith(".png") }
+                    tempDir.listFiles()?.filter { it.name.endsWith(".png", true) }
                         ?.map { it.absolutePath }.orEmpty()
                 )
             }
@@ -5901,16 +5969,13 @@ class MainViewModel @Inject constructor(
         }
 
         val files = outDir.listFiles()?.toList().orEmpty()
-        val skel = files.firstOrNull { it.name.endsWith(".skel", true) }
-            ?: files.firstOrNull { it.name.endsWith(".json", true) }
-        val atlas = files.firstOrNull { it.name.endsWith(".atlas", true) }
-        if (skel == null || atlas == null) {
+        val pair = PreviewCacheRepository.findPair(outDir)
+        val pngs = files.filter { it.isFile && it.name.endsWith(".png", true) }
+        if (pair == null) {
             // 有图没骨架：不算失败——静态查看兜底（预解包侧同样只认骨架，
             // 这里至少让用户当场看到贴图）
-            val pngs = files.filter { it.name.endsWith(".png") }
-                .map { it.absolutePath }
             if (pngs.isNotEmpty()) {
-                return PreviewAssets(null, null, pngs)
+                return PreviewAssets(null, null, pngs.map { it.absolutePath })
             }
             previewCacheRepository.delete(bundleName, hashDir, srcSize)
             _previewState.value = PreviewState.Failed(
@@ -5922,10 +5987,11 @@ class MainViewModel @Inject constructor(
 
         files.filter { it.isFile && !it.name.startsWith(".") }
             .forEach { it.copyTo(File(tempDir, it.name), overwrite = true) }
+        val (skel, atlas) = pair
         return PreviewAssets(
             File(tempDir, skel.name).absolutePath,
             File(tempDir, atlas.name).absolutePath,
-            files.filter { it.name.endsWith(".png") }.map { it.absolutePath }
+            pngs.map { File(tempDir, it.name).absolutePath }
         )
     }
 
@@ -6040,19 +6106,16 @@ class MainViewModel @Inject constructor(
                 }
         }
 
-        var skel: String? = null
-        var atlas: String? = null
+        var skel: File? = null
+        var atlas: File? = null
+        val jsonCandidates = mutableListOf<File>()
         val pngs = mutableListOf<String>()
-        fun onExtracted(fileName: String, dest: File) {
+        fun onExtracted(dest: File) {
+            val fileName = dest.name
             when {
-                fileName.endsWith(".skel", ignoreCase = true) -> skel = dest.absolutePath
-                fileName.endsWith(".json", ignoreCase = true) -> {
-                    // .skel 优先于 .json：避免包内的非骨骼元数据 json 把已找到的 .skel 覆盖掉
-                    if (skel == null || !skel!!.endsWith(".skel", ignoreCase = true)) {
-                        skel = dest.absolutePath
-                    }
-                }
-                fileName.endsWith(".atlas", ignoreCase = true) -> {
+                fileName.endsWith(".json", ignoreCase = true) -> jsonCandidates.add(dest)
+                PreviewCacheRepository.hasSkeleton(fileName) -> skel = dest
+                PreviewCacheRepository.hasAtlas(fileName) -> {
                     runCatching {
                         val normalized = dest.readLines().joinToString("\n") { line ->
                             val trimmed = line.trim()
@@ -6068,49 +6131,55 @@ class MainViewModel @Inject constructor(
                         }
                         dest.writeText(normalized)
                     }
-                    atlas = dest.absolutePath
+                    atlas = dest
                 }
                 fileName.endsWith(".png", ignoreCase = true) -> pngs.add(dest.absolutePath)
             }
         }
 
-        val previewExts = setOf(".skel", ".json", ".atlas", ".png")
+        fun isPreviewFile(name: String) = !shouldIgnoreModEntry(name) &&
+            (PreviewCacheRepository.hasSkeleton(name) || PreviewCacheRepository.hasAtlas(name) ||
+                name.endsWith(".png", ignoreCase = true))
+
         if (modInfo.isDirectory) {
-            DocumentFile.fromTreeUri(context, modInfo.uri)?.listFiles()?.forEach { file ->
-                val fileName = file.name ?: ""
-                if (!shouldIgnoreModEntry(fileName) &&
-                    previewExts.any { fileName.endsWith(it, ignoreCase = true) }) {
-                    val normalizedName = fileName.lowercase(java.util.Locale.ROOT)
-                    val dest = File(tempDir, normalizedName)
-                    context.contentResolver.openInputStream(file.uri)?.use { input ->
-                        dest.outputStream().use { input.copyTo(it) }
+            fun extractDirectory(dir: DocumentFile, depth: Int) {
+                for (file in dir.listFiles()) {
+                    val fileName = file.name ?: continue
+                    if (!JournalMoveFacts.isSafeSegment(fileName)) continue
+                    if (file.isDirectory) {
+                        if (depth < 3 && !shouldIgnoreModEntry(fileName)) extractDirectory(file, depth + 1)
+                    } else if (file.isFile && isPreviewFile(fileName)) {
+                        val dest = File(tempDir, fileName.lowercase(java.util.Locale.ROOT))
+                        context.contentResolver.openInputStream(file.uri)?.use { input ->
+                            dest.outputStream().use { input.copyTo(it) }
+                            onExtracted(dest)
+                        }
                     }
-                    onExtracted(normalizedName, dest)
                 }
             }
+            DocumentFile.fromTreeUri(context, modInfo.uri)?.let { extractDirectory(it, 0) }
         } else {
             context.contentResolver.openInputStream(modInfo.uri)?.use { fis ->
                 ZipInputStream(fis).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
                         val fileName = entry.name.replace('\\', '/').substringAfterLast('/')
-                        if (!entry.isDirectory &&
-                            fileName.isNotBlank() &&
-                            fileName != "." &&
-                            fileName != ".." &&
-                            !shouldIgnoreModEntry(fileName) &&
-                            previewExts.any { fileName.endsWith(it, ignoreCase = true) }) {
+                        if (!entry.isDirectory && isPreviewFile(fileName)) {
                             val normalizedName = fileName.lowercase(java.util.Locale.ROOT)
                             val dest = File(tempDir, normalizedName)
                             dest.outputStream().use { zis.copyTo(it) }
-                            onExtracted(normalizedName, dest)
+                            onExtracted(dest)
                         }
                         entry = zis.nextEntry
                     }
                 }
             }
         }
-        return PreviewAssets(skel, atlas, pngs)
+        val pair = PreviewCacheRepository.findPair(tempDir)
+        val skeleton = pair?.first ?: skel ?: jsonCandidates.firstOrNull {
+            PreviewCacheRepository.spineJsonVersion(it) != null
+        }
+        return PreviewAssets(skeleton?.absolutePath, (pair?.second ?: atlas)?.absolutePath, pngs)
     }
 
     // ------------------------------------------------ 检查更新
@@ -6178,8 +6247,31 @@ class MainViewModel @Inject constructor(
      * 核对并修复安装记录：只读拷出游戏 __data、按冻结 SHA 补账，不重新安装。
      */
     fun reconcilePendingInstalls() {
-        markBundleCleanStatesDirty()
-        installScope.launch {
+        installScope.launch { performReconciliation(silentWhenSettled = false) }
+    }
+
+    private fun launchAutomaticReconciliation() {
+        installScope.launch { performReconciliation(silentWhenSettled = true) }
+    }
+
+    private suspend fun reconcileBeforeInstall() {
+        if (hasPendingReconciliation() && ShizukuManager.isAvailable()) {
+            performReconciliation(silentWhenSettled = true)
+        }
+    }
+
+    private suspend fun hasPendingReconciliation(): Boolean = withContext(Dispatchers.IO) {
+        installedModRepository.checkRecovery() is OperationJournalStore.RecoveryVerdict.PendingReconciliation
+    }
+
+    private suspend fun performReconciliation(silentWhenSettled: Boolean) {
+        // An install must wait for an automatic recovery already triggered by Shizuku.
+        // A duplicate manual request can return without starting another observation.
+        if (silentWhenSettled) reconciliationMutex.lock()
+        else if (!reconciliationMutex.tryLock()) return
+        try {
+            if (silentWhenSettled && !hasPendingReconciliation()) return
+            markBundleCleanStatesDirty()
             val connection = ShizukuManager.acquireConnection()
             val unreadableTargets = AtomicInteger(0)
             val confirmedUntouchedTargets = AtomicInteger(0)
@@ -6217,7 +6309,10 @@ class MainViewModel @Inject constructor(
                 withContext(Dispatchers.Main) {
                     refreshRecoveryStateAfterResolution()
                     runCatching { refreshInstallStates() }
-                    _ledgerResetNotice.value = settledMessage ?: when (result) {
+                    val settled = settledMessage != null || result is RecoveryApplyResult.Applied
+                    _ledgerResetNotice.value = if (silentWhenSettled && settled &&
+                        _recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.Consistent
+                    ) null else settledMessage ?: when (result) {
                         is RecoveryApplyResult.Applied -> "核对完成：已按游戏文件内容同步装入记录。"
                         is RecoveryApplyResult.NotApplied -> result.error.message +
                             "\n\n请确认 Shizuku 已启动并授权后重试。若决定放弃核对，可手动选择「忽略并清除记录」。"
@@ -6227,6 +6322,8 @@ class MainViewModel @Inject constructor(
                 markBundleCleanStatesDirty()
                 ShizukuManager.releaseConnection(connection)
             }
+        } finally {
+            reconciliationMutex.unlock()
         }
     }
 

@@ -54,7 +54,10 @@ internal const val FILE_COPY_BUFFER_BYTES = 256 * 1024
  * `core/fileaccess` 整包的约定，且因此能在 JVM 单测与设备 instrumentation 里直接跑。
  * 目标路径之所以能在这两个环境都对，是因为本类只用 `java.io` + `java.nio.file`。
  */
-class AtomicFileWriter {
+class AtomicFileWriter internal constructor(
+    private val canOverwriteInPlace: (File) -> Boolean,
+) {
+    constructor() : this(File::canWrite)
 
     /**
      * 把 [write] 产出的字节原子地提交到 [target]。
@@ -84,7 +87,7 @@ class AtomicFileWriter {
             // 非 Root Shizuku（UID=2000 shell）在游戏 2750（drwxr-s---）目录下无目录写权限无法创建同目录暂存件，
             // 但已存在的 __data（0660 rw-rw----）对 ext_data_rw 组可写：先在系统临时目录完成写入与 verifyBeforeCommit，
             // 校验通过后再流式覆写目标并二次校验，既保证源异常时不破坏目标，又兼容 ADB Shizuku。
-            if (target.isFile && target.canWrite()) {
+            if (target.isFile && canOverwriteInPlace(target)) {
                 writeViaSystemTempWhenDirNotWritable(target, verifyBeforeCommit, write)
                 return
             }
@@ -325,7 +328,7 @@ class AtomicFileWriter {
         } catch (e: IOException) {
             // 部分 Android 16 FUSE 在 2750 目录下拒绝非 owner 跨文件 rename 覆盖已有目标，
             // 若 staged 已通过 verifyBeforeCommit 且 target 本身可写，则流式写回 target 并删除 staged。
-            if (target.isFile && target.canWrite() && staged.isFile) {
+            if (staged.isFile && target.isFile && canOverwriteInPlace(target)) {
                 FileOutputStream(target).use { out ->
                     staged.inputStream().use { input -> input.copyTo(out, FILE_COPY_BUFFER_BYTES) }
                     out.flush()

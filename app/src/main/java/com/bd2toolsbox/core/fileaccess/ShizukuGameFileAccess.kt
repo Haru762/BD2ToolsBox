@@ -110,8 +110,8 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess, TargetWrite
         .processNameSuffix("file_service")
         .debuggable(android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.R)
         .tag("file_service")
-        // v12 adds processUid/canWriteTarget and restarts the daemon for write preflight.
-        .version(12)
+        // Restart existing daemons so write preflight uses the FUSE probes.
+        .version(13)
 
     private inner class Binding : ServiceConnection, IBinder.DeathRecipient {
         val ready = CompletableDeferred<Boolean>()

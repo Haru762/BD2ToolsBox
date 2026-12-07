@@ -53,8 +53,8 @@ class BundleListingSnapshot {
 
     companion object {
         /**
-         * 枚举 `Shared/{bundleName}/{hash}/__data`；一个 bundle 只取第一个含 `__data`
-         * 的 hash 目录。`sizeBytes` 是 `__data` 实际字节数，供干净检测与 catalog 官方大小比对。
+         * 枚举 `Shared/{bundleName}/{hash}/__data`；一个 bundle 只取 `__data` 最新的
+         * hash 目录。`sizeBytes` 是 `__data` 实际字节数，供干净检测与 catalog 官方大小比对。
          *
          * 读失败（目录不存在、`listFiles()` 返 null）抛 [IOException]，**不**静默跳过 ——
          * 旧实现用 `?.forEach` 跳过，等于把「这个 bundle 目录读失败」当成「没有内容」。
@@ -107,12 +107,21 @@ class BundleListingSnapshot {
             if (!bundleDir.isDirectory) return null
             val hashDirs = bundleDir.listFiles()
                 ?: throw IOException("Cannot list bundle directory (listFiles returned null): ${bundleDir.absolutePath}")
+            var bestHash: File? = null
+            var bestData: File? = null
+            var bestMtime = Long.MIN_VALUE
             for (hashDir in hashDirs) {
                 if (!hashDir.isDirectory) continue
                 val dataFile = File(hashDir, "__data")
-                if (dataFile.isFile) return BundleEntry(bundleDir.name, hashDir.name, dataFile.length())
+                if (!dataFile.isFile) continue
+                val mtime = dataFile.lastModified()
+                if (bestHash == null || mtime > bestMtime || (mtime == bestMtime && hashDir.name > bestHash.name)) {
+                    bestHash = hashDir
+                    bestData = dataFile
+                    bestMtime = mtime
+                }
             }
-            return null
+            return if (bestHash != null && bestData != null) BundleEntry(bundleDir.name, bestHash.name, bestData.length()) else null
         }
     }
 }

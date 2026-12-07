@@ -49,7 +49,7 @@
 
 | 组件 | 位置 | 许可 | 版权 |
 |---|---|---|---|
-| [PixiJS](https://github.com/pixijs/pixijs) 6.5.10 | `assets/spine-viewer/js/pixi.min.js` | MIT | (c) 2013-2023 Mathew Groves, Chad Engler |
+| [PixiJS](https://github.com/pixijs/pixijs) 6.5.10 | `assets/spine-viewer/js/pixi.min.js`, `assets/spine-viewer/js/pixi-unsafe-eval.min.js` | MIT | (c) 2013-2023 Mathew Groves, Chad Engler |
 | [pixi-spine](https://github.com/pixijs/spine) 3.1.2 | **不随包**，运行时下载 | SPINE-LICENSE（专有） | (c) 2019-2020 Ivan Igorevich Popelyshev |
 
 ### Android 依赖（Gradle）

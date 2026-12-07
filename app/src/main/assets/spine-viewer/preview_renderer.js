@@ -87,6 +87,12 @@
         return pages;
     }
 
+    function atlasPage(pages, name) {
+        return pages.get(name) ||
+            Array.from(pages.entries()).find(([key]) => key.toLowerCase() === String(name).toLowerCase())?.[1] ||
+            { pma: false };
+    }
+
     async function loadPage(atlasDir, name, reader) {
         const parts = name.replace(/\\/g, '/').split('/');
         if (parts.some(part => !part || part === '.' || part === '..' || part.includes(':'))) {
@@ -136,6 +142,14 @@
                     att.computeWorldVertices(slot, 0, v.length, v, 0, 2);
                 } else {
                     v = new Float32Array(8);
+                    // Spine 4.1 JSON region offsets can be zero until the first render.
+                    if (att.offset && att.offset.length === 8 && att.offset.every(v => v === 0)) {
+                        if (typeof att.updateOffset === 'function') {
+                            try { att.updateOffset(); } catch (_) {}
+                        } else if (typeof att.updateRegion === 'function') {
+                            try { att.updateRegion(); } catch (_) {}
+                        }
+                    }
                     att.computeWorldVertices(slot, v, 0, 2);
                 }
             } catch (_) {
@@ -392,7 +406,7 @@
         const atlas = await new Promise((resolve, reject) => {
             new spine.TextureAtlas(atlasText, (name, callback) => {
                 loadPage(atlasDir, name, readImage).then(image => {
-                    const mode = pages.get(name).pma ? ALPHA_MODES.PMA : ALPHA_MODES.UNPACK;
+                    const mode = atlasPage(pages, name).pma ? ALPHA_MODES.PMA : ALPHA_MODES.UNPACK;
                     const texture = pixi.BaseTexture.from(image, { alphaMode: mode });
                     textures.set(name, texture);
                     callback(texture);
@@ -457,7 +471,7 @@
             setSpeed(value) { state.timeScale = value; },
             setAlpha(mode) {
                 textures.forEach((texture, name) => {
-                    const usePma = mode === 'auto' ? pages.get(name).pma : mode === 'on';
+                    const usePma = mode === 'auto' ? atlasPage(pages, name).pma : mode === 'on';
                     texture.alphaMode = usePma ? ALPHA_MODES.PMA : ALPHA_MODES.UNPACK;
                     texture.update();
                 });
@@ -478,7 +492,7 @@
         for (const page of atlas.pages) {
             // The renderer takes one blend mode. Normalize straight pages only when a
             // mixed atlas needs PMA blending; never multiply an already-PMA page twice.
-            const multiply = hasPma && !pages.get(page.name).pma;
+            const multiply = hasPma && !atlasPage(pages, page.name).pma;
             const image = typeof createImageBitmap === 'function'
                 ? await loadPage(atlasDir, page.name, async url => createImageBitmap(await requestFile(url, 'blob'), {
                     premultiplyAlpha: multiply ? 'premultiply' : 'none',
@@ -601,7 +615,10 @@
         const version = json ? model && model.skeleton && model.skeleton.spine : binaryVersion(model);
         if (json && typeof version !== 'string') throw new Error('Not a Spine skeleton JSON.');
         const use42 = /^4\.2(?:\.|$)/.test(version);
-        if (!use42) await loadScript('./js/pixi.min.js');
+        if (!use42) {
+            await loadScript('./js/pixi.min.js');
+            await loadScript('./js/pixi-unsafe-eval.min.js');
+        }
         await loadScript(runtimeUrl(params.get(use42 ? 'runtime42' : 'runtime'), use42));
         const atlasText = atlasRaw.replace(/^\uFEFF/, '');
         const pages = atlasPages(atlasText);

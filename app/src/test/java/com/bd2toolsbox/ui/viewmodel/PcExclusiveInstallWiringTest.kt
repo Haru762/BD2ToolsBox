@@ -526,21 +526,24 @@ class PcExclusiveInstallWiringTest {
     }
 
     @Test fun nonRootPlanSkipsMissingBundlesAndHashDirectoriesButKeepsDownloadedTargets() = runTest(dispatcher) {
-        val names = listOf("downloaded", "missing", "wrong-hash")
+        val names = listOf("downloaded", "missing", "wrong-hash", "parallel-hash")
         val targets = names.map { PcExclusiveTarget(it, "hash", 100L, PcExclusiveCategory.GACHA, "id", "asset") }
         setField("cachedPcExclusiveCatalog", "HD" to PcExclusiveCatalogResult("v1", false, targets))
         every { access.isAvailable() } returns true
         coEvery { ShizukuManager.statGameBundles(names) } returns mapOf(
             "downloaded" to ("hash" to 100L), "wrong-hash" to ("old" to 100L),
+            "parallel-hash" to ("other-hash" to 100L),
         )
-        coEvery { ShizukuManager.canWriteGameBundleTarget("__bd2_probe_nonexistent__", "__probe__") } returns false
+        coEvery { ShizukuManager.canWriteGameBundleTarget(any(), any()) } returns false
+        coEvery { ShizukuManager.canWriteGameBundleTarget("parallel-hash", "hash") } returns true
 
         vm.openPcExclusiveDialog()
         val ready = awaitPcExclusiveReady()
 
-        assertEquals(listOf("downloaded"), ready.effectiveTargets.map { it.bundleName })
+        assertEquals(listOf("downloaded", "parallel-hash"), ready.effectiveTargets.map { it.bundleName })
         assertEquals(listOf("missing", "wrong-hash"), ready.missingInGameTargets.map { it.bundleName })
-        assertEquals(100L, ready.estimatedDownloadBytes)
+        assertEquals(200L, ready.estimatedDownloadBytes)
+        coVerify(exactly = 1) { ShizukuManager.canWriteGameBundleTarget("parallel-hash", "hash") }
         vm.dismissPcExclusiveDialog()
         coEvery { ShizukuManager.canWriteGameBundleTarget("__bd2_probe_nonexistent__", "__probe__") } returns true
         vm.openPcExclusiveDialog()

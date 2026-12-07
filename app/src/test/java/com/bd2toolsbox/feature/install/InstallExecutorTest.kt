@@ -59,10 +59,10 @@ class InstallExecutorTest {
 
     @After fun teardown() = unmockkAll()
 
-    private fun target(name: String, restore: Boolean = false): JournalTarget {
+    private fun target(name: String, restore: Boolean = false, modName: String = name): JournalTarget {
         File(shared, "$name/hash/__data").apply { parentFile!!.mkdirs(); writeText("new $name") }
         val records = if (restore) emptyList() else listOf(
-            LedgerRecord("mod:$name", name, "family", name, "HD", true, 17L)
+            LedgerRecord("mod:$name", modName, "family", name, "HD", true, 17L)
         )
         return JournalMoveFacts.target(shared, name, "$name/hash/__data", records.map { it.modUri }, records)
     }
@@ -96,11 +96,12 @@ class InstallExecutorTest {
         assertFalse(connected)
     }
 
-    @Test fun unwritableFirstTargetFailsBeforeIntentAndClearsTheJournal() = runTest {
-        val selected = target("selected")
+    @Test fun singleUnwritableTargetReportsTheModNameWithoutOpeningAJournal() = runTest {
+        val selected = target("selected", modName = "Summer Costume")
         val preflightAccess = object : GameFileAccess by access, TargetWritePreflight {
             override suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean {
                 assertTrue(connected)
+                assertFalse(repository.journalFile().exists())
                 assertEquals("selected", bundleName)
                 assertEquals("hash", hashDir)
                 return false
@@ -114,7 +115,8 @@ class InstallExecutorTest {
         assertFalse(result.submission.filesReplaced)
         assertFalse(result.submission.requiresReconciliation)
         assertEquals(OperationErrorKind.IO, result.submission.error?.kind)
-        assertTrue(result.submission.message.contains("游戏尚未下载该资源包"))
+        assertEquals("selected", result.submission.error?.target)
+        assertTrue(result.submission.message.contains("游戏内尚未缓存「Summer Costume」的原版资源"))
         assertFalse(repository.journalFile().exists())
         assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, repository.checkRecovery())
         assertNull(repository.checkSubmitAllowed())
@@ -124,23 +126,34 @@ class InstallExecutorTest {
         assertFalse(connected)
     }
 
-    @Test fun unwritableLaterTargetRetainsTheEarlierWriteIntentForRecovery() = runTest {
-        val targets = listOf(target("selected"), target("missing"))
+    @Test fun unwritableFirstTargetIsSkippedAndTheLaterTargetIsInstalledAndRecorded() = runTest {
+        val targets = listOf(target("missing"), target("selected"))
+        val checkedTargets = mutableListOf<String>()
         val preflightAccess = object : GameFileAccess by access, TargetWritePreflight {
-            override suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean =
-                bundleName == "selected"
+            override suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean {
+                assertTrue(connected)
+                assertFalse(repository.journalFile().exists())
+                assertEquals("hash", hashDir)
+                checkedTargets += bundleName
+                return bundleName == "selected"
+            }
         }
         val result = InstallExecutor(repository, preflightAccess).move(
             OperationId("task-a"), shared, staging, targets, emptySet(),
         )
 
-        assertFalse(result.submission.completedSuccessfully)
+        assertEquals(listOf("missing", "selected"), checkedTargets)
+        assertTrue(result.submission.message, result.submission.completedSuccessfully)
         assertTrue(result.submission.filesReplaced)
-        assertTrue(result.submission.requiresReconciliation)
-        assertTrue(repository.journalFile().exists())
-        assertEquals(listOf("selected"), repository.pendingRecoveryTargets().map { it.target.bundleName })
+        assertFalse(result.submission.requiresReconciliation)
+        assertTrue(result.submission.message.contains("1 个游戏内尚未缓存的资源已自动跳过"))
+        assertFalse(repository.journalFile().exists())
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, repository.checkRecovery())
+        assertEquals(setOf("mod:selected"), repository.load().keys)
         assertEquals("new selected", File(game, "selected/hash/__data").readText())
         assertFalse(File(game, "missing").exists())
+        assertFalse(File(shared, "selected/hash/__data").exists())
+        assertTrue(File(shared, "missing/hash/__data").isFile)
         assertFalse(connected)
     }
 

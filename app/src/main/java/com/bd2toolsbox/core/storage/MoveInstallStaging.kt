@@ -154,10 +154,11 @@ class PreparedMoveInstall internal constructor(
     }
 
     /** Call only after both file submission and bookkeeping succeed. Changed sources are retained. */
-    fun cleanupSources(): List<String> {
+    fun cleanupSources(bundleNames: Set<String> = targets.map { it.bundleName }.toSet()): List<String> {
         if (closed) return listOf("暂存已关闭，保留源文件")
         val warnings = mutableListOf<String>()
         for ((relative, expected) in manifest.files) {
+            if (relative.substringBefore('/') !in bundleNames) continue
             try {
                 requireDirectory(sharedPath)
                 if (sharedPath.toRealPath() != sharedReal || identity.read(sharedReal) != sourceIdentity) {

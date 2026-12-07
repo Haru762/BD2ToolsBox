@@ -241,7 +241,7 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
 
     private fun copyStream(source: File, dest: File, allowEmptySource: Boolean = false) {
         val expectedSize = source.length()
-        AtomicFileWriter().write(
+        AtomicFileWriter(::probeFileOpenReadWrite).write(
             target = dest,
             verifyBeforeCommit = { staged ->
                 val written = staged.length()
@@ -290,13 +290,38 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
     }
 }
 
-internal fun canProcessWriteTarget(dest: File, processUid: Int): Boolean {
+// FUSE can allow the shell to open a file writable even when faccessat(W_OK) denies it.
+internal fun probeFileOpenReadWrite(file: File): Boolean = try {
+    java.io.RandomAccessFile(file, "rw").use { true }
+} catch (_: Exception) {
+    false
+}
+
+internal fun probeDirCanCreate(dir: File, needSubdirectory: Boolean): Boolean {
+    val probe = File(dir, ".bd2_probe_${System.nanoTime()}_${Thread.currentThread().id}")
+    return try {
+        val created = if (needSubdirectory) probe.mkdir() else probe.createNewFile()
+        if (created) probe.delete()
+        created || probe.exists().also { if (it) probe.delete() }
+    } catch (_: Exception) {
+        runCatching { probe.delete() }
+        false
+    }
+}
+
+internal fun canProcessWriteTarget(
+    dest: File,
+    processUid: Int,
+    isFileWritable: (File) -> Boolean = ::probeFileOpenReadWrite,
+    isDirCreatable: (File, Boolean) -> Boolean = ::probeDirCanCreate,
+): Boolean {
     val target = dest.absoluteFile
-    if (target.exists()) return target.isFile && (processUid == 0 || target.canWrite())
+    if (target.exists()) return target.isFile && (processUid == 0 || isFileWritable(target))
     var ancestor = target.parentFile
     while (ancestor != null && !ancestor.exists()) ancestor = ancestor.parentFile
     if (ancestor == null || !ancestor.isDirectory) return false
-    return processUid == 0 || ancestor.canWrite()
+    if (processUid == 0) return true
+    return isDirCreatable(ancestor, ancestor != target.parentFile)
 }
 
 internal sealed interface PostChownAction {

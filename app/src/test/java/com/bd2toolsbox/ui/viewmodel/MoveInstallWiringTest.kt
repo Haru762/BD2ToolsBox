@@ -12,6 +12,7 @@ import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.python.PythonRuntime
 import com.bd2toolsbox.core.storage.BackupProvenance
 import com.bd2toolsbox.core.storage.BaselineSource
+import com.bd2toolsbox.core.storage.JournalMoveFacts
 import com.bd2toolsbox.core.storage.JvmTestStagingIdentity
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.OperationJournalStore
@@ -39,7 +40,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import rikka.shizuku.Shizuku
 import java.io.File
+import java.io.IOException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -56,6 +59,7 @@ class MoveInstallWiringTest {
     private lateinit var uninstallExecutor: UninstallExecutor
     private lateinit var engine: com.bd2toolsbox.core.engine.ModEngine
     private lateinit var shared: File
+    private lateinit var privateShared: File
     private lateinit var game: File
     private lateinit var cache: File
     private lateinit var context: Context
@@ -82,7 +86,9 @@ class MoveInstallWiringTest {
         every { context.filesDir } returns files
         every { context.externalCacheDir } returns cache
         every { context.cacheDir } returns temp.newFolder("internal-cache")
-        every { context.getExternalFilesDir(null) } returns temp.newFolder("external-files")
+        val externalFiles = temp.newFolder("external-files")
+        every { context.getExternalFilesDir(null) } returns externalFiles
+        privateShared = File(externalFiles, "staged_shared")
         every { context.applicationContext } returns context
         repo = InstalledModRepository(context)
         scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -135,6 +141,7 @@ class MoveInstallWiringTest {
         every { ShizukuManager.acquireConnection() } returns Any()
         every { ShizukuManager.releaseConnection(any()) } just Runs
         every { ShizukuManager.isRunning() } returns true
+        every { ShizukuManager.isAvailable() } returns false
         coEvery { ShizukuManager.listGameBundles() } returns null
         // T19: production `moveFilesToGame` no longer calls the whole-tree
         // `moveDownloadToGame` endpoint (removed from ShizukuManager) — every real
@@ -174,30 +181,110 @@ class MoveInstallWiringTest {
         field<MutableList<FailedJobInfo>>("unfinishedBackups").add(FailedJobInfo("selected", "disk full"))
     }
 
-    private fun stubConversionBoundaries() {
+    private fun stubConversionBoundaries(shizukuAvailable: Boolean = true) {
         mockkStatic(PythonRuntime::class)
         every { PythonRuntime.ensureStarted(context) } just Runs
         mockkObject(InstallService.Companion)
         every { InstallService.start(context, any()) } returns true
         every { InstallService.update(context, any(), any(), any()) } just Runs
         every { InstallService.stop(context) } just Runs
-        every { ShizukuManager.isAvailable() } returns true
-        val output = mockk<Uri>()
-        vm = spyk(vm, recordPrivateCalls = true)
-        every { vm["saveFileToDownloads"](context, any<File>(), any<String>(), "Shared") } answers {
-            val dest = File(shared, thirdArg<String>())
-            secondArg<File>().copyTo(dest, overwrite = true)
-            output
+        every { ShizukuManager.isAvailable() } returns shizukuAvailable
+        if (!shizukuAvailable) {
+            val output = mockk<Uri>()
+            vm = spyk(vm, recordPrivateCalls = true)
+            every { vm["saveFileToDownloads"](context, any<File>(), any<String>(), "Shared") } answers {
+                val dest = File(shared, thirdArg<String>())
+                secondArg<File>().copyTo(dest, overwrite = true)
+                output
+            }
         }
     }
 
     private fun plantPendingRecovery() {
-        val target = com.bd2toolsbox.core.storage.JournalMoveFacts.target(shared, "selected", "selected/hash/__data",
+        val target = JournalMoveFacts.target(shared, "selected", "selected/hash/__data",
             listOf("content://mods/selected"), listOf(com.bd2toolsbox.core.storage.LedgerRecord(
                 "content://mods/selected", "Recovered name", "family", "selected", "HD", false, 123L)))
         assertNull(repo.beginSubmit("pending", listOf(target)))
         assertNull(repo.markTargetReplacing())
         repo.releaseSubmit("pending")
+    }
+
+    private fun runStartupRecoveryCheck() {
+        MainViewModel::class.java.getDeclaredMethod("checkRecoveryOnStartup").apply { isAccessible = true }.invoke(vm)
+    }
+
+    private fun stubRecoveryObservation(content: String) {
+        coEvery { ShizukuManager.copyGameDataForRecovery("selected", "hash", any()) } answers {
+            File(thirdArg<String>()).writeText(content)
+            true
+        }
+    }
+
+    @Test fun connectedStartupRepairsMatchingContentWithoutShowingANotice() = runTest(dispatcher) {
+        plantPendingRecovery()
+        every { ShizukuManager.isAvailable() } returns true
+        stubRecoveryObservation("approved")
+
+        runStartupRecoveryCheck()
+        assertNull(vm.ledgerResetNotice.value)
+        joinMove()
+
+        assertEquals("Recovered name", repo.load()["content://mods/selected"]?.modName)
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, vm.recoveryVerdict.value)
+        assertFalse(repo.journalFile().exists())
+        assertNull(vm.ledgerResetNotice.value)
+        assertEquals(0, copyCalls)
+    }
+
+    @Test fun shizukuPermissionSilentlyClearsTheStartupNoticeForUntouchedContent() = runTest(dispatcher) {
+        plantPendingRecovery()
+        runStartupRecoveryCheck()
+        assertNotNull("Disconnected startup must still surface the pending journal", vm.ledgerResetNotice.value)
+        assertTrue(repo.journalFile().exists())
+
+        every { ShizukuManager.isAvailable() } returns true
+        stubRecoveryObservation("unchanged original")
+        field<Shizuku.OnRequestPermissionResultListener>("shizukuPermissionResult").onRequestPermissionResult(0, 0)
+        joinMove()
+
+        assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, vm.recoveryVerdict.value)
+        assertTrue(repo.load().isEmpty())
+        assertFalse(repo.journalFile().exists())
+        assertNull(vm.ledgerResetNotice.value)
+        assertEquals(0, copyCalls)
+    }
+
+    @Test fun moveWaitsForAnAutomaticRecoveryAlreadyStartedByTheShizukuBinder() = runTest(dispatcher) {
+        plantPendingRecovery()
+        runStartupRecoveryCheck()
+        every { ShizukuManager.isAvailable() } returns true
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        coEvery { ShizukuManager.copyGameDataForRecovery("selected", "hash", any()) } coAnswers {
+            entered.complete(Unit)
+            resume.await()
+            File(thirdArg<String>()).writeText("approved")
+            true
+        }
+        beforeCopy = {
+            assertEquals("Recovered name", repo.load()["content://mods/selected"]?.modName)
+        }
+        field<Shizuku.OnBinderReceivedListener>("shizukuBinderReceived").onBinderReceived()
+        entered.await()
+        try {
+            vm.moveFilesToGame()
+            val move = scope.coroutineContext[Job]!!.children.toList().last()
+            assertFalse("Move must wait for recovery", move.isCompleted)
+        } finally {
+            resume.complete(Unit)
+            joinMove()
+        }
+
+        coVerify(exactly = 1) { ShizukuManager.copyGameDataForRecovery("selected", "hash", any()) }
+        assertTrue(vm.moveState.value.toString(), vm.moveState.value is MoveState.Success)
+        assertEquals(1, copyCalls)
+        assertFalse(repo.journalFile().exists())
+        assertNull(vm.ledgerResetNotice.value)
     }
 
     @Test fun twoRecoveryClicksCannotStartOverlappingObservationsOnTheSameRepository() = runTest(dispatcher) {
@@ -345,6 +432,8 @@ class MoveInstallWiringTest {
             }
             assertTrue("Conversion never reached commit: ${vm.installJobs.value}", reachedCommit)
             assertEquals(MoveState.Moving, vm.moveState.value)
+            assertEquals("modded game format", File(privateShared, "selected/hash/__data").readText())
+            assertEquals("approved", File(shared, "selected/hash/__data").readText())
             assertEquals("clean game format", backups.backupFile("selected", "hash").readText())
             assertEquals(BaselineSource.RESTORE_PRODUCT, backups.trustedBaseline("selected", "hash")?.source)
             assertTrue(backups.hasVerifiedBackup("selected", "hash", forRestore = true))
@@ -358,6 +447,8 @@ class MoveInstallWiringTest {
             joinMove()
         }
         assertEquals("modded game format", File(game, "selected/hash/__data").readText())
+        assertFalse(File(privateShared, "selected/hash/__data").exists())
+        assertEquals("approved", File(shared, "selected/hash/__data").readText())
         assertTrue(vm.moveState.value is MoveState.Success)
         verify(exactly = 1) { InstallService.start(context, 1) }
         verify(exactly = 1) { InstallService.stop(context) }
@@ -381,6 +472,19 @@ class MoveInstallWiringTest {
         verify(exactly = 0) { engine.restoreBundle(any(), any(), any()) }
     }
 
+    @Test fun disconnectedConversionStillExportsForManualRootInstall() = runTest(dispatcher) {
+        stubConversionBoundaries(shizukuAvailable = false)
+        val mod = stubCdnRepack()
+
+        vm.startRepackFor(context, listOf(mod))
+        joinMove()
+
+        assertEquals("modded game format", File(privateShared, "selected/hash/__data").readText())
+        assertEquals("modded game format", File(shared, "selected/hash/__data").readText())
+        assertEquals(MainViewModel.MANUAL_INSTALL_COMMAND, vm.finalInstallResult.value?.command)
+        assertEquals(0, copyCalls)
+    }
+
     @Test fun missingConversionOutputFailsMovePreflightWithoutPromptingForRecovery() = runTest(dispatcher) {
         assertTrue(File(shared, "selected/hash/__data").delete())
 
@@ -393,6 +497,23 @@ class MoveInstallWiringTest {
         assertFalse(repo.journalFile().exists())
     }
 
+    @Test fun accessDeniedToLegacyStagingTellsTheUserToConvertAgain() = runTest(dispatcher) {
+        mockkObject(JournalMoveFacts)
+        every { JournalMoveFacts.target(shared, "selected", "selected/hash/__data", any(), any()) } throws
+            IOException("open failed: EACCES (Permission denied)")
+
+        vm.moveFilesToGame()
+        joinMove()
+
+        assertEquals(
+            MoveState.Failed("读取旧暂存文件被系统拦截（卸载重装残留权限冲突），请重新点击应用/转换即可自动修复"),
+            vm.moveState.value
+        )
+        assertEquals(0, copyCalls)
+        assertFalse(repo.journalFile().exists())
+        assertNull(vm.ledgerResetNotice.value)
+    }
+
     @Test fun unwritableFirstTargetFailsMoveWithoutPromptingForRecovery() = runTest(dispatcher) {
         val preflightAccess = object : GameFileAccess by access, TargetWritePreflight {
             override suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean = false
@@ -403,7 +524,7 @@ class MoveInstallWiringTest {
         joinMove()
 
         assertTrue(vm.moveState.value.toString(), vm.moveState.value is MoveState.Failed)
-        assertTrue((vm.moveState.value as MoveState.Failed).error.contains("游戏尚未下载该资源包"))
+        assertTrue((vm.moveState.value as MoveState.Failed).error.contains("游戏内尚未缓存「Original name」的原版资源"))
         assertEquals(0, copyCalls)
         assertFalse(repo.journalFile().exists())
         assertEquals(OperationJournalStore.RecoveryVerdict.Consistent, vm.recoveryVerdict.value)

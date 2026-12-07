@@ -32,13 +32,32 @@ class BundleListingSnapshotTest {
         assertEquals(11L, a.sizeBytes)
     }
 
-    @Test fun usesFirstHashDirectoryContainingData() {
+    @Test fun ignoresHashDirectoriesWithoutData() {
         val shared = temp.newFolder("Shared")
         File(shared, "a/emptyHash").mkdirs()          // 无 __data，应被跳过
         bundle(shared, "a", "realHash")
         val all = BundleListingSnapshot.enumerate(shared)
         assertEquals(1, all.size)
         assertEquals("realHash", all.single().hash)
+    }
+
+    @Test fun enumerateAndStatSelectTheLatestDataFileWithDeterministicTies() {
+        val shared = temp.newFolder("Shared")
+        bundle(shared, "a", "z-stale", bytes = 11)
+        bundle(shared, "a", "a-new", bytes = 22)
+        val newestTime = 1_700_000_000_000L
+        assertTrue(File(shared, "a/z-stale/__data").setLastModified(newestTime - 60_000))
+        assertTrue(File(shared, "a/a-new/__data").setLastModified(newestTime))
+
+        val newest = listOf(BundleEntry("a", "a-new", 22L))
+        assertEquals(newest, BundleListingSnapshot.enumerate(shared))
+        assertEquals(newest, BundleListingSnapshot.stat(shared, listOf("a")))
+
+        bundle(shared, "a", "b-tie", bytes = 33)
+        assertTrue(File(shared, "a/b-tie/__data").setLastModified(newestTime))
+        val tieWinner = listOf(BundleEntry("a", "b-tie", 33L))
+        assertEquals(tieWinner, BundleListingSnapshot.enumerate(shared))
+        assertEquals(tieWinner, BundleListingSnapshot.stat(shared, listOf("a")))
     }
 
     @Test fun pagesCoverTheWholeListWithoutOverlapOrOmission() {
@@ -129,7 +148,7 @@ class BundleListingSnapshotTest {
         assertEquals("每个目录只该枚举一次", 7, counting.listCalls)
     }
 
-    @Test fun aBundleWithSeveralHashDirsStopsAtTheFirstWithData() {
+    @Test fun severalHashesDoNotRequireListingTheirContents() {
         val shared = temp.newFolder("Shared")
         // 三个 hash 目录，只有第二个有 __data
         File(shared, "b/h1").mkdirs()
@@ -142,8 +161,8 @@ class BundleListingSnapshotTest {
 
         assertEquals(1, all.size)
         assertEquals("h2", all.single().hash)
-        // 顶层 + b 目录；命中后立刻 break，**不该**再进 h3
-        assertEquals("命中后必须停止枚举", 2, counting.listCalls)
+        // 顶层 + b 目录；只 stat 每个 __data，不枚举 hash 目录。
+        assertEquals(2, counting.listCalls)
     }
 
     @Test fun pagingDoesNotEnumerateTheTreeAgain() {

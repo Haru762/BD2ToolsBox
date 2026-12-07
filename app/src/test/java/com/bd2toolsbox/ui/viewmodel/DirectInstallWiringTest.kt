@@ -113,6 +113,7 @@ class DirectInstallWiringTest {
         every { InstallService.update(any(), any(), any(), any()) } just Runs
         every { InstallService.stop(any()) } just Runs
         every { ShizukuManager.isRunning() } returns true
+        every { ShizukuManager.isAvailable() } returns false
         coEvery { ShizukuManager.listGameBundles() } returns null
         mockkStatic(Python::class)
         every { Python.isStarted() } returns true
@@ -182,6 +183,30 @@ class DirectInstallWiringTest {
         assertTrue(state.error, state.error.contains("1 个未装入"))
         assertEquals(1, vm.finalInstallResult.value!!.successfulJobs)
         assertEquals(listOf("content://mods/a"), repo.load().keys.toList())
+    }
+
+    @Test fun directInstallSilentlyRepairsAnEarlierSubmissionBeforeWritingTheNextTarget() = runTest(dispatcher) {
+        coEvery { ShizukuManager.installConvertedBundle(any(), "a") } answers {
+            File(firstArg<String>()).copyRecursively(File(game, "a"), overwrite = true)
+            false to "Binder disconnected after copy"
+        }
+        install(listOf(product("a")))
+        assertTrue(repo.checkRecovery() is OperationJournalStore.RecoveryVerdict.PendingReconciliation)
+        assertNotNull(vm.ledgerResetNotice.value)
+
+        every { ShizukuManager.isAvailable() } returns true
+        coEvery { ShizukuManager.copyGameDataForRecovery("a", "hash", any()) } answers {
+            File(game, "a/hash/__data").copyTo(File(thirdArg<String>()), overwrite = true)
+            true
+        }
+        install(listOf(product("b")))
+
+        assertTrue(vm.moveState.value.toString(), vm.moveState.value is MoveState.Success)
+        assertEquals(setOf("content://mods/a", "content://mods/b"), repo.load().keys)
+        assertEquals("converted b", File(game, "b/hash/__data").readText())
+        assertFalse(repo.journalFile().exists())
+        assertNull(vm.ledgerResetNotice.value)
+        coVerify(exactly = 1) { ShizukuManager.installConvertedBundle(any(), "a") }
     }
 
     @Test fun directInstallCopiesOnlyTheSelectedDataAndReplacesTheWholeBundleLedger() = runTest(dispatcher) {
