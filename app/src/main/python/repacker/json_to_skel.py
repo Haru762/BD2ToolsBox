@@ -406,7 +406,30 @@ class _Writer:
         vertices = item.get('vertices') or []
         uvs = item.get('uvs') or []
         count = len(uvs) // 2 if kind == 2 else item.get('vertexCount', 0)
-        weighted = len(vertices) != 2 * count
+        weighted = (count > 0 and len(vertices) != 2 * count) if kind == 2 \
+            else len(vertices) != 2 * count
+        triangles = item.get('triangles', []) if kind == 2 else []
+        hull = item.get('hull', 0) if kind == 2 else 0
+        if kind == 2:
+            if len(uvs) % 2:
+                raise ValueError("Invalid Spine mesh UVs")
+            if len(triangles) % 3:
+                raise ValueError("Invalid Spine mesh triangles")
+            if any(not isinstance(value, int) or isinstance(value, bool)
+                   or value < 0 or value >= count for value in triangles):
+                raise ValueError("Invalid Spine mesh triangle index")
+            if self.is_42:
+                tri_count = len(triangles) // 3
+                eff_hull = 2 * count - 2 - tri_count
+                if eff_hull < 0:
+                    pad = (-eff_hull + 1) // 2
+                    uvs = list(uvs) + [0.0, 0.0] * pad
+                    vertices = list(vertices) + (
+                        [1, 0, 0.0, 0.0, 1.0] * pad if weighted
+                        else [0.0, 0.0] * pad
+                    )
+                    count += pad
+                    eff_hull = 2 * count - 2 - tri_count
 
         if self.is_42:
             flags = kind | (8 if name else 0)
@@ -441,13 +464,8 @@ class _Writer:
             if not self.is_42:
                 self.write(_color(color))
         elif kind == 2:
-            if len(uvs) % 2:
-                raise ValueError("Invalid Spine mesh UVs")
-            triangles, hull = item.get('triangles', []), item.get('hull', 0)
             if self.is_42:
-                if len(triangles) != (2 * count - hull - 2) * 3:
-                    raise ValueError("Invalid Spine 4.2 mesh triangle count")
-                self.var(hull)
+                self.var(eff_hull)
                 self.var(count)
                 self.vertices(vertices, count, weighted)
                 self.float(*uvs)

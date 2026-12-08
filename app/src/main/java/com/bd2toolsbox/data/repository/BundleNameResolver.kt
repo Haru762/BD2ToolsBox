@@ -12,6 +12,17 @@ import kotlinx.serialization.json.contentOrNull
 import org.json.JSONObject
 import java.io.File
 
+internal fun indexCharacterFileId(
+    out: MutableMap<String, Triple<String, String, String>>,
+    fileId: String,
+    info: Triple<String, String, String>,
+) {
+    out[fileId] = info
+    if (fileId.matches(Regex("^illust_dating\\d+_\\d+$", RegexOption.IGNORE_CASE))) {
+        out.putIfAbsent(fileId.substringBeforeLast('_'), info)
+    }
+}
+
 /**
  * 把 bundle 的 hash 名翻译成人能看懂的名字。
  *
@@ -207,12 +218,13 @@ class BundleNameResolver(
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val o = arr.optJSONObject(i) ?: continue
-                        val fid = o.optString("file_id").ifBlank { null } ?: continue
-                        out[fid] = Triple(
+                        val fid = o.optString("file_id").ifBlank { null }?.lowercase() ?: continue
+                        val triple = Triple(
                             o.optString("character").ifBlank { "未知角色" },
                             o.optString("costume").ifBlank { "未知皮肤" },
                             o.optString("type").ifBlank { "" }
                         )
+                        indexCharacterFileId(out, fid, triple)
                     }
                 }
             } catch (e: Exception) {

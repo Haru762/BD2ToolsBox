@@ -221,7 +221,13 @@ class CharacterRepository(private val context: Context) {
      */
     fun findBestMatch(fileId: String?, fileNames: List<String>): CharacterInfo? {
         if (fileId == null) return null
-        val candidates = ensureLut()[fileId] ?: return null
+        val normalizedFileId = fileId.lowercase()
+        val lut = ensureLut()
+        val candidates = lut[normalizedFileId]
+            ?: normalizedFileId.takeIf {
+                it.matches(Regex("^illust_dating\\d+_\\d+$", RegexOption.IGNORE_CASE))
+            }?.substringBeforeLast('_')?.let { lut[it] }
+            ?: return null
         if (candidates.size <= 1) return candidates.firstOrNull()
 
         if (fileNames.any { it.contains("cutscene", ignoreCase = true) }) {
@@ -259,7 +265,7 @@ class CharacterRepository(private val context: Context) {
 
     /** 从 mod 文件名里抽出 file_id（如 char000104），与 python 侧的正则保持同款。 */
     fun extractFileId(entryName: String): String? =
-        "(char\\d{6}|illust_dating\\d+|illust_special\\d+|illust_talk\\d+|npc\\d+|specialillust\\w+|storypack\\w+|\\bRhythmHitAnim\\b)"
+        "(char\\d{6}|illust_dating\\d+(?:_\\d+)?|illust_special\\d+|illust_talk\\d+|npc\\d+|specialillust\\w+|storypack\\w+|\\bRhythmHitAnim\\b)"
             .toRegex(RegexOption.IGNORE_CASE)
             .find(entryName)?.value?.lowercase()
 }

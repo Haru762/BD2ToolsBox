@@ -64,6 +64,21 @@ class BundleNameResolverTest {
         assertEquals(emptyList<String>(), resolver.listNpcCharacters())
     }
 
+    @Test
+    fun `multi stage dating skeleton names resolve through their base id`() {
+        val resolver = resolverFor("illust_dating23_1" to "Luvencia")
+        val fileIdOf = BundleNameResolver::class.java.getDeclaredMethod("fileIdOf", String::class.java)
+            .apply { isAccessible = true }
+        val characters = mutableMapOf<String, Triple<String, String, String>>()
+        indexCharacterFileId(characters, "illust_dating23_1", Triple("Luvencia", "Override Santa", "idle"))
+
+        for (asset in listOf("illust_dating23_1.skel", "illust_dating23_2.skel")) {
+            val baseId = fileIdOf.invoke(resolver, asset) as String
+            assertEquals("illust_dating23", baseId)
+            assertEquals("Luvencia", characters[baseId]?.first)
+        }
+    }
+
     private fun resolverFor(vararg entries: Pair<String, String>): BundleNameResolver {
         val data = buildJsonObject {
             put("characters", buildJsonArray {

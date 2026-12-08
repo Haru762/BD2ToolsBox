@@ -31,7 +31,11 @@ _FALLBACK_METADATA = {
     "illust_dating20": {"character": "Dalvi", "costume": "Bright Moon / DATING SIM"},
     "illust_dating21": {"character": "Yuri", "costume": "Forever Mascot / DATING SIM"},
     "illust_dating22": {"character": "Aquila", "costume": "Sealed Desires / DATING SIM"},
-    "illust_dating23": {"character": "Palette", "costume": "Miracle Present / DATING SIM"},
+    "illust_dating22_1": {"character": "Aquila", "costume": "Sealed Desires / DATING SIM"},
+    "illust_dating22_2": {"character": "Aquila", "costume": "Sealed Desires / DATING SIM"},
+    "illust_dating23": {"character": "Luvencia", "costume": "Override Santa / DATING SIM"},
+    "illust_dating23_1": {"character": "Luvencia", "costume": "Override Santa / DATING SIM"},
+    "illust_dating23_2": {"character": "Luvencia", "costume": "Override Santa / DATING SIM"},
 }
 
 # 表格里每行的两种形态：5 格完整行（首格角色名）、4 格续行（省略角色名，
@@ -44,6 +48,7 @@ def _metadata_for(file_id, metadata):
     stage = _DATING_STAGE.fullmatch(file_id)
     base_id = stage.group(1) if stage else file_id
     return (metadata.get(file_id) or metadata.get(base_id)
+            or metadata.get(f"{base_id}_1")
             or _FALLBACK_METADATA.get(file_id) or _FALLBACK_METADATA.get(base_id)
             or {"character": "Unknown Character", "costume": f"Unknown ({file_id})"})
 

@@ -30,9 +30,9 @@
             "hashed_name": "8baa51a877ce07175217936e5df96629"
         },
         {
-            "character": "Unknown Character",
+            "character": "Apostle Blade",
             "file_id": "illust_special7",
-            "costume": "Unknown (illust_special7)",
+            "costume": "Story Illust",
             "type": "idle",
             "hashed_name": "4616922f8db192fed538c02a67fddf1f"
         },
@@ -93,11 +93,11 @@
             "hashed_name": "841bfcd13b8dee37467f46b725aeff3c"
         },
         {
-            "character": "Palette",
-            "file_id": "illust_dating23",
-            "costume": "Miracle Present / DATING SIM",
+            "character": "Luvencia",
+            "file_id": "illust_dating23_2",
+            "costume": "Override Santa / DATING SIM",
             "type": "idle",
-            "hashed_name": "515565631c5da54cd5ea6d1816c0b0dc"
+            "hashed_name": "88f0bfe521a48ea71bdf9515c25009de"
         },
         {
             "character": "Refithea",
@@ -220,10 +220,10 @@
         },
         {
             "character": "Aquila",
-            "file_id": "illust_dating22",
+            "file_id": "illust_dating22_2",
             "costume": "Sealed Desires / DATING SIM",
             "type": "idle",
-            "hashed_name": "4b731d7ff54e9d1b85c3bb28ec9866ca"
+            "hashed_name": "a0d455693ca7f319daadfb4319f9245c"
         },
         {
             "character": "Teresse",
@@ -548,6 +548,13 @@
             "hashed_name": "09eb48f0f14b49eb0e60a2e3ea81bf23"
         },
         {
+            "character": "Aquila",
+            "file_id": "illust_dating22_1",
+            "costume": "Sealed Desires / DATING SIM",
+            "type": "idle",
+            "hashed_name": "4b731d7ff54e9d1b85c3bb28ec9866ca"
+        },
+        {
             "character": "Unknown Character",
             "file_id": "illust_talk4",
             "costume": "Unknown (illust_talk4)",
@@ -602,6 +609,13 @@
             "costume": "NPC",
             "type": "idle",
             "hashed_name": "e1af7526825437689e90e4ba7caa7816"
+        },
+        {
+            "character": "Luvencia",
+            "file_id": "illust_dating23_1",
+            "costume": "Override Santa / DATING SIM",
+            "type": "idle",
+            "hashed_name": "515565631c5da54cd5ea6d1816c0b0dc"
         },
         {
             "character": "Nebris",
@@ -3542,6 +3556,20 @@
             "costume": "Unknown (char704001)",
             "type": "idle",
             "hashed_name": "d4a9dbb5527d5cb61af9a07dc6fe23aa"
+        },
+        {
+            "character": "Aquila",
+            "file_id": "illust_dating22",
+            "costume": "Sealed Desires / DATING SIM",
+            "type": "idle",
+            "hashed_name": "26c46df6a917be35f212d4b0ce535941"
+        },
+        {
+            "character": "Luvencia",
+            "file_id": "illust_dating23",
+            "costume": "Override Santa / DATING SIM",
+            "type": "idle",
+            "hashed_name": "d63a47ee7450b90110c64539d3b40e2f"
         },
         {
             "character": "Unknown Character",

@@ -44,6 +44,11 @@ def _sorted_page_images(mod_dir, prefix, report, atlas_names=None):
     return names
 
 
+def _atlas_png_name(name):
+    basename = os.path.basename(name.replace('\\', '/')).lower()
+    return basename if basename.endswith('.png') else basename + '.png'
+
+
 def _plan(pages, prefix):
     """排好序的贴图两两配对，产出 [(源文件名列表, 输出文件名), ...]。
 
@@ -85,11 +90,17 @@ def run(mod_dir_path, progress_callback=print):
     if not atlas_db:
         report(f"  FATAL: {err or 'empty atlas'}")
         return ATLAS_UNPARSABLE
-    by_basename = {os.path.basename(name.replace('\\', '/')).lower(): value
-                   for name, value in atlas_db.items()}
+    by_basename = {}
+    for name, value in atlas_db.items():
+        page_name = _atlas_png_name(name)
+        if page_name in by_basename:
+            report(f"  FATAL: Duplicate atlas page basename: {page_name}")
+            return ATLAS_UNPARSABLE
+        by_basename[page_name] = value
     pages = _sorted_page_images(mod_dir_path, prefix, report, atlas_names=by_basename)
     if not pages:
-        return NO_OPERATIONS
+        report("  FATAL: Atlas pages do not match the PNG files.")
+        return ATLAS_UNPARSABLE
     if len(pages) != len(atlas_db) or len(by_basename) != len(atlas_db) \
             or {name.lower() for name in pages} != by_basename.keys():
         report("  FATAL: Atlas pages do not match the PNG files.")

@@ -302,6 +302,48 @@ def _atlas_in_dir(directory, stem):
     return os.path.join(directory, name) if name else None
 
 
+def _atlas_page_name(name):
+    basename = os.path.basename(name.replace('\\', '/')).lower()
+    return basename if basename.endswith('.png') else basename + '.png'
+
+
+def _ordered_atlas_pages(atlas_db):
+    pages, seen = [], set()
+    for key, page in atlas_db.items():
+        name = _atlas_page_name(key)
+        if name in seen:
+            raise RepackFailure(f"Duplicate Spine atlas page basename: {name}")
+        seen.add(name)
+        pages.append((name, page))
+    return pages
+
+
+def _declared_page_size(page):
+    """Return a valid positive ``size: W, H`` atlas declaration, if present."""
+    line = page.get('headers', {}).get('size')
+    if not line:
+        return None
+    _, separator, value = line.partition(':')
+    if not separator:
+        return None
+    parts = value.split(',')
+    if len(parts) != 2:
+        return None
+    try:
+        width, height = (int(part.strip()) for part in parts)
+    except ValueError:
+        return None
+    return (width, height) if width > 0 and height > 0 else None
+
+
+def _page_order(stem, path):
+    name = os.path.basename(path)
+    if name.lower() == f"{stem.lower()}.png":
+        return 0
+    match = re.search(r'_(\d+)\.png$', name, re.IGNORECASE)
+    return int(match.group(1)) if match else float('inf')
+
+
 def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
     """把 <base>_N.png 序列合并成 target_count 张，重写 .atlas 对齐。
 
@@ -320,21 +362,51 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
         return f"Missing PNG or atlas pages for {base_name}."
 
     atlas_db, err = parse_atlas_file(atlas_path)
-    if err:
+    if err or not atlas_db:
         return f"FAILED: Could not parse atlas file: {err}"
-    atlas_db_lower = {os.path.basename(k.replace('\\', '/')).lower(): v for k, v in atlas_db.items()}
-    names = {os.path.basename(p).lower() for p in pngs}
-    if len(names) != len(pngs) or len(atlas_db_lower) != len(atlas_db) or names != atlas_db_lower.keys():
-        return f"Atlas pages do not match PNGs for {base_name}."
+    atlas_db_lower = {}
+    for name, page in atlas_db.items():
+        page_name = _atlas_page_name(name)
+        if page_name in atlas_db_lower:
+            return f"Atlas pages have duplicate basenames for {base_name}."
+        atlas_db_lower[page_name] = page
+    disk_by_name = {}
+    for path in pngs:
+        name = os.path.basename(path).lower()
+        if name in disk_by_name:
+            return f"PNG pages have duplicate basenames for {base_name}."
+        disk_by_name[name] = path
+    missing = [name for name in atlas_db_lower if name not in disk_by_name]
+    if missing:
+        return f"Atlas pages do not match PNGs for {base_name}: missing {', '.join(missing)}."
+
+    # Extra matching PNGs are often stale leftovers from a previous merge. Ignore
+    # them, but validate referenced pages before returning from a no-op merge so
+    # corruption still fails in the Spine preprocessing phase when a merge was due.
+    unreferenced = [path for name, path in disk_by_name.items() if name not in atlas_db_lower]
+    should_validate = len(pngs) > target_count
+    if len(atlas_db_lower) <= target_count:
+        if should_validate:
+            images = {}
+            try:
+                for name in atlas_db_lower:
+                    images[name] = open_image_rgba_or_repair(disk_by_name[name])
+            except Exception as e:
+                return (f"FAILED: Could not decode image file '{os.path.basename(disk_by_name[name])}'. "
+                        f"The PNG stream might be corrupted or in an unsupported format. Error: {e}")
+            finally:
+                for image in images.values():
+                    image.close()
+        for path in unreferenced:
+            os.remove(path)
+        return None
+
+    for path in unreferenced:
+        os.remove(path)
+    pngs = [disk_by_name[name] for name in atlas_db_lower]
 
     # _2 排在 _10 前面；主图（无后缀）排最前
-    def page_order(path):
-        name = os.path.basename(path)
-        if name.lower() == f"{base_lower}.png":
-            return 0
-        m = re.search(r'_(\d+)\.png$', name, re.IGNORECASE)
-        return int(m.group(1)) if m else float('inf')
-    pngs.sort(key=page_order)
+    pngs.sort(key=lambda path: _page_order(base_name, path))
 
     if len(pngs) <= target_count:
         return None
@@ -346,7 +418,7 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
     try:
         for p in pngs:
             images[os.path.basename(p).lower()] = open_image_rgba_or_repair(p)
-    except OSError as e:
+    except Exception as e:
         for img in images.values():
             img.close()
         return (f"FAILED: Could not decode image file '{os.path.basename(p)}'. "
@@ -784,19 +856,196 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
                     if name_pattern.fullmatch(name) and any(o.type.name == 'Texture2D' for o in objects)
                 })
                 mod_png_pattern = re.compile(rf'^{re.escape(stem)}{_PAGE_NUMBER}\.png$', re.IGNORECASE)
-                mod_pages = sum(1 for f in os.listdir(mod_dir) if mod_png_pattern.match(f))
+                mod_pngs = [
+                    os.path.join(mod_dir, f) for f in os.listdir(mod_dir)
+                    if mod_png_pattern.match(f) and os.path.isfile(os.path.join(mod_dir, f))
+                ]
+                mod_pages = len(mod_pngs)
                 report(f"Found {original_pages} matching textures in the original game file for {stem}.")
                 report(f"Mod has {mod_pages} textures for {stem}.")
 
-                if mod_pages > original_pages > 0:
+                atlas_path = _atlas_in_dir(mod_dir, stem)
+                # Partial mods remain valid: only do cross-file validation when the
+                # atlas and at least one page PNG are both present.
+                if not atlas_path or not mod_pngs:
+                    report("No complete atlas/PNG pair to pre-process.")
+                    continue
+
+                def read_atlas_pages():
+                    atlas_db, atlas_error = parse_atlas_file(atlas_path)
+                    if atlas_error or not atlas_db:
+                        raise RepackFailure(
+                            f"Spine atlas parse failed for '{stem}': {atlas_error or 'empty atlas'}")
+                    return _ordered_atlas_pages(atlas_db)
+
+                atlas_pages_ordered = read_atlas_pages()
+                disk_by_name = {}
+                for path in mod_pngs:
+                    name = os.path.basename(path).lower()
+                    if name in disk_by_name:
+                        raise RepackFailure(f"Duplicate Spine PNG basename for '{stem}': {name}")
+                    disk_by_name[name] = path
+
+                atlas_page_names = {name for name, _ in atlas_pages_ordered}
+                missing = [name for name, _ in atlas_pages_ordered if name not in disk_by_name]
+                if missing:
+                    raise RepackFailure(
+                        f"Mod 素材不完整：图集 '{os.path.basename(atlas_path)}' 引用了贴图 "
+                        f"{', '.join(missing)}，但包内缺失该文件，强行装入会导致人物贴图错位花屏；"
+                        "请重新完整解压原 Mod 压缩包")
+
+                measured_sizes = {}
+                if len(disk_by_name) > len(atlas_pages_ordered):
+                    declared_sizes = [
+                        _declared_page_size(page) for _, page in atlas_pages_ordered
+                    ]
+                    can_check_heal = all(size is not None for size in declared_sizes)
+                    if can_check_heal:
+                        try:
+                            for path in mod_pngs:
+                                with open_image_rgba_or_repair(path) as image:
+                                    measured_sizes[os.path.basename(path).lower()] = image.size
+                        except Exception:
+                            # The ordinary merge path below owns its established error
+                            # wording when a merge was required; otherwise final PNG
+                            # replacement reports the decode failure.
+                            measured_sizes.clear()
+                            if mod_pages > original_pages > 0:
+                                report("Could not inspect pages for pre-merged atlas healing; trying standard merge.")
+                                merge_error = _merge_spine_assets(
+                                    mod_dir, stem, original_pages, report)
+                                if merge_error:
+                                    raise RepackFailure(f"Spine merge failed for '{stem}': {merge_error}")
+                                file_index = _build_file_index(working_dir)
+                                atlas_pages_ordered = read_atlas_pages()
+                                mod_pngs = [
+                                    os.path.join(mod_dir, f) for f in os.listdir(mod_dir)
+                                    if mod_png_pattern.match(f)
+                                    and os.path.isfile(os.path.join(mod_dir, f))
+                                ]
+                                disk_by_name = {
+                                    os.path.basename(path).lower(): path for path in mod_pngs
+                                }
+                                atlas_page_names = {name for name, _ in atlas_pages_ordered}
+
+                    if can_check_heal and measured_sizes:
+                        already_aligned = all(
+                            measured_sizes.get(name) == size
+                            for (name, _), size in zip(atlas_pages_ordered, declared_sizes)
+                        )
+                        if not already_aligned:
+                            ordered_pngs = sorted(mod_pngs, key=lambda p: _page_order(stem, p))
+                            buckets = [[] for _ in atlas_pages_ordered]
+                            for index, path in enumerate(ordered_pngs):
+                                buckets[index % len(buckets)].append(path)
+                            bucket_sizes = []
+                            for bucket in buckets:
+                                bucket_names = [os.path.basename(path).lower() for path in bucket]
+                                bucket_sizes.append((
+                                    sum(measured_sizes[name][0] for name in bucket_names),
+                                    max(measured_sizes[name][1] for name in bucket_names),
+                                ))
+                            if bucket_sizes == declared_sizes:
+                                temp_outputs = []
+                                output_paths = []
+                                try:
+                                    for (page_name, _), bucket in zip(atlas_pages_ordered, buckets):
+                                        target_path = os.path.join(mod_dir, page_name)
+                                        temp = tempfile.NamedTemporaryFile(
+                                            mode='wb', dir=mod_dir, prefix='.spine-heal-',
+                                            suffix='.png', delete=False)
+                                        temp.close()
+                                        temp_outputs.append(temp.name)
+                                        with Image.new('RGBA', bucket_sizes[len(output_paths)]) as merged:
+                                            offset = 0
+                                            for path in bucket:
+                                                with open_image_rgba_or_repair(path) as image:
+                                                    merged.paste(image, (offset, 0))
+                                                    offset += image.width
+                                            merged.save(temp.name)
+                                        output_paths.append((temp.name, target_path, page_name))
+                                    for temp_path, target_path, _ in output_paths:
+                                        os.replace(temp_path, target_path)
+                                    output_names = {name for name, _ in atlas_pages_ordered}
+                                    keep_paths = {os.path.abspath(path) for _, path, _ in output_paths}
+                                    for path in mod_pngs:
+                                        if os.path.basename(path).lower() not in output_names \
+                                                or os.path.abspath(path) not in keep_paths:
+                                            if os.path.exists(path):
+                                                os.remove(path)
+                                    measured_sizes = {
+                                        name: size for (name, _), size
+                                        in zip(atlas_pages_ordered, bucket_sizes)
+                                    }
+                                    report(f"Healed pre-merged Spine atlas for '{stem}'.")
+                                    file_index = _build_file_index(working_dir)
+                                    mod_pngs = [path for _, path, _ in output_paths]
+                                    disk_by_name = {
+                                        name: os.path.join(mod_dir, name)
+                                        for name, _ in atlas_pages_ordered
+                                    }
+                                    atlas_page_names = set(disk_by_name)
+                                finally:
+                                    for path in temp_outputs:
+                                        if os.path.exists(path):
+                                            os.remove(path)
+
+                    if len(disk_by_name) > len(atlas_pages_ordered):
+                        # Anything not named by the atlas is a stale leftover, not
+                        # another atlas page. Keep only the declared set.
+                        for name in set(disk_by_name) - atlas_page_names:
+                            os.remove(disk_by_name[name])
+                        file_index = _build_file_index(working_dir)
+                        mod_pngs = [
+                            os.path.join(mod_dir, f) for f in os.listdir(mod_dir)
+                            if mod_png_pattern.match(f)
+                            and os.path.isfile(os.path.join(mod_dir, f))
+                        ]
+                        disk_by_name = {
+                            os.path.basename(path).lower(): path for path in mod_pngs
+                        }
+
+                # Run the standard page-count merge before anti-garble decoding. It
+                # preserves the existing "Spine merge failed" diagnosis for bad
+                # inputs that require merging.
+                if len(disk_by_name) > original_pages > 0:
                     report("Mod texture count exceeds original, starting merge process into temp directory...")
                     merge_error = _merge_spine_assets(mod_dir, stem, original_pages, report)
                     if merge_error:
                         raise RepackFailure(f"Spine merge failed for '{stem}': {merge_error}")
                     report(f"Merge successful for {stem}.")
                     file_index = _build_file_index(working_dir)
-                else:
-                    report("Texture count matches or is lower, no merge needed.")
+                    atlas_pages_ordered = read_atlas_pages()
+                    mod_pngs = [
+                        os.path.join(mod_dir, f) for f in os.listdir(mod_dir)
+                        if mod_png_pattern.match(f) and os.path.isfile(os.path.join(mod_dir, f))
+                    ]
+                    disk_by_name = {
+                        os.path.basename(path).lower(): path for path in mod_pngs
+                    }
+
+                # Atlas-declared dimensions are integrity hints. Preserve resolution
+                # changes when aspect ratio is unchanged, but reject shape changes.
+                for page_name, page in atlas_pages_ordered:
+                    declared_size = _declared_page_size(page)
+                    if declared_size is None:
+                        continue
+                    png_path = disk_by_name[page_name]
+                    try:
+                        with open_image_rgba_or_repair(png_path) as image:
+                            image_size = image.size
+                    except Exception as e:
+                        raise RepackFailure(
+                            f"RGBA replacement failed for '{os.path.basename(png_path)}': {e}") from e
+                    measured_sizes[page_name] = image_size
+                    width, height = declared_size
+                    image_width, image_height = image_size
+                    if image_size != declared_size and image_width * height != image_height * width:
+                        raise RepackFailure(
+                            f"Mod 图集与贴图尺寸不匹配：'{os.path.basename(atlas_path)}' 声明 "
+                            f"'{page_name}' 为 {width}x{height}，但实际贴图为 "
+                            f"{image_width}x{image_height}，强行装入会导致人物贴图花屏；"
+                            "请重新完整解压原 Mod 压缩包")
 
         # ---- mod 文件分类 ----
         report("Phase 1: Categorizing mod files...")

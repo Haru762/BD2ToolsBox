@@ -256,6 +256,60 @@ class SpineBinaryWriterTest(unittest.TestCase):
         self.assertEqual(triangles, converted_mesh["triangles"])
         self.assertEqual(skel_to_dict(raw), skel_to_dict(transcode_skel_bytes(upgraded, "4.1.24")))
 
+    def test_42_mesh_triangle_count_is_derived_without_mutating_input(self):
+        cases = (
+            ("fewer-than-stale-hull", 4, 0, [0, 1, 2], False),
+            ("more-than-stale-hull", 4, 4, [0, 1, 2, 0, 2, 3], False),
+            ("omitted-hull", 4, None, [0, 1, 2, 0, 2, 3], False),
+            ("overlapping-faces", 3, 0, [0, 1, 2] * 5, True),
+            ("zero-vertex-empty", 0, 0, [], False),
+        )
+        for weighted in (False, True):
+            for label, count, hull, triangles, overlap in cases:
+                with self.subTest(weighted=weighted, case=label), tempfile.TemporaryDirectory() as tmp:
+                    doc = spine_document("4.2.43")
+                    mesh = doc["skins"][0]["attachments"]["slot"]["mesh"]
+                    mesh["uvs"] = [float(i) for i in range(count * 2)]
+                    mesh["vertices"] = (
+                        [1, 0, 0.0, 0.0, 1.0] * count if weighted else [0.0, 0.0] * count
+                    )
+                    mesh["triangles"] = list(triangles)
+                    if hull is None:
+                        mesh.pop("hull", None)
+                    else:
+                        mesh["hull"] = hull
+                    original = json.loads(json.dumps(doc))
+                    path = Path(tmp) / "mesh.skel"
+
+                    write_skeleton_data_to_binary(doc, path)
+
+                    self.assertEqual(original, doc)
+                    parsed_mesh = skel_to_dict(path.read_bytes())["skins"][0]["attachments"]["slot"]["mesh"]
+                    self.assertEqual(triangles, parsed_mesh["triangles"])
+                    if overlap or count == 0:
+                        self.assertEqual(count + 1, len(parsed_mesh["uvs"]) // 2)
+                        self.assertEqual(
+                            [1, 0, 0.0, 0.0, 1.0] * (count + 1) if weighted and count > 0
+                            else [0.0, 0.0] * (count + 1),
+                            parsed_mesh["vertices"],
+                        )
+
+    def test_invalid_mesh_uv_triangle_shape_and_indices_are_rejected(self):
+        cases = (
+            ([0, 0, 1], [0, 1, 2], "Invalid Spine mesh UVs"),
+            ([0, 0, 1, 1], [0, 1], "Invalid Spine mesh triangles"),
+            ([0, 0, 1, 1], [0, True, 1], "Invalid Spine mesh triangle index"),
+            ([0, 0, 1, 1], [0, 1.0, 1], "Invalid Spine mesh triangle index"),
+            ([0, 0, 1, 1], [0, 1, 2], "Invalid Spine mesh triangle index"),
+        )
+        for uvs, triangles, error in cases:
+            with self.subTest(error=error, uvs=uvs, triangles=triangles), tempfile.TemporaryDirectory() as tmp:
+                doc = spine_document("4.2.43")
+                mesh = doc["skins"][0]["attachments"]["slot"]["mesh"]
+                mesh.update(hull=0, uvs=uvs, triangles=triangles, vertices=[0.0, 0.0] * (len(uvs) // 2))
+                with self.assertRaisesRegex(ValueError, error):
+                    write_skeleton_data_to_binary(doc, Path(tmp) / "invalid.skel")
+
     def test_bad_json_metadata_or_timeline_leaves_previous_output_intact(self):
         docs = [None, {}, {"skeleton": None}, {"skeleton": {}},
                 {"skeleton": {"spine": None}}, {"skeleton": {"spine": "4.20.43"}}]
@@ -361,6 +415,29 @@ class AtlasMergeTest(unittest.TestCase):
                     self.assertEqual((255, 0, 0, 255), img.getpixel((0, 0)))
                     self.assertEqual((0, 0, 255, 255), img.getpixel((4, 0)))
 
+    def test_independent_merger_ignores_unreferenced_pngs_but_rejects_missing_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            atlas = root / "Hero.Atlas.TXT"
+            atlas.write_text(ATLAS, encoding="utf-8")
+            Image.new("RGBA", (2, 2), "red").save(root / "hero.png")
+            Image.new("RGBA", (3, 2), "blue").save(root / "hero_2.png")
+            Image.new("RGBA", (1, 1), "black").save(root / "hero_5.png")
+
+            result = spine_merger.run(tmp, lambda _: None)
+
+            self.assertTrue(result.startswith("Successfully"), result)
+            self.assertTrue((root / "hero_5.png").exists())
+            self.assertFalse((root / ".old" / "hero_5.png").exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            atlas = root / "Hero.Atlas.TXT"
+            atlas.write_text(ATLAS, encoding="utf-8")
+            Image.new("RGBA", (2, 2), "red").save(root / "hero.png")
+
+            self.assertEqual(spine_merger.ATLAS_UNPARSABLE, spine_merger.run(tmp, lambda _: None))
+
 
 def bundle_bytes():
     head = b"UnityFS\x00" + struct.pack(">I", 8) + b"version\x00revision\x00"
@@ -394,6 +471,16 @@ class RepackTest(unittest.TestCase):
         with mock.patch.object(repacker.UnityPy, "load", return_value=self.base):
             with contextlib.redirect_stdout(io.StringIO()):
                 return repacker.repack_bundle("unused", self.mod, str(self.out), astc, report)
+
+    def write_atlas_pages(self, pages):
+        blocks = []
+        for index, (name, size) in enumerate(pages):
+            blocks.append(
+                f"{name}\nsize: {size[0]},{size[1]}\nformat: RGBA8888\n"
+                f"filter: Linear,Linear\npma: false\nregion{index}\n"
+                "  xy: 0,0\n  size: 1,1"
+            )
+        (self.mod / "hero.atlas").write_text("\n\n".join(blocks), encoding="utf-8")
 
     def test_repack_bridges_cutscene_compound_names_and_uses_original_binary_version(self):
         for version in ("4.2.43", "4.1.24"):
@@ -493,6 +580,86 @@ class RepackTest(unittest.TestCase):
                 self.assertEqual(bundle_bytes(), self.out.read_bytes())
         self.assertEqual(raw, png.read_bytes())
 
+    def test_repack_ignores_unreferenced_extra_page_while_merging(self):
+        self.write_atlas_pages([(f"hero{suffix}.png", (2, 2))
+                                for suffix in ("", "_2", "_3", "_4")])
+        for index in range(1, 6):
+            name = "hero.png" if index == 1 else f"hero_{index}.png"
+            Image.new("RGBA", (2, 2), (index * 20, 0, 0, 255)).save(self.mod / name)
+        self.base.objects = [
+            FakeObject("TextAsset", "hero.atlas", m_Script=""),
+            *(FakeObject("Texture2D", f"hero{suffix}") for suffix in ("", "_2", "_3")),
+        ]
+
+        ok, message = self.repack()
+
+        self.assertTrue(ok, message)
+        self.assertFalse((self.mod / "hero_4.png").exists())
+        self.assertFalse((self.mod / "hero_5.png").exists())
+        pages, error = parse_atlas_file(self.mod / "hero.atlas")
+        self.assertIsNone(error)
+        self.assertEqual(["hero.png", "hero_2.png", "hero_3.png"], list(pages))
+        with Image.open(self.mod / "hero.png") as image:
+            self.assertEqual((4, 2), image.size)
+
+    def test_repack_auto_heals_premerged_atlas_from_unmerged_pages(self):
+        self.write_atlas_pages([("hero.png", (4, 2)), ("hero_2.png", (4, 2))])
+        colors = ("red", "green", "blue", "yellow")
+        for index, color in enumerate(colors):
+            name = "hero.png" if index == 0 else f"hero_{index + 1}.png"
+            Image.new("RGBA", (2, 2), color).save(self.mod / name)
+        self.base.objects = [
+            FakeObject("TextAsset", "hero.atlas", m_Script=""),
+            FakeObject("Texture2D", "hero"),
+            FakeObject("Texture2D", "hero_2"),
+        ]
+        reports = []
+
+        ok, message = self.repack(report=reports.append)
+
+        self.assertTrue(ok, message)
+        self.assertTrue(any("Healed pre-merged Spine atlas" in line for line in reports))
+        self.assertFalse((self.mod / "hero_3.png").exists())
+        self.assertFalse((self.mod / "hero_4.png").exists())
+        for name in ("hero.png", "hero_2.png"):
+            with Image.open(self.mod / name) as image:
+                self.assertEqual((4, 2), image.size)
+        with Image.open(self.mod / "hero.png") as image:
+            self.assertEqual((255, 0, 0, 255), image.getpixel((0, 0)))
+            self.assertEqual((0, 0, 255, 255), image.getpixel((2, 0)))
+        with Image.open(self.mod / "hero_2.png") as image:
+            self.assertEqual((0, 128, 0, 255), image.getpixel((0, 0)))
+            self.assertEqual((255, 255, 0, 255), image.getpixel((2, 0)))
+
+    def test_incomplete_or_mismatched_spine_atlas_preserves_previous_output(self):
+        self.out.write_bytes(b"previous bundle")
+        self.write_atlas_pages([("hero.png", (1, 1)), ("hero_2.png", (1, 1))])
+        Image.new("RGBA", (1, 1), "red").save(self.mod / "hero.png")
+        self.base.objects = [
+            FakeObject("TextAsset", "hero.atlas", m_Script=""),
+            FakeObject("Texture2D", "hero"),
+        ]
+
+        ok, message = self.repack()
+
+        self.assertFalse(ok)
+        self.assertIn("Mod 素材不完整", message)
+        self.assertIn("hero_2.png", message)
+        self.assertEqual(b"previous bundle", self.out.read_bytes())
+
+        for path in self.mod.iterdir():
+            if path.is_file():
+                path.unlink()
+        self.write_atlas_pages([("hero.png", (8192, 4096))])
+        Image.new("RGBA", (4096, 4096), "red").save(self.mod / "hero.png")
+        ok, message = self.repack()
+
+        self.assertFalse(ok)
+        self.assertIn("Mod 图集与贴图尺寸不匹配", message)
+        self.assertIn("8192x4096", message)
+        self.assertIn("4096x4096", message)
+        self.assertEqual(b"previous bundle", self.out.read_bytes())
+
     def test_corrupt_idat_and_non_png_still_fail_without_publishing(self):
         png = self.mod / "hero.png"
         Image.new("RGBA", (1, 1), "red").save(png)
@@ -526,11 +693,13 @@ class RepackTest(unittest.TestCase):
         self.assertIn("Spine merge failed", why)
         (self.mod / "hero_2.png").unlink()
 
+        Image.new("RGBA", (1, 1), "red").save(self.mod / "hero.png")
         with mock.patch.object(repacker, "_write_text_asset", side_effect=OSError("write text")):
             ok, why = self.repack()
         self.assertFalse(ok)
         self.assertIn("TextAsset replacement failed", why)
         self.assertIn("write text", why)
+        (self.mod / "hero.png").write_bytes(b"bad png")
         ok, why = self.repack()
         self.assertFalse(ok)
         self.assertIn("RGBA replacement failed", why)
