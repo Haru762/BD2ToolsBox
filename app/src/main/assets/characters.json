@@ -1,5 +1,6 @@
 {
     "version": "20261202213730",
+    "schemaVersion": 2,
     "characters": [
         {
             "character": "Mamonir 2",
@@ -104,7 +105,7 @@
             "file_id": "char066802",
             "costume": "Pure White Blessing",
             "type": "idle",
-            "hashed_name": "d9ae622a414f16aae5e691d2a650db40"
+            "hashed_name": "62fd97c8e5f53a2199f744f9fea1b1ae"
         },
         {
             "character": "Refithea",
@@ -216,7 +217,7 @@
             "file_id": "char004201",
             "costume": "Shattered Dream",
             "type": "cutscene",
-            "hashed_name": "4dc63ef5efce4f9acbda29104f492714"
+            "hashed_name": "e6ac2e48aaaaeaa2b685e7350cf430f9"
         },
         {
             "character": "Aquila",
@@ -349,7 +350,7 @@
             "file_id": "illust_dating16",
             "costume": "Retired Legend / DATING SIM",
             "type": "idle",
-            "hashed_name": "5266f33292c457d60fb63274fd44fd9f"
+            "hashed_name": "c87a9e190efaa0b57a16849cacc6120e"
         },
         {
             "character": "Ventana",
@@ -363,7 +364,7 @@
             "file_id": "char101102",
             "costume": "B-Rank Idol",
             "type": "idle",
-            "hashed_name": "5f4d68fcd806b0a7610e00a83166c744"
+            "hashed_name": "4f916b51c75d3d8d67144eaca5f5fafb"
         },
         {
             "character": "Seir",
@@ -524,7 +525,7 @@
             "file_id": "char000502",
             "costume": "Red Hat",
             "type": "idle",
-            "hashed_name": "f34a3b109d1599785023b334464ca1ae"
+            "hashed_name": "e4e3c4090c55b77ed3e239220f6f08a0"
         },
         {
             "character": "Rou",
@@ -720,7 +721,7 @@
             "file_id": "char101101",
             "costume": "Demon's Daughter",
             "type": "idle",
-            "hashed_name": "3cc708d8776af8513522a0ff747bb444"
+            "hashed_name": "47fa69c9a48dce651a1b52ff74d6e1c1"
         },
         {
             "character": "Seir",
@@ -1637,7 +1638,7 @@
             "file_id": "char003694",
             "costume": "Magical Winter",
             "type": "cutscene",
-            "hashed_name": "eb4670058f059984afcd44c9bfffcc1c"
+            "hashed_name": "7c4b9e0aa011fdcdf4fcafaf0a93102b"
         },
         {
             "character": "Blade",
@@ -1735,7 +1736,7 @@
             "file_id": "char003803",
             "costume": "Miracle Rose",
             "type": "cutscene",
-            "hashed_name": "c3ea7b0da7466b9fa110b4cdee22902d"
+            "hashed_name": "0541c9990b075662c62c132983551955"
         },
         {
             "character": "Liberta",
@@ -1819,7 +1820,7 @@
             "file_id": "char004091",
             "costume": "Herald of Enlightenment",
             "type": "cutscene",
-            "hashed_name": "ba2fcbf659d7392ebd3e52da1a4ff6c8"
+            "hashed_name": "b5a3fed96fe4fe8ec80d51d631a2a7c8"
         },
         {
             "character": "Tyr",
@@ -3135,7 +3136,7 @@
             "file_id": "char067803",
             "costume": "Miracle Marine",
             "type": "cutscene",
-            "hashed_name": "76105edfdbffeb00c630df6d3ec12fa9"
+            "hashed_name": "50952ed06a5b98e9a949ae33492ada29"
         },
         {
             "character": "Mamonir",

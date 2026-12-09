@@ -215,9 +215,11 @@ fun CharacterScreen(
     val firstNpcRow = firstRow + playable.size + if (showNpcHeader) 1 else 0
     val initialsByRow = remember(playable, npc, firstRow, firstNpcRow) {
         buildMap {
-            playable.forEachIndexed { index, profile -> put(firstRow + index, initialOf(profile.entry.name)) }
+            playable.forEachIndexed { index, profile ->
+                put(firstRow + index, initialOfCharacterName(profile.entry.name))
+            }
             npc.forEachIndexed { index, profile ->
-                put(firstNpcRow + index, initialOf(profile.entry.name))
+                put(firstNpcRow + index, initialOfCharacterName(profile.entry.name))
             }
         }
     }
@@ -411,9 +413,10 @@ private fun AvatarSyncHint(onRetry: () -> Unit) {
     }
 }
 
-private fun initialOf(name: String): Char {
-    val c = name.trim().firstOrNull() ?: '#'
-    return if (c.isLetter()) c.uppercaseChar() else '#'
+internal fun initialOfCharacterName(name: String, isUnknown: Boolean = false): Char {
+    if (isUnknown) return '#'
+    val c = name.trim().firstOrNull() ?: return '#'
+    return if (c in 'A'..'Z' || c in 'a'..'z') c.uppercaseChar() else '#'
 }
 
 @Composable
@@ -544,7 +547,7 @@ private fun CharacterMicroBadge(label: String, tint: Color, textColor: Color, mo
  * 用户找的是「Justia 在哪」，按字母比按百分比位置直观。支持点按与竖向拖动。
  */
 @Composable
-private fun AlphabetIndex(
+internal fun AlphabetIndex(
     letters: List<Char>,
     activeLetter: Char?,
     modifier: Modifier = Modifier,

@@ -174,12 +174,14 @@ def parse_catalog_for_bundle_names(catalog_content):
         return {}
 
     asset_map = {}
+    exact_skel_slots = set()
     for i in range(len(catalog.entries)):
         asset_key = catalog.primary_key_of(i)
         if not isinstance(asset_key, str):
             continue
 
         seg = asset_key.rsplit('/', 1)[-1]
+        seg_lower = seg.lower()
         match = _FILE_ID_IN_ADDRESS.search(seg) or _FILE_ID_IN_ADDRESS.search(asset_key)
         if not match:
             continue
@@ -203,7 +205,13 @@ def parse_catalog_for_bundle_names(catalog_content):
         if bundle_name:
             slots = asset_map.setdefault(file_id, {})
             if ext.endswith('.skel.bytes'):
-                slots[slot] = bundle_name
+                expected_stem = f"cutscene_{file_id}" if slot == "cutscene" else file_id
+                slot_key = (file_id, slot)
+                if seg_lower == f"{expected_stem}.skel.bytes":
+                    slots[slot] = bundle_name
+                    exact_skel_slots.add(slot_key)
+                elif slot_key not in exact_skel_slots:
+                    slots[slot] = bundle_name
             else:
                 slots.setdefault(slot, bundle_name)
     return asset_map

@@ -83,14 +83,18 @@ def _refresh_character_data(output_dir, quality="HD", progress_callback=None):
 
         characters_json = Path(output_dir) / "characters.json"
         stored_version = None
+        stored_schema = 0
         if characters_json.exists():
             try:
-                stored_version = json.loads(
-                    characters_json.read_text(encoding='utf-8')).get("version")
-            except (json.JSONDecodeError, KeyError, TypeError):
+                parsed = json.loads(characters_json.read_text(encoding='utf-8'))
+                stored_version = parsed.get("version")
+                stored_schema = parsed.get("schemaVersion", 0)
+            except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
                 stored_version = None
 
-        if stored_version == latest_version and characters_json.exists():
+        if (stored_version == latest_version and
+                stored_schema >= character_scraper.CHARACTERS_SCHEMA_VERSION and
+                characters_json.exists()):
             report(f"characters.json already up to date for version {latest_version}.")
             return True, "SKIPPED", latest_version
 

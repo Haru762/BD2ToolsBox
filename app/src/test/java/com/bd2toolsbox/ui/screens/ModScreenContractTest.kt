@@ -2,8 +2,11 @@ package com.bd2toolsbox.ui.screens
 
 import android.net.Uri
 import com.bd2toolsbox.core.model.ModScanProgress
+import com.bd2toolsbox.data.model.ModCategory
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.ModInstallState
+import com.bd2toolsbox.feature.mods.BundleGroup
+import com.bd2toolsbox.feature.mods.CharacterGroup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -45,6 +48,20 @@ class ModScreenContractTest {
         isDirectory = false,
         installState = ModInstallState.NOT_INSTALLED
     )
+
+    private fun bundleGroup(hash: String, vararg modNames: String) = BundleGroup(
+        hash = hash,
+        category = ModCategory.OTHER,
+        costume = hash,
+        mods = modNames.map(::mod),
+        totalInBundle = modNames.size
+    )
+
+    private fun characterGroup(
+        character: String,
+        isUnknown: Boolean = false,
+        vararg groups: BundleGroup
+    ) = CharacterGroup(character, isUnknown, groups.toList())
 
     private fun state(
         mods: List<ModInfo> = emptyList(),
@@ -155,5 +172,91 @@ class ModScreenContractTest {
         assertEquals(setOf(u), s.selectedMods)
         assertEquals(3, s.modScanProgress!!.doneDirs)
         assertEquals(10, s.modScanProgress!!.totalDirs)
+    }
+
+    @Test
+    fun alphabetTargetsAccountForCollapsedAndExpandedTopSections() {
+        val groups = listOf(characterGroup("Alice", false, bundleGroup("a", "one")))
+
+        for (abnormalExpanded in listOf(false, true)) {
+            for (outdatedExpanded in listOf(false, true)) {
+                for (unknownExpanded in listOf(false, true)) {
+                    val model = buildModAlphabetIndex(
+                        abnormalCount = 2,
+                        abnormalExpanded = abnormalExpanded,
+                        outdatedCount = 3,
+                        outdatedExpanded = outdatedExpanded,
+                        unknownCount = 4,
+                        unknownExpanded = unknownExpanded,
+                        characterGroups = groups
+                    )
+                    val expectedHeader = 3 +
+                        (if (abnormalExpanded) 2 else 0) +
+                        (if (outdatedExpanded) 3 else 0) +
+                        (if (unknownExpanded) 4 else 0)
+                    assertEquals(expectedHeader, model.letterTargets['A'])
+                }
+            }
+        }
+
+        val noSections = buildModAlphabetIndex(
+            abnormalCount = 0,
+            abnormalExpanded = true,
+            outdatedCount = 0,
+            outdatedExpanded = true,
+            unknownCount = 0,
+            unknownExpanded = true,
+            characterGroups = groups
+        )
+        assertEquals(0, noSections.letterTargets['A'])
+    }
+
+    @Test
+    fun alphabetMapsCharacterHeadersAndEveryModCardRowToTheCharacterInitial() {
+        val model = buildModAlphabetIndex(
+            abnormalCount = 0,
+            abnormalExpanded = false,
+            outdatedCount = 0,
+            outdatedExpanded = false,
+            unknownCount = 0,
+            unknownExpanded = false,
+            characterGroups = listOf(
+                characterGroup(
+                    "alice",
+                    false,
+                    bundleGroup("first", "one", "two"),
+                    bundleGroup("second", "three")
+                ),
+                characterGroup("Aria", false, bundleGroup("aria", "four")),
+                characterGroup("Beryl")
+            )
+        )
+
+        assertEquals(0, model.letterTargets['A'])
+        assertEquals(6, model.letterTargets['B'])
+        assertEquals(listOf('A', 'A', 'A', 'A', 'A', 'A'), (0..5).map { model.initialsByRow[it] })
+        assertEquals('B', model.initialsByRow[6])
+    }
+
+    @Test
+    fun unknownCharacterUsesHashAndSortsAfterAlphabeticInitials() {
+        val model = buildModAlphabetIndex(
+            abnormalCount = 0,
+            abnormalExpanded = false,
+            outdatedCount = 0,
+            outdatedExpanded = false,
+            unknownCount = 0,
+            unknownExpanded = false,
+            characterGroups = listOf(
+                characterGroup("Zelda"),
+                characterGroup("Alice"),
+                characterGroup("未识别", true)
+            )
+        )
+
+        assertEquals(listOf('A', 'Z', '#'), model.letters)
+        assertEquals('#', model.initialsByRow[2])
+        assertEquals(2, model.letterTargets['#'])
+        assertEquals('#', initialOfCharacterName("未识别"))
     }
 }

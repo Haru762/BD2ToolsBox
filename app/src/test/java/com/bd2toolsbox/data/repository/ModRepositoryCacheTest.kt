@@ -33,6 +33,18 @@ class ModRepositoryCacheTest {
         assertEquals(sd, ModCacheKey.from(temp.root, "SD"))
     }
 
+    @Test fun cacheKeyChangesWhenCharactersJsonChanges() {
+        val characters = temp.newFile("characters.json").apply { writeText("old") }
+        val before = ModCacheKey.from(temp.root, "HD")
+
+        characters.writeText("new character mappings")
+        check(characters.setLastModified(characters.lastModified() + 2_000L))
+        val after = ModCacheKey.from(temp.root, "HD")
+
+        assertNotEquals(before.charactersStamp, after.charactersStamp)
+        assertNotEquals(before, after)
+    }
+
     @Test fun officialHashWinsOverNewerSiblingsWithNewestAsTheFallback() {
         assertTrue(preferConvertedHash("current", 1, "old", 10, "current"))
         assertFalse(preferConvertedHash("old", 10, "current", 1, "current"))

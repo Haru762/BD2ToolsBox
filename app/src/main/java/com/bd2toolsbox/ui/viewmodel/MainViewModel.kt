@@ -431,15 +431,43 @@ class MainViewModel @Inject constructor(
             } else {
                 val keywords = query.split(" ").filter { it.isNotBlank() }
                 byState.filter { modInfo ->
-                    keywords.all { keyword ->
-                        modInfo.name.contains(keyword, ignoreCase = true) ||
-                        modInfo.character.contains(keyword, ignoreCase = true) ||
-                        modInfo.costume.contains(keyword, ignoreCase = true) ||
-                        modInfo.type.contains(keyword, ignoreCase = true)
-                    }
+                    keywords.all { keyword -> modMatchesSearchKeyword(modInfo, keyword) }
                 }
             }
         }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000), emptyList())
+
+    internal fun modMatchesSearchKeyword(modInfo: ModInfo, keyword: String): Boolean {
+        if (modInfo.name.contains(keyword, ignoreCase = true) ||
+            modInfo.character.contains(keyword, ignoreCase = true) ||
+            modInfo.costume.contains(keyword, ignoreCase = true) ||
+            modInfo.type.contains(keyword, ignoreCase = true)
+        ) {
+            return true
+        }
+
+        val characterCn = characterMetaRepository.forCharacter(modInfo.character)?.nameCn
+        if (!characterCn.isNullOrBlank() && characterCn.contains(keyword, ignoreCase = true)) {
+            return true
+        }
+
+        val fileId = modInfo.resolvedFamilyKey
+        val costumeMeta = characterMetaRepository.forFileId(fileId)
+            ?: characterMetaRepository.forDatingId(fileId)
+            ?: characterMetaRepository.forCharacterAndCostume(modInfo.character, modInfo.costume)
+        if (costumeMeta?.characterCn?.contains(keyword, ignoreCase = true) == true ||
+            costumeMeta?.costumeCn?.contains(keyword, ignoreCase = true) == true
+        ) {
+            return true
+        }
+
+        val categoryLabel = when (categoryOf(modInfo.type, modInfo.costume)) {
+            ModCategory.CUTSCENE -> "过场动画"
+            ModCategory.ILLUST -> "角色立绘"
+            ModCategory.DATING -> "心契之约 有缘"
+            ModCategory.OTHER -> "NPC 特殊"
+        }
+        return categoryLabel.contains(keyword, ignoreCase = true)
+    }
 
     private val _installJobs = MutableStateFlow<List<InstallJob>>(emptyList())
     val installJobs: StateFlow<List<InstallJob>> = _installJobs.asStateFlow()

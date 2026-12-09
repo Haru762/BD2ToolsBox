@@ -1,7 +1,11 @@
 package com.bd2toolsbox.ui.viewmodel
 
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
+import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.ModInstallState
+import com.bd2toolsbox.data.model.ModKind
+import com.bd2toolsbox.data.repository.CharacterMetaRepository
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
@@ -12,7 +16,9 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -51,7 +57,10 @@ class ModFilterRestorationTest {
         kotlinx.coroutines.Dispatchers.resetMain()
     }
 
-    private fun viewModel(handle: SavedStateHandle): MainViewModel {
+    private fun viewModel(
+        handle: SavedStateHandle,
+        characterMetaRepository: CharacterMetaRepository = mockk(relaxed = true)
+    ): MainViewModel {
         val ctx = mockk<android.content.Context>(relaxed = true)
         every { ctx.applicationContext } returns ctx
         every { ctx.getSharedPreferences(any(), any()) } returns mockk(relaxed = true)
@@ -66,7 +75,7 @@ class ModFilterRestorationTest {
             mockk(relaxed = true), // backupRepository
             mockk(relaxed = true), // previewCacheRepository
             mockk(relaxed = true), // modEngine
-            mockk(relaxed = true), // characterMetaRepository
+            characterMetaRepository,
             mockk(relaxed = true), // avatarRepository
             mockk(relaxed = true), // spineRuntimeRepository
             mockk(relaxed = true), // updateRepository
@@ -121,5 +130,90 @@ class ModFilterRestorationTest {
         vm.setStateFilter(ModInstallState.INSTALLED)
         assertNull("再点一次同一个状态是取消筛选", vm.stateFilter.value)
         assertNull("取消也要落盘", handle.get<String>("mod_state_filter"))
+    }
+
+    @Test
+    fun chineseCharacterCostumeAndCategorySearchMatchesEnglishMod() {
+        val metadata = mockk<CharacterMetaRepository>(relaxed = true)
+        every { metadata.forCharacter("Olivier") } returns CharacterMetaRepository.CharacterMeta(
+            name = "Olivier",
+            nameCn = "奥利维耶",
+            gender = "",
+            isCollab = false,
+            element = "",
+            representative = null,
+        )
+        every { metadata.forFileId("cutscene_char003694") } returns CharacterMetaRepository.Costume(
+            costumeId = "003694",
+            character = "Olivier",
+            characterCn = "奥利维耶",
+            costume = "Magical Winter",
+            costumeCn = "魔法冬日",
+            gender = "",
+            isCollab = false,
+            datingId = "",
+            headImage = "",
+            illustImage = "",
+            element = "",
+            grade = 0,
+            skinType = "",
+        )
+        val vm = viewModel(handle, metadata)
+        val mod = ModInfo(
+            name = "Olivier Magical Winter by HCoel [Cut][Support]",
+            character = "Olivier",
+            costume = "Magical Winter",
+            type = "cutscene",
+            isEnabled = false,
+            uri = mockk<Uri>(),
+            targetHashedName = null,
+            isDirectory = true,
+            resolvedFamilyKey = "cutscene_char003694",
+        )
+
+        for (keyword in listOf("奥", "奥利维耶", "魔法冬日", "过场")) {
+            assertTrue("expected Chinese query '$keyword' to match the English mod",
+                vm.modMatchesSearchKeyword(mod, keyword))
+        }
+        assertFalse(vm.modMatchesSearchKeyword(mod, "疾驰圣诞"))
+    }
+
+    @Test
+    fun convertedBundleWithoutResolvedFamilyKeySearchesChineseCostumeByNames() {
+        val metadata = mockk<CharacterMetaRepository>(relaxed = true)
+        every { metadata.forFileId(null) } returns null
+        every { metadata.forDatingId(null) } returns null
+        every {
+            metadata.forCharacterAndCostume("Olivier", "Magical Winter")
+        } returns CharacterMetaRepository.Costume(
+            costumeId = "003694",
+            character = "Olivier",
+            characterCn = "奥利维耶",
+            costume = "Magical Winter",
+            costumeCn = "魔法冬日",
+            gender = "",
+            isCollab = false,
+            datingId = "",
+            headImage = "",
+            illustImage = "",
+            element = "",
+            grade = 0,
+            skinType = "",
+        )
+        val vm = viewModel(handle, metadata)
+        val mod = ModInfo(
+            name = "Olivier Magical Winter",
+            character = "Olivier",
+            costume = "Magical Winter",
+            type = "cutscene",
+            isEnabled = false,
+            uri = mockk<Uri>(),
+            targetHashedName = null,
+            isDirectory = true,
+            resolvedFamilyKey = null,
+            kind = ModKind.CONVERTED_BUNDLE,
+        )
+
+        assertTrue(vm.modMatchesSearchKeyword(mod, "魔法冬日"))
     }
 }

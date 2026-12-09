@@ -1,13 +1,18 @@
 package com.bd2toolsbox.data.repository
 
 import android.content.Context
-import com.bd2toolsbox.data.model.CharacterInfo
 import com.bd2toolsbox.core.python.PythonRuntime
+import com.bd2toolsbox.core.storage.ModSnapshotStore
+import com.bd2toolsbox.data.model.CharacterInfo
 import com.chaquo.python.Python
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import java.io.File
 
 /**
@@ -33,6 +38,8 @@ class CharacterRepository(private val context: Context) {
         /** 铺底只落一次盘；并发进来的调用在这里排队。 */
         private val seedLock = Any()
     }
+
+    private val characterJson = Json { ignoreUnknownKeys = true }
 
     /** file_id → 该角色的全部皮肤条目（idle / cutscene 各一条）。 */
     @Volatile
@@ -68,6 +75,7 @@ class CharacterRepository(private val context: Context) {
                         it.delete()
                         println("Deleted mod cache to force re-scan.")
                     }
+                    File(context.filesDir, ModSnapshotStore.SNAPSHOT_FILENAME).delete()
                     status = "SUCCESS"
                 }
                 "SKIPPED" -> {
@@ -94,7 +102,7 @@ class CharacterRepository(private val context: Context) {
     }
 
     /**
-     * 把随包的 characters.json 铺到 filesDir，只在本地没有时。
+     * 把随包的 characters.json 铺到 filesDir；schema 升级时也替换旧副本。
      *
      * 这份表原本完全靠运行时生成：抓 browndust2modding.pages.dev 的角色表格 +
      * 下载 CDN catalog 拼装。新装的 app 一旦断网、或者那个站点挂了，filesDir
@@ -102,8 +110,9 @@ class CharacterRepository(private val context: Context) {
      * 等于把「联网」从首启的必需项降级成可选项：有网照常刷新覆盖，没网也有
      * 数据可读。
      *
-     * 已有副本一律不动 —— 用户手上那份可能比随包的更新。随包文件自身也要能
-     * 解析出非空 characters 数组才落盘：一个损坏的 assets 若被原样铺过去，
+     * 同 schema 且版本不旧的本地副本保留，避免覆盖在线刷新得到的新版数据；
+     * schema 落后时始终铺入新版 assets，让下次在线刷新用新格式重建。随包文件
+     * 自身也要能解析出非空 characters 数组才落盘：损坏的 assets 若原样铺过去，
      * 上层会以为「本地有表」，反而把兜底逻辑短路掉，比不铺更糟。
      *
      * 随包那份的来路：拿一份本地 catalog 喂 character_scraper 的
@@ -122,26 +131,31 @@ class CharacterRepository(private val context: Context) {
                 return
             }
             val assetObj = try {
-                JSONObject(text)
+                characterJson.parseToJsonElement(text) as? JsonObject
             } catch (e: Exception) {
                 e.printStackTrace()
                 return
-            }
-            val count = assetObj.optJSONArray("characters")?.length() ?: 0
+            } ?: return
+            val count = (assetObj["characters"] as? JsonArray)?.size ?: 0
             if (count == 0) {
                 println("内置 $ASSET_CHARACTERS_JSON 解析不出条目，跳过铺底")
                 return
             }
-            if (target.length() > 0L) {
-                val existingVersion = try {
-                    JSONObject(target.readText()).optString("version", "")
-                } catch (_: Exception) {
-                    ""
-                }
-                val assetVersion = assetObj.optString("version", "")
-                if (existingVersion.isNotEmpty() && existingVersion >= assetVersion) {
-                    return
-                }
+            val assetVersion = assetObj.stringValue("version")
+            val assetSchema = assetObj.intValue("schemaVersion")
+            val targetPreviouslyExisted = target.exists()
+            val existingObj = try {
+                characterJson.parseToJsonElement(target.readText()) as? JsonObject
+            } catch (_: Exception) {
+                null
+            }
+            val existingVersion = existingObj?.stringValue("version").orEmpty()
+            val existingSchema = existingObj?.intValue("schemaVersion") ?: 0
+            if (existingVersion.isNotEmpty() &&
+                existingSchema >= assetSchema &&
+                existingVersion >= assetVersion
+            ) {
+                return
             }
             try {
                 // 先写临时文件再重命名：中途被打断也不会留下半截角色表
@@ -150,6 +164,10 @@ class CharacterRepository(private val context: Context) {
                 if (!tmp.renameTo(target)) {
                     tmp.copyTo(target, overwrite = true)
                     tmp.delete()
+                }
+                if (targetPreviouslyExisted) {
+                    File(context.filesDir, MOD_CACHE).takeIf { it.exists() }?.delete()
+                    File(context.filesDir, ModSnapshotStore.SNAPSHOT_FILENAME).delete()
                 }
                 println("已从 assets 铺入内置角色表：$count 条")
             } catch (e: Exception) {
@@ -180,30 +198,38 @@ class CharacterRepository(private val context: Context) {
         }
         if (text.isEmpty()) return emptyMap()
 
-        val lut = mutableMapOf<String, MutableList<CharacterInfo>>()
-        fun absorb(arr: JSONArray) {
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val info = CharacterInfo(
-                    obj.getString("character"),
-                    obj.getString("costume"),
-                    obj.getString("type"),
-                    obj.getString("hashed_name")
-                )
-                lut.getOrPut(obj.getString("file_id").lowercase()) { mutableListOf() }.add(info)
-            }
+        val parsed = try {
+            characterJson.parseToJsonElement(text)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            return emptyMap()
         }
-        try {
-            absorb(JSONObject(text).getJSONArray("characters"))
-        } catch (_: Exception) {
-            try {
-                absorb(JSONArray(text))
-            } catch (e2: Exception) {
-                e2.printStackTrace()
-            }
+        val entries = when (parsed) {
+            is JsonObject -> parsed["characters"] as? JsonArray
+            is JsonArray -> parsed
+            else -> null
+        } ?: return emptyMap()
+        val lut = mutableMapOf<String, MutableList<CharacterInfo>>()
+        for (element in entries) {
+            val obj = element as? JsonObject ?: continue
+            val fileId = obj.stringValue("file_id")
+            if (fileId.isBlank()) continue
+            val info = CharacterInfo(
+                character = obj.stringValue("character"),
+                costume = obj.stringValue("costume"),
+                type = obj.stringValue("type"),
+                hashedName = obj.stringValue("hashed_name")
+            )
+            lut.getOrPut(fileId.lowercase()) { mutableListOf() }.add(info)
         }
         return lut
     }
+
+    private fun JsonObject.stringValue(key: String): String =
+        (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+
+    private fun JsonObject.intValue(key: String): Int =
+        (this[key] as? JsonPrimitive)?.intOrNull ?: 0
 
     private fun ensureLut(): Map<String, List<CharacterInfo>> {
         val current = characterLut

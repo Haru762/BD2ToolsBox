@@ -84,6 +84,7 @@ import com.bd2toolsbox.data.model.JobStatus
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.PreviewState
 import com.bd2toolsbox.data.model.UninstallState
+import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.feature.cdk.CdkViewModel
 import com.bd2toolsbox.feature.update.UpdateViewModel
 import com.bd2toolsbox.ui.components.GlassBackdropHost
@@ -144,6 +145,7 @@ fun AppRoot(
     handoffs: AppSystemHandoffs,
 ) {
     val context = LocalContext.current
+    val characterMetaRepository = rememberUiRepositories().characterMetaRepository()
     val startupRedeemNotice by cdkViewModel.startupRedeemNotice.collectAsStateWithLifecycle()
     LaunchedEffect(startupRedeemNotice) {
         startupRedeemNotice?.let { notice ->
@@ -392,12 +394,23 @@ fun AppRoot(
                                                 val entries = remember(characters, npcCharacters, allMods) {
                                                     buildCharacterEntries(characters, npcCharacters, allMods)
                                                 }
-                                                val costumeNames = remember(allMods) {
+                                                val costumeNames = remember(allMods, characterMetaRepository) {
                                                     buildMap<String, MutableSet<String>> {
                                                         allMods.forEach { mod ->
                                                             val name = mod.character.trim()
                                                             if (mod.costume.isNotBlank()) {
                                                                 getOrPut(name) { mutableSetOf() }.add(mod.costume)
+                                                            }
+                                                            val costumeCn = (
+                                                                characterMetaRepository.forFileId(mod.resolvedFamilyKey)
+                                                                    ?: characterMetaRepository.forDatingId(mod.resolvedFamilyKey)
+                                                                    ?: characterMetaRepository.forCharacterAndCostume(
+                                                                        mod.character,
+                                                                        mod.costume
+                                                                    )
+                                                                )?.costumeCn
+                                                            if (!costumeCn.isNullOrBlank()) {
+                                                                getOrPut(name) { mutableSetOf() }.add(costumeCn)
                                                             }
                                                         }
                                                     }

@@ -16,6 +16,7 @@ from bs4 import BeautifulSoup
 import catalog_parser
 
 CHARACTER_TABLE_URL = "https://browndust2modding.pages.dev/characters"
+CHARACTERS_SCHEMA_VERSION = 2
 
 # 上游网页尚未及时收录的新版本服装/心契之约补充字典（上游收录后优先以上游为准）
 _FALLBACK_METADATA = {
@@ -139,7 +140,8 @@ def scrape_and_save_from_catalog(output_dir, version, catalog_content):
     print(f"[Python] Saving {len(characters)} total entries to {output_path}...")
     try:
         with open(output_path, 'w', encoding='utf-8') as f:
-            json.dump({"version": version, "characters": characters}, f,
+            json.dump({"version": version, "schemaVersion": CHARACTERS_SCHEMA_VERSION,
+                       "characters": characters}, f,
                       indent=4, ensure_ascii=False)
     except IOError as e:
         print(f"[Python] Error: Failed to write to file {output_path}. {e}", file=sys.stderr)

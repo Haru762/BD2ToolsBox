@@ -246,6 +246,17 @@ class CharacterMetaRepository @Inject constructor(@param:ApplicationContext priv
         }
     }
 
+    /** Fallback for converted bundles whose resolved family key does not contain a costume id. */
+    fun forCharacterAndCostume(character: String?, costume: String?): Costume? {
+        val charKey = character?.trim()?.lowercase().orEmpty()
+        val costumeKey = costume?.substringBefore(" /")?.trim()?.lowercase().orEmpty()
+        if (charKey.isBlank() || costumeKey.isBlank()) return null
+        return ensureLoaded().byCostumeId.values.firstOrNull {
+            it.character.equals(charKey, ignoreCase = true) &&
+                    it.costume.equals(costumeKey, ignoreCase = true)
+        }
+    }
+
     /** 数据版本，给设置页显示「附加信息来自哪一版」。 */
     fun version(): String = ensureLoaded().version
 
