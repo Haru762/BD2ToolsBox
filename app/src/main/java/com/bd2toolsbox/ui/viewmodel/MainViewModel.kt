@@ -4746,8 +4746,8 @@ class MainViewModel @Inject constructor(
                     val scanQuality = _selectedQuality.value
                     val catalogHashes = catalogBundleMeta.orEmpty().mapValues { it.value.second }
                     val hidden = loadHidden()
-                    val seen = HashSet<SafManager.DocumentIdentity>()
-                    val seenWithoutId = HashSet<Uri>()
+                    val seen = HashSet<Pair<SafManager.DocumentIdentity, String?>>()
+                    val seenWithoutId = HashSet<String>()
                     val mods = ArrayList<ModInfo>()
                     for ((dirIndex, dir) in dirs.withIndex()) {
                         withContext(Dispatchers.Main) {
@@ -4771,9 +4771,12 @@ class MainViewModel @Inject constructor(
                         }
                         for (m in found) {
                             val key = m.uri.toString()
-                            if (key in hidden) continue
-                            val document = SafManager.documentIdentity(m.uri)
-                            if (document?.let(seen::add) ?: seenWithoutId.add(m.uri)) mods.add(m)
+                            if (key in hidden || ModVariantUri.baseUriString(key) in hidden) continue
+                            val document = SafManager.documentIdentity(ModVariantUri.baseUri(m.uri))
+                            val variantTag = m.variantId ?: ModVariantUri.extractVariantId(m.uri)
+                            if (document?.let { seen.add(it to variantTag) } ?: seenWithoutId.add(key)) {
+                                mods.add(m)
+                            }
                         }
                         withContext(Dispatchers.Main) {
                             _modScanProgress.value = ModScanProgress(
@@ -4957,13 +4960,19 @@ class MainViewModel @Inject constructor(
         val installState = enumOrNull<ModInstallState>(entry.installState) ?: return null
         val kind = enumOrNull<ModKind>(entry.kind) ?: return null
         val parsedDefect = enumOrNull<ModDefect>(entry.defect)
+        val parsedUri = Uri.parse(uri)
+        val snapVariantId = ModVariantUri.extractVariantId(parsedUri)
+        val snapVariantLabel = if (snapVariantId != null && name.contains(" · ")) {
+            name.substringAfterLast(" · ").trim().ifEmpty { null }
+        } else null
+        val snapGroupKey = if (snapVariantId != null) ModVariantUri.baseUriString(uri) else null
         return ModInfo(
             name = name,
             character = character,
             costume = costume,
             type = type,
             isEnabled = entry.isEnabled,
-            uri = Uri.parse(uri),
+            uri = parsedUri,
             targetHashedName = entry.targetHashedName,
             isDirectory = entry.isDirectory,
             resolutionState = resolutionState,
@@ -4982,7 +4991,10 @@ class MainViewModel @Inject constructor(
             convertedDataUri = null,
             defect = parsedDefect,
             outdatedCurrentHash = entry.outdatedCurrentHash,
-            sourceDefect = parsedDefect?.takeIf { it.isSourceContentDefect }
+            sourceDefect = parsedDefect?.takeIf { it.isSourceContentDefect },
+            variantId = snapVariantId,
+            variantLabel = snapVariantLabel,
+            variantGroupKey = snapGroupKey
         )
     }
 

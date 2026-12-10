@@ -727,11 +727,11 @@
         "universal": false,
         "note": "single-ABI flavor (T49); no universal APK is produced",
         "mapping": "app/build/outputs/mapping/arm64Release/mapping.txt",
-        "mappingBytes": 54331994,
-        "contentSha256": "370cf4b0682f818b6af314db392475fcfead5ac15e80bcb630dd9b2c5061f235",
-        "fileSha256": "0e8f6df572c2f2d6afad4386536484ab69423b0be2f029c68981a5a477d38235",
+        "mappingBytes": 54334620,
+        "contentSha256": "6cc13eaec4fef6319974deae46daf9dd53b3bd23bcb54b5379c42d153053a866",
+        "fileSha256": "d2b5711d2cc816dc1e166017e20512d0dd7d890f3a47f85000986b168061288e",
         "fileSha256Note": "构建实例相关（签名块每次构建都不同）；身份核对用 contentSha256",
-        "mappingFileSha256": "9727e11a53cb2c11bbbf4b4c3895af22e27af63fbc96a78f230f6cfe9218e486"
+        "mappingFileSha256": "90db5ad692dc9862cf6bd38a31bcfb7db06e9baadca2b9979d677dc7ef00e7b6"
       },
       "x86_64": {
         "apk": "app/build/outputs/apk/x64/release/app-x64-release.apk",
@@ -741,11 +741,11 @@
         "universal": false,
         "note": "single-ABI flavor (T49); no universal APK is produced",
         "mapping": "app/build/outputs/mapping/x64Release/mapping.txt",
-        "mappingBytes": 54330034,
-        "contentSha256": "3ff74278e0caef3f443a3ad7e1b866b66141f24c3cb94ae4b26b4562f4bb5211",
-        "fileSha256": "8f49821bf389ac51955273fcc97b2403a361d6ce2ef8fe607853d870ea90fe28",
+        "mappingBytes": 54332660,
+        "contentSha256": "edd4a2fb8438fb9c1b0c69da03c9ebe7c5a07a8da895d6c46b0ea3043298cb3c",
+        "fileSha256": "ca26559dbdb9ff1aadad325aab413ac9011df5696ee2cb19e7c4ffabdfc4a6ba",
         "fileSha256Note": "构建实例相关（签名块每次构建都不同）；身份核对用 contentSha256",
-        "mappingFileSha256": "92c2d091c70ba67ce44c3acc3eb11c436b529add2705bac6d8079ecfc841d285"
+        "mappingFileSha256": "5d68130533acc5bac53f7d1067f091a704e6abf18382fa842f47c616586c3a71"
       }
     },
     "baselineForSizeComparison": "t48Freeze",
@@ -753,7 +753,7 @@
       "arm64-v8a": {
         "before": 35146618,
         "after": 24495862,
-        "percent": -30.30
+        "percent": -30.3
       }
     },
     "verification": {
