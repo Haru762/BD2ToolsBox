@@ -19,6 +19,7 @@ object ModContentInspector {
     data class ZipInspection(
         val fileNames: List<String> = emptyList(),
         val modfileStems: List<String> = emptyList(),
+        val modfilePaths: List<String> = emptyList(),
         val hasModfile: Boolean = modfileStems.isNotEmpty(),
         val defect: ModDefect? = null,
         val reason: String? = null
@@ -80,6 +81,7 @@ object ModContentInspector {
 
                 val fileNames = mutableListOf<String>()
                 val modfileStems = mutableListOf<String>()
+                val modfilePaths = mutableListOf<String>()
                 val nestedArchives = mutableListOf<String>()
                 var hasModfile = false
                 var hasUnityDataEntry = false
@@ -95,6 +97,7 @@ object ModContentInspector {
                                 name.endsWith(".modfile") -> {
                                     // The repository ignores markers as assets; inspect them first.
                                     hasModfile = true
+                                    modfilePaths.add(entry.name)
                                     name.removeSuffix(".modfile").takeIf { it.isNotEmpty() }
                                         ?.let(modfileStems::add)
                                 }
@@ -139,7 +142,12 @@ object ModContentInspector {
                             "内含子压缩包：$nestedSample（外层仅有预览图或说明文件）"
                         )
                 }
-                return ZipInspection(fileNames.toList(), modfileStems.toList(), hasModfile)
+                return ZipInspection(
+                    fileNames = fileNames.toList(),
+                    modfileStems = modfileStems.toList(),
+                    modfilePaths = modfilePaths.toList(),
+                    hasModfile = hasModfile
+                )
             }
         } catch (e: ZipException) {
             if (e.message?.let {

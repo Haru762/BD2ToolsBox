@@ -624,17 +624,22 @@ fun buildCharacterEntries(
 ): List<CharacterEntry> {
     val counts = HashMap<String, HashMap<ModCategory, Int>>()
     val installed = HashMap<String, Int>()
+    val seenSlots = HashSet<String>()
+    val seenInstalledSlots = HashSet<String>()
     for (m in mods) {
         if (isUnknownCharacter(m.character)) continue
-        // 异常条目同样跳过：它不在任何角色下正常生效，计入只会让「这个角色有几个 mod」
-        // 虚高 —— 处理在「全部」视图顶部的异常区（删除源文件），按角色计数不带它。
-        // 「待更新」（游戏更新后 hash 目录名落后）也一样：它的处理入口是「全部」视图
-        // 的待更新区（一键改名），在这里既看不见更新按钮、装入又会被拦。
         if (m.defect != null || m.outdatedCurrentHash != null) continue
         val name = m.character.trim()
         val cat = categoryOf(m.type, m.costume)
-        counts.getOrPut(name) { HashMap() }.merge(cat, 1, Int::plus)
-        if (m.installState == ModInstallState.INSTALLED) {
+        val slotKey = if (!m.targetHash.isNullOrBlank()) {
+            "$name|${m.targetHash}|${cat.name}|${primarySlotIdentityOf(m)}"
+        } else {
+            "$name|unhashed|${m.uri}"
+        }
+        if (seenSlots.add(slotKey)) {
+            counts.getOrPut(name) { HashMap() }.merge(cat, 1, Int::plus)
+        }
+        if (m.installState == ModInstallState.INSTALLED && seenInstalledSlots.add(slotKey)) {
             installed.merge(name, 1, Int::plus)
         }
     }

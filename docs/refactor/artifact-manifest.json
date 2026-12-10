@@ -711,8 +711,8 @@
     "recordedByTask": "T61",
     "status": "RELEASED",
     "statusNote": "产物已构建并记录；**未**发布、未合并、未推送。对外版本号刻意保持 0.2.16 / 17 —— 发版号必须按渠道当前最大值决定，不能用本次开发用的 17 盲推。本记录是「当前构建的产物哈希」，改代码重建后**理应**过期：本地验证默认跳过它（verify_manifests.py 的 --check-delivery 才核），发版前必须重新登记并核对一次。",
-    "versionName": "0.4.0",
-    "versionCode": 39,
+    "versionName": "0.4.1-beta.1",
+    "versionCode": 40,
     "packageName": "com.bd2toolsbox",
     "minSdk": 29,
     "targetSdk": 34,
@@ -721,39 +721,39 @@
     "artifacts": {
       "arm64-v8a": {
         "apk": "app/build/outputs/apk/arm64/release/app-arm64-release.apk",
-        "bytes": 24430006,
+        "bytes": 24495862,
         "signedBy": "debug.keystore",
         "signerSha256": "892d95f0be2e42fa1293247e5153c1b90d04adb13a70ebff1e63a705156bdbd1",
         "universal": false,
         "note": "single-ABI flavor (T49); no universal APK is produced",
         "mapping": "app/build/outputs/mapping/arm64Release/mapping.txt",
-        "mappingBytes": 53558217,
-        "contentSha256": "a04f23f55aa1519b7d5e4bdf5bec2dfadf9ae43f941c516a17db34f109a49a9b",
-        "fileSha256": "4bdf483587843c66c4e8252d647fd6e02ee3d01eeef44cb88e4544cf2906dfb4",
+        "mappingBytes": 54331994,
+        "contentSha256": "370cf4b0682f818b6af314db392475fcfead5ac15e80bcb630dd9b2c5061f235",
+        "fileSha256": "0e8f6df572c2f2d6afad4386536484ab69423b0be2f029c68981a5a477d38235",
         "fileSha256Note": "构建实例相关（签名块每次构建都不同）；身份核对用 contentSha256",
-        "mappingFileSha256": "f5d20315c5a46bcfb11c4498020af7a0dc153117a737a9d6baf78b1eb90f7743"
+        "mappingFileSha256": "9727e11a53cb2c11bbbf4b4c3895af22e27af63fbc96a78f230f6cfe9218e486"
       },
       "x86_64": {
         "apk": "app/build/outputs/apk/x64/release/app-x64-release.apk",
-        "bytes": 24602095,
+        "bytes": 24667951,
         "signedBy": "debug.keystore",
         "signerSha256": "892d95f0be2e42fa1293247e5153c1b90d04adb13a70ebff1e63a705156bdbd1",
         "universal": false,
         "note": "single-ABI flavor (T49); no universal APK is produced",
         "mapping": "app/build/outputs/mapping/x64Release/mapping.txt",
-        "mappingBytes": 53556295,
-        "contentSha256": "a90ad2271686cc80306f3bc37fff423b338f18e6525e085a015afb1645b4048e",
-        "fileSha256": "106153750d1a10efe54dc3b41e0e8085f21094aa5ae7b6ca16792a1a6fd40255",
+        "mappingBytes": 54330034,
+        "contentSha256": "3ff74278e0caef3f443a3ad7e1b866b66141f24c3cb94ae4b26b4562f4bb5211",
+        "fileSha256": "8f49821bf389ac51955273fcc97b2403a361d6ce2ef8fe607853d870ea90fe28",
         "fileSha256Note": "构建实例相关（签名块每次构建都不同）；身份核对用 contentSha256",
-        "mappingFileSha256": "55f712eed10ee3ece80712b7ab85dad532b04bbf1059c1f2469ccb3131124b3f"
+        "mappingFileSha256": "92c2d091c70ba67ce44c3acc3eb11c436b529add2705bac6d8079ecfc841d285"
       }
     },
     "baselineForSizeComparison": "t48Freeze",
     "sizeDelta": {
       "arm64-v8a": {
         "before": 35146618,
-        "after": 24430006,
-        "percent": -30.49
+        "after": 24495862,
+        "percent": -30.30
       }
     },
     "verification": {

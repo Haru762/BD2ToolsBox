@@ -406,7 +406,18 @@ data class PlannedMod(
      * 资源身份。`_extract_family_key` 会剥掉 `_1` 后缀，所以**同 familyKey 不等于
      * 同一个 mod**。保留只为展示与排查，[RepackPlanBuilder] 绝不按它归并。
      */
-    val familyKey: String? = null
+    val familyKey: String? = null,
+    /**
+     * 同源多形态组标识（如同一多形态 ZIP 或 Base+差分目录拆出的不同形态分支）。
+     * 非空且相同时，新选形态自动顶替同包已装的旧形态，避免两个互斥形态同时留存在账本里。
+     */
+    val variantGroupKey: String? = null,
+    /**
+     * 该 mod 实际覆盖的已解析 Unity 资产键集合（全部小写，如 `cutscene_char000706.skel`）。
+     * 当新选形态完整覆盖旧已装项的 [assetKeys]（且旧项非空）时，判定为同槽位变体切换并顶替旧项；
+     * 而拆成 Part A / Part B 的两段动画资产键互不包含，仍会被完整同时保留。
+     */
+    val assetKeys: Set<String> = emptySet()
 ) {
     init {
         require(modUri.isNotBlank()) { "modUri 不能为空" }
@@ -471,6 +482,7 @@ object RepackPlanBuilder {
 
         val targetHashes = selected.mapTo(LinkedHashSet()) { it.targetHash }
         val selectedUris = selected.mapTo(HashSet()) { it.modUri }
+        val selectedByHash = selected.groupBy { it.targetHash }
         val jobs = LinkedHashMap<String, MutableList<PlannedMod>>(targetHashes.size)
         for (hash in targetHashes) jobs[hash] = ArrayList()
 
@@ -491,6 +503,11 @@ object RepackPlanBuilder {
                 dropped.add(ref)
                 continue
             }
+            // 同源形态组切换，或新选形态完整覆盖旧已装项的资产键集合 → 旧形态被新形态顶替，不并入、也不算异常丢弃。
+            val incomingForBundle = selectedByHash[ref.targetHash].orEmpty()
+            if (incomingForBundle.any { incoming -> supersedes(incoming, mod) }) {
+                continue
+            }
             jobs.getValue(ref.targetHash).add(mod)
         }
 
@@ -504,5 +521,18 @@ object RepackPlanBuilder {
             jobs = jobs.map { (hash, mods) -> RepackPlanJob(hash, mods) },
             droppedInstalled = dropped
         )
+    }
+
+    internal fun supersedes(incoming: PlannedMod, existing: PlannedMod): Boolean {
+        if (incoming.targetHash != existing.targetHash) return false
+        if (!incoming.variantGroupKey.isNullOrBlank() &&
+            incoming.variantGroupKey == existing.variantGroupKey
+        ) {
+            return true
+        }
+        if (existing.assetKeys.isNotEmpty() && incoming.assetKeys.containsAll(existing.assetKeys)) {
+            return true
+        }
+        return false
     }
 }

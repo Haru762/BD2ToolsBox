@@ -12,6 +12,8 @@ import com.bd2toolsbox.data.model.ModCacheInfo
 import com.bd2toolsbox.data.model.ModDetails
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.ModKind
+import com.bd2toolsbox.data.model.ModVariantCandidate
+import com.bd2toolsbox.data.model.ModVariantUri
 import com.bd2toolsbox.data.model.ResolutionState
 import com.bd2toolsbox.data.model.ResolvedTarget
 import com.bd2toolsbox.core.engine.ModEngine
@@ -59,7 +61,7 @@ class ModRepository(
 
         /** mod 解析缓存的文件名与结构版本。 */
         private const val MOD_CACHE_FILENAME = "mod_cache.json"
-        private const val MOD_CACHE_SCHEMA = 5
+        private const val MOD_CACHE_SCHEMA = 6
 
         /**
          * 递归查找 mod 的最大深度（相对所选目录）。实测用户收藏里有 mod 位于
@@ -90,7 +92,11 @@ class ModRepository(
         val uri: Uri,
         val isDirectory: Boolean,
         val modDetails: ModDetails,
-        val sourceSignature: String
+        val sourceSignature: String,
+        val variantId: String? = null,
+        val variantLabel: String? = null,
+        val variantGroupKey: String? = null,
+        val variantEntryPaths: List<String> = emptyList()
     )
 
     /** SAF 目录下的一个子项（文件或目录）。 */
@@ -123,7 +129,11 @@ class ModRepository(
         val dataUri: Uri? = null,
         val convertedModifiedAt: Long = 0L,
         val hasModfile: Boolean = false,
-        val resolverFileNames: List<String> = fileNames
+        val resolverFileNames: List<String> = fileNames,
+        val variantId: String? = null,
+        val variantLabel: String? = null,
+        val variantGroupKey: String? = null,
+        val variantEntryPaths: List<String> = emptyList()
     )
 
     // ---------------------------------------------------------------- SAF 遍历
@@ -340,10 +350,66 @@ class ModRepository(
             }
 
             if (hasModfile || ownFileNames.any { isModAssetFile(it) }) {
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeRootUri, docId)
+                val baseDisplay = relPath.ifEmpty { dirName }
+                val candidateSubDirs = children.filter {
+                    it.isDirectory && !it.name.startsWith(".") &&
+                        !it.name.equals("textures", ignoreCase = true) &&
+                        it.name.lowercase() !in setOf("old", "backup", "backups", "bak", "备份")
+                }
+                if (!hasModfile && candidateSubDirs.isNotEmpty() && depth < MAX_SCAN_DEPTH) {
+                    val subAssets = mutableListOf<String>()
+                    val allSignatureDocs = files.filter {
+                        !shouldIgnoreModEntry(it.name) || it.name.endsWith(".modfile", ignoreCase = true)
+                    }.map { it.copy(name = it.name) }.toMutableList()
+                    var latestModified = dirLastModified
+                    for (sub in candidateSubDirs) {
+                        visited++
+                        if (visited >= MAX_DIRS_VISITED) {
+                            throw IncompleteScanException("目录数量超过扫描上限，请分开添加子文件夹")
+                        }
+                        val subChildren = listChildren(treeRootUri, sub.docId)
+                        val subFiles = subChildren.filter { !it.isDirectory && !shouldIgnoreModEntry(it.name) && isModAssetFile(it.name) }
+                        if (subFiles.isNotEmpty()) {
+                            latestModified = maxOf(latestModified, sub.lastModified)
+                            for (sf in subFiles) {
+                                subAssets.add("${sub.name}/${sf.name}")
+                                allSignatureDocs.add(sf.copy(name = "${sub.name}/${sf.name}"))
+                            }
+                        }
+                    }
+                    if (subAssets.isNotEmpty()) {
+                        val slices = ModVariantScanner.analyzeEntries(ownFileNames + subAssets)
+                        if (slices.size >= 2) {
+                            val combinedSig = sourceSignature(allSignatureDocs)
+                            val groupKey = docUri.toString()
+                            for (slice in slices) {
+                                val variantUri = ModVariantUri.withVariant(docUri, slice.variantId)
+                                found.add(
+                                    DiscoveredMod(
+                                        uri = variantUri,
+                                        displayName = "$baseDisplay · ${slice.label}",
+                                        lastModified = latestModified,
+                                        isDirectory = true,
+                                        fileNames = slice.fileNames,
+                                        sourceSignature = combinedSig,
+                                        hasModfile = slice.hasModfile,
+                                        resolverFileNames = slice.fileNames + slice.modfileStems.map { "$it.png" },
+                                        variantId = slice.variantId,
+                                        variantLabel = slice.label,
+                                        variantGroupKey = groupKey,
+                                        variantEntryPaths = slice.entryPaths
+                                    )
+                                )
+                            }
+                            return
+                        }
+                    }
+                }
                 found.add(
                     DiscoveredMod(
-                        uri = DocumentsContract.buildDocumentUriUsingTree(treeRootUri, docId),
-                        displayName = relPath.ifEmpty { dirName },
+                        uri = docUri,
+                        displayName = baseDisplay,
                         lastModified = dirLastModified,
                         isDirectory = true,
                         fileNames = ownFileNames,
@@ -461,30 +527,28 @@ class ModRepository(
             }
 
             val hit = cached[uriString]
+            val multiHits = if (hit == null && !mod.isDirectory) {
+                cached.values.filter {
+                    it.variantGroupKey == uriString && it.uriString.startsWith("$uriString#bd2variant=")
+                }
+            } else emptyList()
+
             if (hit != null && hit.lastModified == mod.lastModified &&
                 hit.sourceSignature == mod.sourceSignature &&
                 hit.resolutionState != ResolutionState.UNKNOWN
             ) {
                 newCache[uriString] = hit
-                results.add(
-                    ModInfo(
-                        name = hit.name,
-                        character = hit.character,
-                        costume = hit.costume,
-                        type = hit.type,
-                        isEnabled = false,
-                        uri = mod.uri,
-                        targetHashedName = hit.targetHashedName,
-                        isDirectory = hit.isDirectory,
-                        resolutionState = hit.resolutionState,
-                        targetHash = hit.targetHash,
-                        resolvedFamilyKey = hit.resolvedFamilyKey,
-                        resolvedTargets = hit.resolvedTargets.orEmpty(),
-                        unresolvedFiles = hit.unresolvedFiles.orEmpty(),
-                        errorReason = hit.errorReason,
-                        sourceDefect = hit.sourceDefect
-                    )
-                )
+                results.add(hit.toModInfo(mod.uri))
+            } else if (multiHits.size >= 2 && multiHits.all {
+                    it.lastModified == mod.lastModified &&
+                        it.sourceSignature == mod.sourceSignature &&
+                        it.resolutionState != ResolutionState.UNKNOWN
+                }
+            ) {
+                for (vHit in multiHits) {
+                    newCache[vHit.uriString] = vHit
+                    results.add(vHit.toModInfo(Uri.parse(vHit.uriString)))
+                }
             } else {
                 val details = if (mod.isDirectory) {
                     ModDetails(
@@ -496,17 +560,47 @@ class ModRepository(
                 } else {
                     extractModDetailsFromUri(mod.uri)
                 }
-                pending.add(
-                    PendingResolve(
-                        uriString = uriString,
-                        lastModified = mod.lastModified,
-                        name = mod.displayName,
-                        uri = mod.uri,
-                        isDirectory = mod.isDirectory,
-                        modDetails = details,
-                        sourceSignature = mod.sourceSignature
+                if (!mod.isDirectory && details.sourceDefect == null && details.variants.size >= 2) {
+                    for (variant in details.variants) {
+                        val variantUri = ModVariantUri.withVariant(mod.uri, variant.variantId)
+                        pending.add(
+                            PendingResolve(
+                                uriString = variantUri.toString(),
+                                lastModified = mod.lastModified,
+                                name = "${mod.displayName} · ${variant.variantLabel}",
+                                uri = variantUri,
+                                isDirectory = false,
+                                modDetails = ModDetails(
+                                    fileId = variant.fileId,
+                                    fileNames = variant.fileNames,
+                                    hasModfile = variant.hasModfile,
+                                    resolverFileNames = variant.resolverFileNames
+                                ),
+                                sourceSignature = mod.sourceSignature,
+                                variantId = variant.variantId,
+                                variantLabel = variant.variantLabel,
+                                variantGroupKey = uriString,
+                                variantEntryPaths = variant.entryPaths
+                            )
+                        )
+                    }
+                } else {
+                    pending.add(
+                        PendingResolve(
+                            uriString = uriString,
+                            lastModified = mod.lastModified,
+                            name = mod.displayName,
+                            uri = mod.uri,
+                            isDirectory = mod.isDirectory,
+                            modDetails = details,
+                            sourceSignature = mod.sourceSignature,
+                            variantId = mod.variantId,
+                            variantLabel = mod.variantLabel,
+                            variantGroupKey = mod.variantGroupKey,
+                            variantEntryPaths = mod.variantEntryPaths
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -541,7 +635,12 @@ class ModRepository(
                         isDirectory = candidate.isDirectory,
                         resolutionState = ResolutionState.INVALID,
                         sourceDefect = defect,
-                        errorReason = candidate.modDetails.defectReason
+                        errorReason = candidate.modDetails.defectReason,
+                        sourceSignature = candidate.sourceSignature,
+                        variantId = candidate.variantId,
+                        variantLabel = candidate.variantLabel,
+                        variantGroupKey = candidate.variantGroupKey,
+                        variantEntryPaths = candidate.variantEntryPaths
                     ),
                     intoCache,
                     intoResults
@@ -639,13 +738,41 @@ class ModRepository(
                     resolvedTargets = resolvedTargets,
                     unresolvedFiles = unresolved,
                     errorReason = errorReason,
-                    sourceDefect = contentDefect?.defect
+                    sourceDefect = contentDefect?.defect,
+                    sourceSignature = candidate.sourceSignature,
+                    variantId = candidate.variantId,
+                    variantLabel = candidate.variantLabel,
+                    variantGroupKey = candidate.variantGroupKey,
+                    variantEntryPaths = candidate.variantEntryPaths
                 ),
                 intoCache,
                 intoResults
             )
         }
     }
+
+    private fun ModCacheInfo.toModInfo(resolvedUri: Uri): ModInfo = ModInfo(
+        name = name,
+        character = character,
+        costume = costume,
+        type = type,
+        isEnabled = false,
+        uri = resolvedUri,
+        targetHashedName = targetHashedName,
+        isDirectory = isDirectory,
+        resolutionState = resolutionState,
+        targetHash = targetHash,
+        resolvedFamilyKey = resolvedFamilyKey,
+        resolvedTargets = resolvedTargets,
+        unresolvedFiles = unresolvedFiles,
+        errorReason = errorReason,
+        sourceDefect = sourceDefect,
+        sourceSignature = sourceSignature,
+        variantId = variantId,
+        variantLabel = variantLabel,
+        variantGroupKey = variantGroupKey,
+        variantEntryPaths = variantEntryPaths
+    )
 
     private fun recordResolvedCandidate(
         candidate: PendingResolve,
@@ -669,7 +796,11 @@ class ModRepository(
             errorReason = mod.errorReason,
             sourceSignature = candidate.sourceSignature,
             resolvedTargets = mod.resolvedTargets,
-            sourceDefect = mod.sourceDefect
+            sourceDefect = mod.sourceDefect,
+            variantId = mod.variantId,
+            variantLabel = mod.variantLabel,
+            variantGroupKey = mod.variantGroupKey,
+            variantEntryPaths = mod.variantEntryPaths
         )
         intoResults.add(mod)
     }
@@ -724,8 +855,9 @@ class ModRepository(
     // ---------------------------------------------------------------- zip 细节
 
     private fun extractModDetailsFromUri(zipUri: Uri): ModDetails {
+        val rawZipUri = ModVariantUri.baseUri(zipUri)
         val inspection = try {
-            val input = context.contentResolver.openInputStream(zipUri)
+            val input = context.contentResolver.openInputStream(rawZipUri)
                 ?: throw IncompleteScanException("压缩包读取失败，请检查文件权限后重试")
             ModContentInspector.inspectZipStream(
                 rawInput = input,
@@ -762,13 +894,40 @@ class ModRepository(
             }
             fileId = modfileStems.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
         }
+        val variantCandidates = if (inspection.defect == null) {
+            ModVariantScanner.analyzeEntries(fileNames, inspection.modfilePaths).map { slice ->
+                val vResolverFiles = slice.fileNames.toMutableList()
+                var vFileId = slice.fileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
+                if (slice.modfileStems.isNotEmpty() && vFileId == null) {
+                    val primaryStem = slice.modfileStems.first()
+                    if (primaryStem.endsWith("_atlas_eventpackgui") || primaryStem.matches(Regex("^pack\\d+_title\\d+$"))) {
+                        vResolverFiles.clear()
+                        vResolverFiles.add("$primaryStem.png")
+                    } else {
+                        slice.modfileStems.forEach { vResolverFiles.add("$it.png") }
+                    }
+                    vFileId = slice.modfileStems.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
+                }
+                ModVariantCandidate(
+                    variantId = slice.variantId,
+                    variantLabel = slice.label,
+                    entryPaths = slice.entryPaths,
+                    fileId = vFileId,
+                    fileNames = slice.fileNames,
+                    hasModfile = slice.hasModfile,
+                    resolverFileNames = vResolverFiles
+                )
+            }
+        } else emptyList()
+
         return ModDetails(
             fileId = fileId,
             fileNames = fileNames,
             hasModfile = inspection.hasModfile,
             sourceDefect = inspection.defect,
             defectReason = inspection.reason,
-            resolverFileNames = resolverFileNames
+            resolverFileNames = resolverFileNames,
+            variants = variantCandidates
         )
     }
 

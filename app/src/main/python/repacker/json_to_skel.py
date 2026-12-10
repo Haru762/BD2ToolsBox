@@ -47,10 +47,12 @@ def json_spine_version(data):
     return version if isinstance(version, str) else None
 
 
-def json_to_skel(json_file, output_file, target_version=None):
+def json_to_skel(json_file, output_file, target_version=None, bake_skin=None):
     """Convert a Spine 4.1/4.2 export; default to its declared binary version."""
     with open(json_file, 'r', encoding='utf-8-sig') as f:
         data = json.load(f)
+    if bake_skin:
+        bake_skin_into_default(data, bake_skin)
     write_skeleton_data_to_binary(data, output_file, target_version)
 
 
@@ -76,13 +78,72 @@ def skel_to_dict(raw: bytes) -> dict:
     return data
 
 
-def transcode_skel_bytes(raw: bytes, target_version: str) -> bytes:
-    """Re-encode a binary skeleton in the requested Spine version."""
+def transcode_skel_bytes(raw: bytes, target_version: str, bake_skin=None) -> bytes:
+    """Re-encode a binary skeleton in the requested Spine version (optionally baking a named skin into default)."""
     data = skel_to_dict(raw)
+    if bake_skin:
+        bake_skin_into_default(data, bake_skin)
     version = _output_version(data, target_version)
     with io.BytesIO() as output:
         _Writer(output, data, version).skeleton()
         return output.getvalue()
+
+
+def bake_skin_into_default(data: dict, skin_name: str) -> bool:
+    """Merge a named Spine skin's attachments, timelines, and skin-gated bones/constraints into 'default'."""
+    import copy
+    if not skin_name or skin_name == 'default' or not isinstance(data, dict):
+        return False
+    skins = data.get('skins')
+    if not isinstance(skins, list):
+        return False
+    chosen = next((s for s in skins if isinstance(s, dict) and s.get('name') == skin_name), None)
+    if chosen is None:
+        return False
+
+    default_skin = next((s for s in skins if isinstance(s, dict) and s.get('name') == 'default'), None)
+    if default_skin is None:
+        default_skin = {'name': 'default', 'attachments': {}}
+        skins.insert(0, default_skin)
+    raw_default_atts = default_skin.get('attachments')
+    if not isinstance(raw_default_atts, dict):
+        raw_default_atts = {}
+        default_skin['attachments'] = raw_default_atts
+    for slot_name, slot_atts in (chosen.get('attachments') or {}).items():
+        if isinstance(slot_atts, dict):
+            slot_bucket = raw_default_atts.get(slot_name)
+            if not isinstance(slot_bucket, dict):
+                slot_bucket = {}
+                raw_default_atts[slot_name] = slot_bucket
+            slot_bucket.update(copy.deepcopy(slot_atts))
+
+    # Activate any skin-required bones / constraints referenced by the baked skin
+    skin_bones = set(chosen.get('bones') or ())
+    if skin_bones:
+        for bone in (data.get('bones') or ()):
+            if isinstance(bone, dict) and bone.get('name') in skin_bones and bone.get('skin'):
+                bone['skin'] = False
+    for kind in CONSTRAINTS:
+        skin_c = set(chosen.get(kind) or ())
+        if skin_c:
+            for item in (data.get(kind) or ()):
+                if isinstance(item, dict) and item.get('name') in skin_c and item.get('skin'):
+                    item['skin'] = False
+
+    # Copy attachment deform/sequence timelines from chosen skin to 'default'
+    animations = data.get('animations')
+    if isinstance(animations, dict):
+        for anim in animations.values():
+            if not isinstance(anim, dict):
+                continue
+            att_tl = anim.get('attachments')
+            if isinstance(att_tl, dict) and skin_name in att_tl:
+                src_slots = att_tl.get(skin_name) or {}
+                dst_slots = att_tl.setdefault('default', {})
+                for slot_name, slot_entries in src_slots.items():
+                    if isinstance(slot_entries, dict):
+                        dst_slots.setdefault(slot_name, {}).update(copy.deepcopy(slot_entries))
+    return True
 
 
 def transcode_skel(skel_file, output_file, target_version):

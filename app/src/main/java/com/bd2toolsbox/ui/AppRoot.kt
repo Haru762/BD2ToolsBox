@@ -301,6 +301,12 @@ fun AppRoot(
                 LaunchedEffect(initDone) {
                     if (initDone) updateViewModel.checkForUpdates(auto = true)
                 }
+                LaunchedEffect(Unit) {
+                    com.bd2toolsbox.feature.preview.PreviewVariantBridge.installRequests.collect { req ->
+                        ensureNotificationPermission()
+                        viewModel.installFromPreviewRequest(context, req.uriString, req.bakedSpineSkin)
+                    }
+                }
                 val recovery by viewModel.recoveryDispositions.collectAsStateWithLifecycle()
                 var recoveryDismissed by rememberSaveable { mutableStateOf(false) }
 
@@ -555,11 +561,19 @@ fun AppRoot(
                 // 角色卡片
                 openedCharacter?.let { name ->
                     val allMods by viewModel.modsList.collectAsStateWithLifecycle()
+                    val cacheEpoch by viewModel.variantCacheEpoch.collectAsStateWithLifecycle()
                     val skins = remember(name, allMods) { buildSkinEntries(name, allMods) }
+                    val fastCachedUris = remember(name, skins, cacheEpoch) {
+                        viewModel.cachedFastSwitchUrisFor(skins.flatMap { it.allVariantPrimaryMods() })
+                    }
                     CharacterSheet(
                         characterName = name,
                         entries = skins,
                         onPreview = { mod -> viewModel.prepareAndShowPreview(context, mod) },
+                        onPreviewWithVariants = { mod, siblings ->
+                            viewModel.prepareAndShowPreview(context, mod, siblings)
+                        },
+                        fastCachedUris = fastCachedUris,
                         onInstall = { e ->
                             ensureNotificationPermission()
                             viewModel.installSingle(context, e.converted, e.source)
@@ -825,10 +839,7 @@ fun AppRoot(
                         val skin = removeSkinTarget
                         val hash = skin?.targetHash
                         if (skin != null && hash != null) {
-                            val uris = setOfNotNull(
-                                skin.source?.uri?.toString(),
-                                skin.converted?.uri?.toString()
-                            )
+                            val uris = skin.allMemberUris()
                             viewModel.removeModUrisFromBundle(context, hash, uris)
                         } else {
                             viewModel.removeSingleMod(context, mod)

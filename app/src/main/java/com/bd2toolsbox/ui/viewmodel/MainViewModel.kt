@@ -83,8 +83,15 @@ import com.bd2toolsbox.core.storage.SnapshotCommit
 import com.bd2toolsbox.core.storage.SnapshotEntry
 import com.bd2toolsbox.core.storage.SnapshotLoad
 import com.bd2toolsbox.core.storage.StreamingDigest
+import com.bd2toolsbox.core.storage.ModVariantFingerprint
+import com.bd2toolsbox.core.storage.VariantArtifactCache
+import com.bd2toolsbox.core.storage.VariantCacheKeyInput
 import com.bd2toolsbox.core.storage.Verdict
 import com.bd2toolsbox.data.model.*
+import com.bd2toolsbox.feature.preview.PreparedPreviewPaths
+import com.bd2toolsbox.feature.preview.PreviewVariantBridge
+import com.bd2toolsbox.feature.preview.PreviewVariantOption
+import com.bd2toolsbox.feature.preview.PreviewVariantSession
 import com.bd2toolsbox.data.repository.AvatarRepository
 import com.bd2toolsbox.data.repository.BundleBackupRepository
 import com.bd2toolsbox.data.repository.BundleNameResolver
@@ -237,6 +244,61 @@ class MainViewModel @Inject constructor(
      * （`StreamingDigest` 的 64 KiB 分块）。
      */
     private val verifier = PristineVerifier()
+
+    private val variantArtifactCache: VariantArtifactCache by lazy {
+        val baseDir = runCatching { appContext.getExternalFilesDir(null) }.getOrNull()
+            ?: runCatching { appContext.filesDir }.getOrNull()
+            ?: appContext.cacheDir
+        VariantArtifactCache(File(baseDir, "variant_cache"))
+    }
+
+    private val _variantCacheEpoch = MutableStateFlow(0)
+    val variantCacheEpoch: StateFlow<Int> = _variantCacheEpoch.asStateFlow()
+
+    private fun buildVariantCacheInput(
+        bundleName: String,
+        officialHashDir: String,
+        mods: List<ModInfo>
+    ): VariantCacheKeyInput? {
+        if (mods.isEmpty() || mods.any { it.kind != ModKind.PC_SOURCE }) return null
+        return VariantCacheKeyInput(
+            bundleName = bundleName,
+            officialHashDir = officialHashDir,
+            quality = selectedQuality.value,
+            useAstc = useAstc.value,
+            mods = mods.map { mod ->
+                ModVariantFingerprint(
+                    modUri = mod.uri.toString(),
+                    sourceSignature = mod.sourceSignature.orEmpty(),
+                    bakedSkin = mod.bakedSpineSkin.orEmpty()
+                )
+            }
+        )
+    }
+
+    /**
+     * 判断某个 PC 形态 Mod 当前是否可直接命中本地 `VariantArtifactCache` 秒切（免 ASTC 重转）。
+     */
+    fun isFastSwitchCached(mod: ModInfo): Boolean {
+        if (mod.kind != ModKind.PC_SOURCE) return true
+        val hash = mod.targetHash?.takeIf { it.isNotBlank() } ?: return false
+        val officialHash = originalHashDir(hash) ?: return false
+        val plannedJob = buildRepackJobs(listOf(mod)).firstOrNull { it.hashedName == hash } ?: return false
+        val input = buildVariantCacheInput(hash, officialHash, plannedJob.modsToInstall) ?: return false
+        return variantArtifactCache.hasCached(input)
+    }
+
+    /** 批量计算一组候选形态中已命中秒切缓存的 URI 集合。 */
+    fun cachedFastSwitchUrisFor(mods: List<ModInfo>): Set<String> {
+        if (mods.isEmpty()) return emptySet()
+        val out = HashSet<String>()
+        for (m in mods) {
+            if (m.kind == ModKind.CONVERTED_BUNDLE || isFastSwitchCached(m)) {
+                out.add(m.uri.toString())
+            }
+        }
+        return out
+    }
 
     /**
      * 全部 mod 源目录。
@@ -2207,7 +2269,13 @@ class MainViewModel @Inject constructor(
         modUri = uri.toString(),
         name = name,
         targetHash = targetHash.orEmpty(),
-        familyKey = resolvedFamilyKey
+        familyKey = resolvedFamilyKey,
+        variantGroupKey = variantGroupKey ?: ModVariantUri.extractVariantId(uri)?.let {
+            ModVariantUri.baseUriString(uri.toString())
+        },
+        assetKeys = resolvedTargets.mapNotNull { t ->
+            t.resolvedAssetKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        }.toSet()
     )
 
     fun initiateBatchRepack(context: Context) {
@@ -2563,6 +2631,37 @@ class MainViewModel @Inject constructor(
                 return
             }
             val forRestore = installJob.job.modsToInstall.isEmpty() && !installJob.pcExclusive
+            if (!forRestore && !installJob.pcExclusive) {
+                val fastHashDir = originalHashDir(hashedName)
+                val fastCacheInput = fastHashDir?.let {
+                    buildVariantCacheInput(hashedName, it, installJob.job.modsToInstall)
+                }
+                val fastCachedFile = fastCacheInput?.let { variantArtifactCache.getVerified(it) }
+                if (fastHashDir != null && fastCachedFile != null) {
+                    if (backupOriginals.value &&
+                        !backupRepository.hasVerifiedBackup(hashedName, fastHashDir, forRestore = true)
+                    ) {
+                        baseFetch.withPermit {
+                            val attempt = backupPristineOriginal(hashedName)
+                            if (attempt is BackupAttempt.Failed) reportBackupFailure(hashedName, attempt.reason)
+                        }
+                    }
+                    val relativePath = "$hashedName/$fastHashDir/__data"
+                    val repacked = File(context.cacheDir, "repacked/$relativePath")
+                    repackedDataCache = repacked
+                    repacked.parentFile?.mkdirs()
+                    jobContext.ensureActive()
+                    updateJobStatus(installJob.jobId, JobStatus.Installing("⚡ 已命中形态缓存，免重打包秒切中..."))
+                    fastCachedFile.inputStream().use { input ->
+                        repacked.outputStream().use { output -> input.copyTo(output, FILE_COPY_BUFFER_BYTES) }
+                    }
+                    if (repacked.length() <= 0L) throw IOException("形态缓存读取为空：$hashedName")
+                    jobContext.ensureActive()
+                    stageConversionOutput(context, repacked, relativePath)
+                    updateJobStatus(installJob.jobId, JobStatus.Finished(relativePath))
+                    return
+                }
+            }
             val (basePath, reusedLocal, reusedBackup) = baseFetch.withPermit {
                 val fromBackup = if (forRestore) tryUseBackup(context, hashedName, forRestore = true)
                     else tryUseBackup(context, hashedName)
@@ -2675,6 +2774,11 @@ class MainViewModel @Inject constructor(
                     }
                 }
                 if (!ok) throw IOException("重打包失败：$message")
+                buildVariantCacheInput(hashedName, hash, installJob.job.modsToInstall)?.let { cacheInput ->
+                    if (variantArtifactCache.put(cacheInput, repacked)) {
+                        _variantCacheEpoch.update { it + 1 }
+                    }
+                }
             }
 
             jobContext.ensureActive()
@@ -2738,34 +2842,112 @@ class MainViewModel @Inject constructor(
         quality = selectedQuality.value,
     )
 
-    /** 一个 mod 的源文件解到收集目录：目录 mod 整树拷入，zip mod 逐条解压。 */
-    private fun extractModInto(mod: ModInfo, context: Context, dest: File) {
-        if (mod.isDirectory) {
-            val source = DocumentFile.fromTreeUri(context, mod.uri)
-                ?: throw IOException("无法读取 Mod 目录：${mod.name}")
-            copyDirectoryToCache(context, source, dest)
+    private fun normalizeVariantPathKey(path: String): String =
+        path.replace('\\', '/').trim().trimStart('/').replace(Regex("/+"), "/")
+
+    private fun variantTargetRelativePath(normalizedEntryPath: String): String {
+        val parent = normalizedEntryPath.substringBeforeLast('/', "")
+        val leaf = normalizedEntryPath.substringAfterLast('/')
+        return if (parent.substringAfterLast('/').equals("textures", ignoreCase = true)) {
+            "textures/$leaf"
         } else {
-            val input = context.contentResolver.openInputStream(mod.uri)
+            leaf
+        }
+    }
+
+    /**
+     * 当 `mod.variantEntryPaths` 非空时，计算「源归档归一化路径 -> 输出相对路径」的最终胜出表：
+     * 同一输出相对路径若同时出现在 Base 与差分补丁中，保留在 `variantEntryPaths` 里排在最后的那一个（差分覆盖基底），
+     * 从而只需单次流式扫描 ZIP 即可精确提取，不受 ZIP 内部物理条目顺序影响。
+     */
+    private fun buildWinningVariantEntryMap(entryPaths: List<String>): Map<String, String> {
+        val winnerByOutRel = LinkedHashMap<String, String>()
+        for (raw in entryPaths) {
+            val norm = normalizeVariantPathKey(raw)
+            if (norm.isEmpty()) continue
+            val outRel = variantTargetRelativePath(norm)
+            winnerByOutRel[outRel.lowercase(java.util.Locale.ROOT)] = norm
+        }
+        val out = HashMap<String, String>(winnerByOutRel.size)
+        for (norm in entryPaths.map(::normalizeVariantPathKey)) {
+            if (norm.isEmpty()) continue
+            val outRel = variantTargetRelativePath(norm)
+            if (winnerByOutRel[outRel.lowercase(java.util.Locale.ROOT)] == norm) {
+                out[norm] = outRel
+            }
+        }
+        return out
+    }
+
+    private fun findNestedDocumentFile(root: DocumentFile, normalizedRelPath: String): DocumentFile? {
+        var current: DocumentFile = root
+        val parts = normalizedRelPath.split('/').filter { it.isNotEmpty() }
+        for (part in parts) {
+            current = current.listFiles().firstOrNull { it.name.equals(part, ignoreCase = true) } ?: return null
+        }
+        return current.takeIf { it.isFile }
+    }
+
+    /** 一个 mod 的源文件解到收集目录：目录 mod 整树拷入，zip mod 逐条解压（多形态按所选形态切片精确合成）。 */
+    private fun extractModInto(mod: ModInfo, context: Context, dest: File) {
+        val rawUri = ModVariantUri.baseUri(mod.uri)
+        val winningEntries = if (mod.variantEntryPaths.isNotEmpty()) {
+            buildWinningVariantEntryMap(mod.variantEntryPaths)
+        } else emptyMap()
+
+        if (mod.isDirectory) {
+            val source = DocumentFile.fromTreeUri(context, rawUri)
+                ?: throw IOException("无法读取 Mod 目录：${mod.name}")
+            if (winningEntries.isEmpty()) {
+                copyDirectoryToCache(context, source, dest)
+            } else {
+                dest.mkdirs()
+                for ((normSrc, outRel) in winningEntries) {
+                    val fileDoc = findNestedDocumentFile(source, normSrc) ?: continue
+                    val outFile = SafeArchivePaths.resolveInside(dest, outRel)
+                    outFile.parentFile?.mkdirs()
+                    val input = context.contentResolver.openInputStream(fileDoc.uri)
+                        ?: throw IOException("无法读取 Mod 文件：$normSrc")
+                    input.use { stream -> outFile.outputStream().use { stream.copyTo(it, FILE_COPY_BUFFER_BYTES) } }
+                }
+            }
+        } else {
+            val input = context.contentResolver.openInputStream(rawUri)
                 ?: throw IOException("无法读取 Mod 文件：${mod.name}")
             ZipInputStream(input).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
-                    val leaf = entry.name.substringAfterLast('/').trim().lowercase()
-                    val isNamedModfile = leaf.endsWith(".modfile") && leaf != ".modfile"
-                    if (!entry.isDirectory && (!shouldIgnoreModEntry(entry.name) || isNamedModfile)) {
-                        // T06：条目名来自归档、是外部输入。旧写法 File(dest, entry.name)
-                        // 实测能被 `../outside.txt` / `..\outside.txt` 写出 dest 之外。
-                        // 不安全的条目在这里抛 IllegalArgumentException，由
-                        // processSingleJob 的 catch 转成 JobStatus.Failed，finally 清理临时目录。
-                        val outFile = SafeArchivePaths.resolveInside(dest, entry.name)
-                        outFile.parentFile?.mkdirs()
-                        outFile.outputStream().use { fos -> zis.copyTo(fos, FILE_COPY_BUFFER_BYTES) }
+                    if (!entry.isDirectory) {
+                        if (winningEntries.isNotEmpty()) {
+                            val norm = normalizeVariantPathKey(entry.name)
+                            val outRel = winningEntries[norm]
+                            if (outRel != null) {
+                                val outFile = SafeArchivePaths.resolveInside(dest, outRel)
+                                outFile.parentFile?.mkdirs()
+                                outFile.outputStream().use { fos -> zis.copyTo(fos, FILE_COPY_BUFFER_BYTES) }
+                            }
+                        } else {
+                            val leaf = entry.name.substringAfterLast('/').trim().lowercase()
+                            val isNamedModfile = leaf.endsWith(".modfile") && leaf != ".modfile"
+                            if (!shouldIgnoreModEntry(entry.name) || isNamedModfile) {
+                                val outFile = SafeArchivePaths.resolveInside(dest, entry.name)
+                                outFile.parentFile?.mkdirs()
+                                outFile.outputStream().use { fos -> zis.copyTo(fos, FILE_COPY_BUFFER_BYTES) }
+                            }
+                        }
                     }
                     entry = zis.nextEntry
                 }
             }
         }
-        if (dest.walkTopDown().none { it.isFile }) throw IOException("Mod 未提供可用的文件：${mod.name}")
+        val skinToBake = mod.bakedSpineSkin?.trim()?.takeIf { it.isNotEmpty() && !it.equals("default", ignoreCase = true) }
+        if (skinToBake != null) {
+            dest.mkdirs()
+            File(dest, ".bd2_bake_skin.txt").writeText(skinToBake, Charsets.UTF_8)
+        }
+        if (dest.walkTopDown().none { it.isFile && it.name != ".bd2_bake_skin.txt" }) {
+            throw IOException("Mod 未提供可用的文件：${mod.name}")
+        }
     }
 
     /** Convert CDN bytes without applying any mod. This is also the input to a pristine backup. */
@@ -3564,8 +3746,9 @@ class MainViewModel @Inject constructor(
      * 删它等于把整个源文件夹连同里面别的 mod 一起删掉，所以这种条目到哪都不给删。
      */
     fun isModSourceRoot(uri: Uri): Boolean {
-        val tree = SafManager.treeIdentity(uri)
-        val document = SafManager.documentIdentity(uri) ?: tree ?: return false
+        val rawUri = ModVariantUri.baseUri(uri)
+        val tree = SafManager.treeIdentity(rawUri)
+        val document = SafManager.documentIdentity(rawUri) ?: tree ?: return false
         return document == tree || containsModSourceRoot(document)
     }
 
@@ -3747,21 +3930,22 @@ class MainViewModel @Inject constructor(
 
     /** 真删一个条目的源文件。跑在 IO 上；任何异常都算失败（delete 本身返回 false）。 */
     private fun deleteModSourceFile(context: Context, mod: ModInfo): Boolean {
-        val expected = SafManager.documentIdentity(mod.uri) ?: return false
-        if (isModSourceRoot(mod.uri)) return false
+        val rawUri = ModVariantUri.baseUri(mod.uri)
+        val expected = SafManager.documentIdentity(rawUri) ?: return false
+        if (isModSourceRoot(rawUri)) return false
         return try {
             val resolver = context.contentResolver
             val projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val actualId = resolver.query(mod.uri, projection, null, null, null)?.use { cursor ->
+            val actualId = resolver.query(rawUri, projection, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst() && cursor.count == 1) cursor.getString(0) else null
             } ?: return false
             val actual = expected.copy(documentId = actualId)
-            if (actual != expected || actual == SafManager.treeIdentity(mod.uri) || containsModSourceRoot(actual)) {
+            if (actual != expected || actual == SafManager.treeIdentity(rawUri) || containsModSourceRoot(actual)) {
                 return false
             }
-            DocumentsContract.deleteDocument(resolver, mod.uri)
+            DocumentsContract.deleteDocument(resolver, rawUri)
         } catch (e: Exception) {
-            Log.w("MainViewModel", "删除源文件失败: ${mod.uri}", e)
+            Log.w("MainViewModel", "删除源文件失败: $rawUri", e)
             false
         }
     }
@@ -6110,18 +6294,98 @@ class MainViewModel @Inject constructor(
     }
 
     /**
+     * 从预览页底部点击「装入此形态 / 秒切此形态」回传的直装入口（支持附带要烘焙进 default 的 Spine Skin）。
+     */
+    fun installFromPreviewRequest(context: Context, uriString: String, bakedSpineSkin: String?) {
+        val matched = _modsList.value.firstOrNull { it.uri.toString() == uriString } ?: return
+        val cleanSkin = bakedSpineSkin?.trim()?.takeIf { it.isNotEmpty() && !it.equals("default", ignoreCase = true) }
+        if (matched.kind == ModKind.CONVERTED_BUNDLE && cleanSkin == null) {
+            installSingle(context, converted = matched, source = null)
+        } else if (matched.kind == ModKind.PC_SOURCE) {
+            installSingle(
+                context,
+                converted = null,
+                source = if (cleanSkin != null) matched.copy(bakedSpineSkin = cleanSkin) else matched
+            )
+        } else {
+            installSingle(context, converted = matched, source = null)
+        }
+    }
+
+    /**
      * 长按预览入口：把 mod 的素材收集到临时目录，找到 skel+atlas 后拉起
      * SpinePreviewActivity。三类来源（产物 / 目录 mod / zip mod）统一收进
      * [collectPreviewFiles]，完成后走同一套启动逻辑。
+     *
+     * 当 [siblingVariants] 含有多形态（或单形态自身也注册为单条目会话）时，
+     * 预览页底部可免退出瞬切不同形态实时对比，并支持选定 Spine Skin 后一键直装。
      */
-    fun prepareAndShowPreview(context: Context, modInfo: ModInfo) {
+    fun prepareAndShowPreview(
+        context: Context,
+        modInfo: ModInfo,
+        siblingVariants: List<ModInfo> = emptyList()
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val tempDir = File(context.cacheDir, "spine_preview_${System.currentTimeMillis()}")
-            if (!tempDir.mkdirs()) return@launch
+            val sessionRoot = File(context.cacheDir, "spine_preview_${System.currentTimeMillis()}")
+            val initialSlot = File(sessionRoot, "slot_0")
+            if (!initialSlot.mkdirs()) return@launch
 
             try {
-                val preview = collectPreviewFiles(context, modInfo, tempDir)
+                val preview = collectPreviewFiles(context, modInfo, initialSlot)
                 if (preview.skelPath != null && preview.atlasPath != null) {
+                    val candidates = if (siblingVariants.isNotEmpty()) siblingVariants else listOf(modInfo)
+                    val fastSet = cachedFastSwitchUrisFor(candidates)
+                    val sessionId = java.util.UUID.randomUUID().toString()
+                    val byUri = candidates.associateBy { it.uri.toString() }
+                    val slotCounter = AtomicInteger(1)
+                    val title = listOf(modInfo.character.trim(), modInfo.costume.trim())
+                        .filter { it.isNotEmpty() && !isUnknownCharacter(it) && it != "Unknown" }
+                        .joinToString(" · ")
+                        .ifEmpty { modInfo.name }
+
+                    PreviewVariantBridge.publishSession(
+                        PreviewVariantSession(
+                            sessionId = sessionId,
+                            title = title,
+                            activeUriString = modInfo.uri.toString(),
+                            options = candidates.mapIndexed { idx, candidate ->
+                                val label = candidate.variantLabel?.takeIf { it.isNotBlank() }
+                                    ?: candidate.name.substringAfterLast('/').trim().ifEmpty { "形态 ${idx + 1}" }
+                                PreviewVariantOption(
+                                    uriString = candidate.uri.toString(),
+                                    label = label,
+                                    isInstalled = candidate.installState == ModInstallState.INSTALLED,
+                                    isFastCached = candidate.uri.toString() in fastSet
+                                )
+                            },
+                            loader = { targetUri ->
+                                if (targetUri == modInfo.uri.toString() &&
+                                    File(preview.skelPath).isFile && File(preview.atlasPath).isFile
+                                ) {
+                                    PreparedPreviewPaths(preview.skelPath, preview.atlasPath)
+                                } else {
+                                    val targetMod = byUri[targetUri]
+                                    if (targetMod == null) {
+                                        PreparedPreviewPaths(null, null, "找不到对应的形态条目")
+                                    } else {
+                                        val slotDir = File(sessionRoot, "slot_${slotCounter.getAndIncrement()}")
+                                        slotDir.mkdirs()
+                                        runCatching {
+                                            val assets = collectPreviewFiles(appContext, targetMod, slotDir)
+                                            if (assets.skelPath != null && assets.atlasPath != null) {
+                                                PreparedPreviewPaths(assets.skelPath, assets.atlasPath)
+                                            } else {
+                                                PreparedPreviewPaths(null, null, "该形态未包含可实时渲染的 Spine 骨骼与图集")
+                                            }
+                                        }.getOrElse { err ->
+                                            PreparedPreviewPaths(null, null, err.message ?: "切换形态加载失败")
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    )
+
                     withContext(Dispatchers.Main) {
                         val dark = when (themeMode.value) {
                             ThemeMode.DARK -> true
@@ -6133,36 +6397,31 @@ class MainViewModel @Inject constructor(
                         context.startActivity(Intent(context, SpinePreviewActivity::class.java).apply {
                             putExtra("skelPath", preview.skelPath)
                             putExtra("atlasPath", preview.atlasPath)
-                            putExtra("tempDirPath", tempDir.absolutePath)
+                            putExtra("tempDirPath", sessionRoot.absolutePath)
+                            putExtra("previewSessionId", sessionId)
                             putExtra("dark_theme", dark)
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK
                         })
                     }
                     _previewState.value = PreviewState.Idle
                 } else if (preview.pngPaths.isNotEmpty()) {
-                    // 没骨架的贴图型 mod（立绘/壁纸等）：spine 放不了动画，
-                    // 至少把图亮出来看看 —— 用户「哪怕不是动画」的要求。
-                    // 路径所有权交给查看器：静态查看不经过 SpinePreviewActivity
-                    // 的 onDestroy 清理，这里由查看器关闭时删 tempDir。
                     withContext(Dispatchers.Main) {
                         _staticPreviewImages.value = preview.pngPaths
-                        _staticPreviewTempDir.value = tempDir.absolutePath
+                        _staticPreviewTempDir.value = sessionRoot.absolutePath
                     }
                     _previewState.value = PreviewState.Idle
                 } else {
-                    // 一点素材都没有要明说 —— 旧版这里是空分支，长按毫无反应，
-                    // 用户分不清是不支持还是坏了
                     _previewState.value = PreviewState.Failed(
                         "没找到可预览的素材（动画需要 .skel/.json + .atlas；静态至少要有一张 .png）"
                     )
-                    tempDir.deleteRecursively()
+                    sessionRoot.deleteRecursively()
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
                 _previewState.value = PreviewState.Failed(
                     "预览准备失败：${e.message ?: e::class.java.simpleName}"
                 )
-                tempDir.deleteRecursively()
+                sessionRoot.deleteRecursively()
             }
         }
     }
@@ -6222,34 +6481,66 @@ class MainViewModel @Inject constructor(
             (PreviewCacheRepository.hasSkeleton(name) || PreviewCacheRepository.hasAtlas(name) ||
                 name.endsWith(".png", ignoreCase = true))
 
+        val rawUri = ModVariantUri.baseUri(modInfo.uri)
+        val winningEntries = if (modInfo.variantEntryPaths.isNotEmpty()) {
+            buildWinningVariantEntryMap(modInfo.variantEntryPaths)
+        } else emptyMap()
+
         if (modInfo.isDirectory) {
-            fun extractDirectory(dir: DocumentFile, depth: Int) {
-                for (file in dir.listFiles()) {
-                    val fileName = file.name ?: continue
-                    if (!JournalMoveFacts.isSafeSegment(fileName)) continue
-                    if (file.isDirectory) {
-                        if (depth < 3 && !shouldIgnoreModEntry(fileName)) extractDirectory(file, depth + 1)
-                    } else if (file.isFile && isPreviewFile(fileName)) {
-                        val dest = File(tempDir, fileName.lowercase(java.util.Locale.ROOT))
-                        context.contentResolver.openInputStream(file.uri)?.use { input ->
-                            dest.outputStream().use { input.copyTo(it) }
-                            onExtracted(dest)
+            val rootDoc = DocumentFile.fromTreeUri(context, rawUri)
+            if (rootDoc != null && winningEntries.isNotEmpty()) {
+                for ((normSrc, outRel) in winningEntries) {
+                    val fileName = outRel.substringAfterLast('/')
+                    if (!isPreviewFile(fileName)) continue
+                    val fileDoc = findNestedDocumentFile(rootDoc, normSrc) ?: continue
+                    val dest = File(tempDir, fileName.lowercase(java.util.Locale.ROOT))
+                    context.contentResolver.openInputStream(fileDoc.uri)?.use { input ->
+                        dest.outputStream().use { input.copyTo(it) }
+                        onExtracted(dest)
+                    }
+                }
+            } else if (rootDoc != null) {
+                fun extractDirectory(dir: DocumentFile, depth: Int) {
+                    for (file in dir.listFiles()) {
+                        val fileName = file.name ?: continue
+                        if (!JournalMoveFacts.isSafeSegment(fileName)) continue
+                        if (file.isDirectory) {
+                            if (depth < 3 && !shouldIgnoreModEntry(fileName)) extractDirectory(file, depth + 1)
+                        } else if (file.isFile && isPreviewFile(fileName)) {
+                            val dest = File(tempDir, fileName.lowercase(java.util.Locale.ROOT))
+                            context.contentResolver.openInputStream(file.uri)?.use { input ->
+                                dest.outputStream().use { input.copyTo(it) }
+                                onExtracted(dest)
+                            }
                         }
                     }
                 }
+                extractDirectory(rootDoc, 0)
             }
-            DocumentFile.fromTreeUri(context, modInfo.uri)?.let { extractDirectory(it, 0) }
         } else {
-            context.contentResolver.openInputStream(modInfo.uri)?.use { fis ->
+            context.contentResolver.openInputStream(rawUri)?.use { fis ->
                 ZipInputStream(fis).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        val fileName = entry.name.replace('\\', '/').substringAfterLast('/')
-                        if (!entry.isDirectory && isPreviewFile(fileName)) {
-                            val normalizedName = fileName.lowercase(java.util.Locale.ROOT)
-                            val dest = File(tempDir, normalizedName)
-                            dest.outputStream().use { zis.copyTo(it) }
-                            onExtracted(dest)
+                        if (!entry.isDirectory) {
+                            if (winningEntries.isNotEmpty()) {
+                                val norm = normalizeVariantPathKey(entry.name)
+                                val outRel = winningEntries[norm]
+                                val fileName = outRel?.substringAfterLast('/')
+                                if (fileName != null && isPreviewFile(fileName)) {
+                                    val dest = File(tempDir, fileName.lowercase(java.util.Locale.ROOT))
+                                    dest.outputStream().use { zis.copyTo(it) }
+                                    onExtracted(dest)
+                                }
+                            } else {
+                                val fileName = entry.name.replace('\\', '/').substringAfterLast('/')
+                                if (isPreviewFile(fileName)) {
+                                    val normalizedName = fileName.lowercase(java.util.Locale.ROOT)
+                                    val dest = File(tempDir, normalizedName)
+                                    dest.outputStream().use { zis.copyTo(it) }
+                                    onExtracted(dest)
+                                }
+                            }
                         }
                         entry = zis.nextEntry
                     }

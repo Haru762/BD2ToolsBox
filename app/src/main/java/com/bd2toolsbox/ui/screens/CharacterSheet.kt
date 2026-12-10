@@ -2,6 +2,7 @@ package com.bd2toolsbox.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -22,11 +23,13 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -45,6 +48,7 @@ import com.bd2toolsbox.data.model.ModCategory
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.ModInstallState
 import com.bd2toolsbox.data.model.ModKind
+import com.bd2toolsbox.data.model.ModVariantUri
 import com.bd2toolsbox.data.model.categoryOf
 import com.bd2toolsbox.di.rememberUiRepositories
 import com.bd2toolsbox.ui.components.CharacterAvatar
@@ -64,13 +68,32 @@ import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSheetDragHandle
 
 /**
- * 一个可操作的条目 —— 同一套皮肤的「PC 源文件」与「已转换产物」合并后的结果。
+ * 同一皮肤槽位下的一个候选形态（单 ZIP 子目录形态、Base+差分形态，或同服装不同版本变体）。
+ */
+data class SkinVariant(
+    val id: String,
+    val label: String,
+    val source: ModInfo?,
+    val converted: ModInfo?
+) {
+    val primary: ModInfo get() = converted ?: source!!
+    val installed: Boolean
+        get() = source?.installState == ModInstallState.INSTALLED ||
+            converted?.installState == ModInstallState.INSTALLED
+    val hasConverted: Boolean get() = converted != null
+    val onlyConverted: Boolean get() = converted != null && source == null
+
+    fun memberUris(): Set<String> = setOfNotNull(
+        source?.uri?.toString(),
+        converted?.uri?.toString()
+    )
+}
+
+/**
+ * 一个可操作的条目 —— 同一套皮肤的「PC 源文件」与「已转换产物」及全部同槽位候选形态聚合后的卡片模型。
  *
- * 合并的理由：两者是同一个东西的两个阶段，分开列会让同一套皮肤出现两行，
- * 正是原先按加工阶段分两页的毛病换个地方重现。这里把「转换了没有」降为一个 tag。
- *
- * [source] 是 PC 源文件，[converted] 是已转换产物，至少有一个非空。
- * 装入时优先用产物（不必重打包），没有产物就走转换流程。
+ * - 当 `variants.size <= 1` 时，表现为经典单形态卡片（零额外控件）；
+ * - 当 `variants.size >= 2` 时，卡片内嵌 Liquid Glass 形态切换胶囊栏，支持秒切与实时预览对比。
  */
 data class SkinEntry(
     val costume: String,
@@ -79,28 +102,47 @@ data class SkinEntry(
     val source: ModInfo?,
     val converted: ModInfo?,
     /** 同一个 bundle 被多少个 mod 指向（含其他角色的），用于说明共用关系 */
-    val sharedTotal: Int
+    val sharedTotal: Int,
+    /** 该皮肤槽位下的全部候选形态；为空时视作仅包含 `(source, converted)` 这一条默认形态。 */
+    val variants: List<SkinVariant> = emptyList(),
+    /** 聚合后的来源标题（如多形态压缩包名）。 */
+    val groupSourceTitle: String? = null
 ) {
     /** 拿来做预览、装入等操作的代表条目。产物优先 —— 它不需要重打包。 */
     val primary: ModInfo get() = converted ?: source!!
     val installed: Boolean
-        get() = source?.installState == ModInstallState.INSTALLED ||
+        get() = if (variants.isNotEmpty()) {
+            variants.any { it.installed }
+        } else {
+            source?.installState == ModInstallState.INSTALLED ||
                 converted?.installState == ModInstallState.INSTALLED
+        }
     val hasConverted: Boolean get() = converted != null
     val onlyConverted: Boolean get() = converted != null && source == null
+    val hasMultipleVariants: Boolean get() = variants.size >= 2
+
+    /** 卡片在列表与勾选集合中的稳定槽位键。 */
+    val slotKey: String
+        get() = variants.firstOrNull()?.id ?: primary.uri.toString()
+
+    fun allMemberUris(): Set<String> = if (variants.isNotEmpty()) {
+        variants.flatMapTo(LinkedHashSet()) { it.memberUris() }
+    } else {
+        setOfNotNull(source?.uri?.toString(), converted?.uri?.toString())
+    }
+
+    fun allVariantPrimaryMods(): List<ModInfo> =
+        if (variants.isNotEmpty()) variants.map { it.primary } else listOf(primary)
+
+    /** 生成将指定 [variant] 置为当前激活目标的装入快照。 */
+    fun withSelectedVariant(variant: SkinVariant): SkinEntry = copy(
+        source = variant.source,
+        converted = variant.converted
+    )
 }
 
 /**
  * 角色卡片 —— 点开某个角色后看到的东西。
- *
- * 按资源类别分组，段内平铺，不折叠。
- * 每条给出皮肤名、来源、状态 tag，以及「预览」和「装入 / 卸载」两个动作。
- *
- * 「装入」内部自动判断要不要先转换 —— 用户不该为了装一个 mod 先自己跨过「转换」这道门。
- *
- * 未装入的条目左侧有勾选框，选中后底部出现一条操作栏，可以一次装好几套皮肤 ——
- * 一个角色常有五六个皮肤想一起装，逐个点「装入」要等五六轮转换。
- * 已装入的条目不给勾选框：它们能做的是「卸载」，和批量装入混在一起语义会打架。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,6 +155,8 @@ fun CharacterSheet(
     onRemove: (ModInfo) -> Unit,
     onDismiss: () -> Unit,
     onRemoveEntry: ((SkinEntry) -> Unit)? = null,
+    onPreviewWithVariants: ((ModInfo, List<ModInfo>) -> Unit)? = null,
+    fastCachedUris: Set<String> = emptySet(),
     queuedModUris: Set<String> = emptySet(),
     queuedTargetHashes: Set<String> = emptySet(),
     activeTaskLabel: String? = null,
@@ -140,13 +184,26 @@ fun CharacterSheet(
             meta.forCharacter(characterName)?.nameCn.orEmpty()
         }
 
-        // 扫描会重建条目；用 URI 而不是下标跟踪选择。
+        // 每张多形态卡片当前选中的形态 ID（默认定位在已生效形态，无生效形态则取第一个）
+        val chosenVariantBySlot = remember(characterName) { mutableStateMapOf<String, String>() }
+        fun activeVariantOf(entry: SkinEntry): SkinVariant? {
+            if (entry.variants.isEmpty()) return null
+            val savedId = chosenVariantBySlot[entry.slotKey]
+            return entry.variants.firstOrNull { it.id == savedId }
+                ?: entry.variants.firstOrNull { it.installed }
+                ?: entry.variants.first()
+        }
+
+        // 扫描会重建条目；用稳定 slotKey 而不是下标跟踪选择。
         var selected by remember(characterName) { mutableStateOf(emptySet<String>()) }
         val selectable = remember(entries, queuedModUris, queuedTargetHashes) {
             entries.filterNot { it.installed || it.isQueued(queuedModUris, queuedTargetHashes) }
         }
-        val chosen = remember(selectable, selected) {
-            selectable.filter { it.primary.uri.toString() in selected }
+        val chosen = remember(selectable, selected, chosenVariantBySlot.toMap()) {
+            selectable.filter { it.slotKey in selected }.map { entry ->
+                val v = activeVariantOf(entry)
+                if (v != null) entry.withSelectedVariant(v) else entry
+            }
         }
         var selectionBarHeightPx by remember { mutableIntStateOf(0) }
         val selectionBarHeightDp = if (chosen.isNotEmpty()) {
@@ -155,6 +212,7 @@ fun CharacterSheet(
             0.dp
         }
         val groups = remember(entries) { entries.groupBy { it.category } }
+        val totalVariants = remember(entries) { entries.sumOf { maxOf(1, it.variants.size) } }
 
         BoxWithConstraints(
             modifier = Modifier
@@ -183,6 +241,7 @@ fun CharacterSheet(
                             characterName = characterName,
                             nameCn = nameCn,
                             total = entries.size,
+                            totalVariants = totalVariants,
                             installed = entries.count { it.installed },
                             inlineSummary = inlineSummary,
                             activeTaskLabel = activeTaskLabel,
@@ -191,7 +250,7 @@ fun CharacterSheet(
 
                         if (chosen.isEmpty() && selectable.size > 1) {
                             GlassSecondaryButton(
-                                onClick = { selected = selectable.map { it.primary.uri.toString() }.toSet() },
+                                onClick = { selected = selectable.map { it.slotKey }.toSet() },
                                 modifier = Modifier.padding(horizontal = 16.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                             ) {
@@ -226,17 +285,41 @@ fun CharacterSheet(
                                 }
 
                                 group.forEach { e ->
-                                    val key = e.primary.uri.toString()
+                                    val key = e.slotKey
+                                    val activeVariant = activeVariantOf(e)
+                                    val effectiveEntry = if (activeVariant != null) {
+                                        e.withSelectedVariant(activeVariant)
+                                    } else e
                                     SkinEntryCard(
                                         entry = e,
+                                        activeVariant = activeVariant,
+                                        onSelectVariant = { v -> chosenVariantBySlot[key] = v.id },
+                                        fastCachedUris = fastCachedUris,
                                         checked = key in selected,
                                         inlineActions = inlineActions,
                                         queuedModUris = queuedModUris,
                                         queuedTargetHashes = queuedTargetHashes,
                                         onCheckedChange = { selected = if (it) selected + key else selected - key },
-                                        onPreview = { onPreview(e.primary) },
-                                        onInstall = { onInstall(e) },
-                                        onRemove = { onRemoveEntry?.invoke(e) ?: onRemove(e.primary) }
+                                        onPreview = {
+                                            val targetMod = effectiveEntry.primary
+                                            val siblings = e.allVariantPrimaryMods()
+                                            if (onPreviewWithVariants != null) {
+                                                onPreviewWithVariants(targetMod, siblings)
+                                            } else {
+                                                onPreview(targetMod)
+                                            }
+                                        },
+                                        onInstall = { onInstall(effectiveEntry) },
+                                        onRemove = {
+                                            val installedVariant = e.variants.firstOrNull { it.installed }
+                                            val targetForDialog = installedVariant?.primary ?: effectiveEntry.primary
+                                            onRemoveEntry?.invoke(
+                                                e.copy(
+                                                    source = installedVariant?.source ?: effectiveEntry.source,
+                                                    converted = installedVariant?.converted ?: effectiveEntry.converted
+                                                )
+                                            ) ?: onRemove(targetForDialog)
+                                        }
                                     )
                                 }
                             }
@@ -289,6 +372,7 @@ private fun CharacterSheetHeader(
     characterName: String,
     nameCn: String,
     total: Int,
+    totalVariants: Int,
     installed: Int,
     inlineSummary: Boolean,
     activeTaskLabel: String?,
@@ -344,12 +428,12 @@ private fun CharacterSheetHeader(
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        CharacterCountPills(total, installed)
+                        CharacterCountPills(total, totalVariants, installed)
                     }
                 }
             }
             if (!inlineSummary) {
-                CharacterCountPillRow(total, installed)
+                CharacterCountPillRow(total, totalVariants, installed)
             }
             if (activeTaskLabel != null && onOpenTaskCenter != null) {
                 LiquidGlassPill(active = true, onClick = onOpenTaskCenter, contentColor = colors.primary) {
@@ -368,21 +452,22 @@ private fun CharacterSheetHeader(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CharacterCountPillRow(total: Int, installed: Int) {
+private fun CharacterCountPillRow(total: Int, totalVariants: Int, installed: Int) {
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        CharacterCountPills(total, installed)
+        CharacterCountPills(total, totalVariants, installed)
     }
 }
 
 @Composable
-private fun CharacterCountPills(total: Int, installed: Int) {
+private fun CharacterCountPills(total: Int, totalVariants: Int, installed: Int) {
     val colors = MaterialTheme.colorScheme
     SheetPill("已生效 $installed", colors.primary, luminous = installed > 0)
-    SheetPill("共 $total 套", colors.secondary)
+    val totalLabel = if (totalVariants > total) "共 $total 套 ($totalVariants 形态)" else "共 $total 套"
+    SheetPill(totalLabel, colors.secondary)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -458,9 +543,20 @@ private fun SkinCategoryTitle(category: ModCategory, count: Int) {
     }
 }
 
+private enum class PrimaryActionMode {
+    INSTALL,
+    FAST_INSTALL,
+    SWITCH_VARIANT,
+    FAST_SWITCH_VARIANT,
+    UNINSTALL
+}
+
 @Composable
 private fun SkinEntryCard(
     entry: SkinEntry,
+    activeVariant: SkinVariant?,
+    onSelectVariant: (SkinVariant) -> Unit,
+    fastCachedUris: Set<String>,
     checked: Boolean,
     inlineActions: Boolean,
     queuedModUris: Set<String>,
@@ -474,11 +570,31 @@ private fun SkinEntryCard(
     val shape = RoundedCornerShape(18.dp)
     val isQueued = entry.isQueued(queuedModUris, queuedTargetHashes)
     val active = entry.installed || checked || isQueued
-    val selection = if (!entry.installed && !isQueued) {
+
+    val targetMod = activeVariant?.primary ?: entry.primary
+    val targetIsFastCached = (activeVariant?.hasConverted == true) ||
+        (entry.hasConverted && activeVariant == null) ||
+        (targetMod.uri.toString() in fastCachedUris)
+
+    val actionMode = when {
+        entry.hasMultipleVariants && activeVariant != null -> when {
+            activeVariant.installed -> PrimaryActionMode.UNINSTALL
+            entry.installed && targetIsFastCached -> PrimaryActionMode.FAST_SWITCH_VARIANT
+            entry.installed -> PrimaryActionMode.SWITCH_VARIANT
+            targetIsFastCached -> PrimaryActionMode.FAST_INSTALL
+            else -> PrimaryActionMode.INSTALL
+        }
+        entry.installed -> PrimaryActionMode.UNINSTALL
+        targetIsFastCached -> PrimaryActionMode.FAST_INSTALL
+        else -> PrimaryActionMode.INSTALL
+    }
+
+    val selection = if (!entry.installed && !isQueued && !entry.hasMultipleVariants) {
         Modifier.toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
     } else {
         Modifier
     }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -493,35 +609,65 @@ private fun SkinEntryCard(
                 .fillMaxWidth()
                 .then(selection)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SkinEntryDetails(entry, checked, isQueued, Modifier.weight(1f))
+                SkinEntryDetails(
+                    entry = entry,
+                    activeVariant = activeVariant,
+                    fastCachedUris = fastCachedUris,
+                    checked = checked,
+                    isQueued = isQueued,
+                    onCheckboxClick = if (!entry.installed && !isQueued && entry.hasMultipleVariants) {
+                        { onCheckedChange(!checked) }
+                    } else null,
+                    modifier = Modifier.weight(1f)
+                )
                 if (inlineActions) {
-                    SkinEntryActions(entry.installed, isQueued, onPreview, onInstall, onRemove)
+                    SkinEntryActions(actionMode, isQueued, onPreview, onInstall, onRemove)
                 }
             }
             if (!inlineActions) {
                 SkinEntryActions(
-                    entry.installed,
-                    isQueued,
-                    onPreview,
-                    onInstall,
-                    onRemove,
+                    actionMode = actionMode,
+                    isQueued = isQueued,
+                    onPreview = onPreview,
+                    onInstall = onInstall,
+                    onRemove = onRemove,
                     modifier = Modifier.align(Alignment.End)
+                )
+            }
+            if (entry.hasMultipleVariants && activeVariant != null) {
+                VariantSelectorPanel(
+                    variants = entry.variants,
+                    selectedVariant = activeVariant,
+                    fastCachedUris = fastCachedUris,
+                    isSwitchingFromInstalled = entry.installed && !activeVariant.installed,
+                    targetIsFastCached = targetIsFastCached,
+                    enabled = !isQueued,
+                    onSelect = onSelectVariant
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, isQueued: Boolean, modifier: Modifier = Modifier) {
+private fun SkinEntryDetails(
+    entry: SkinEntry,
+    activeVariant: SkinVariant?,
+    fastCachedUris: Set<String>,
+    checked: Boolean,
+    isQueued: Boolean,
+    onCheckboxClick: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
     val meta = rememberUiRepositories().characterMetaRepository()
-    val fileId = entry.primary.resolvedFamilyKey
+    val fileId = (activeVariant?.primary ?: entry.primary).resolvedFamilyKey
     val costumeCn = remember(meta, fileId) {
         (meta.forFileId(fileId) ?: meta.forDatingId(fileId))?.costumeCn.orEmpty()
     }
@@ -533,6 +679,8 @@ private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, isQueued: Boole
     ) {
         if (entry.installed || isQueued) {
             Spacer(Modifier.width(24.dp))
+        } else if (onCheckboxClick != null) {
+            Checkbox(checked = checked, onCheckedChange = { onCheckboxClick() })
         } else {
             Checkbox(checked = checked, onCheckedChange = null)
         }
@@ -545,8 +693,14 @@ private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, isQueued: Boole
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            val subtitle = if (entry.hasMultipleVariants) {
+                val baseTitle = entry.groupSourceTitle ?: (activeVariant?.primary ?: entry.primary).name
+                "$baseTitle · ${entry.variants.size} 个形态"
+            } else {
+                entry.primary.name
+            }
             Text(
-                entry.primary.name,
+                subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -554,16 +708,173 @@ private fun SkinEntryDetails(entry: SkinEntry, checked: Boolean, isQueued: Boole
             )
             if (isQueued) {
                 SheetPill("队列中", MaterialTheme.colorScheme.primary, luminous = true)
+            } else if (entry.hasMultipleVariants) {
+                val installedVar = entry.variants.firstOrNull { it.installed }
+                val cachedCount = entry.variants.count { v ->
+                    v.hasConverted || v.primary.uri.toString() in fastCachedUris
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (installedVar != null) {
+                        SheetPill("● ${installedVar.label} 生效中", MaterialTheme.colorScheme.primary, luminous = true)
+                    } else {
+                        SheetPill("未装入", MaterialTheme.colorScheme.outline)
+                    }
+                    if (cachedCount > 0) {
+                        SheetPill("${cachedCount}/${entry.variants.size} 已缓存⚡", MaterialTheme.colorScheme.tertiary)
+                    }
+                }
             } else {
-                StatusTag(entry)
+                StatusTag(entry, isFastCached = entry.primary.uri.toString() in fastCachedUris)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VariantSelectorPanel(
+    variants: List<SkinVariant>,
+    selectedVariant: SkinVariant,
+    fastCachedUris: Set<String>,
+    isSwitchingFromInstalled: Boolean,
+    targetIsFastCached: Boolean,
+    enabled: Boolean,
+    onSelect: (SkinVariant) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val emerald = Color(0xFF34D399)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(13.dp))
+            .background(colors.surfaceContainerLowest.copy(alpha = 0.46f))
+            .border(1.dp, colors.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(13.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                "形态切换",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterVertically).padding(end = 2.dp)
+            )
+            variants.forEach { variant ->
+                val isSelected = variant.id == selectedVariant.id
+                val isLive = variant.installed
+                val isFast = variant.hasConverted || variant.primary.uri.toString() in fastCachedUris
+                VariantCapsule(
+                    label = variant.label,
+                    isSelected = isSelected,
+                    isInstalled = isLive,
+                    isFastCached = isFast,
+                    emerald = emerald,
+                    enabled = enabled,
+                    onClick = { if (enabled) onSelect(variant) }
+                )
+            }
+        }
+        if (isSwitchingFromInstalled) {
+            val hintText = if (targetIsFastCached) {
+                "⚡ 已选「${selectedVariant.label}」· 命中本地缓存，免 ASTC 重打包秒切"
+            } else {
+                "已选「${selectedVariant.label}」· 首次切换将重打包并自动缓存，后续可秒切"
+            }
+            val hintTint = if (targetIsFastCached) emerald else colors.primary
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(hintTint.copy(alpha = 0.12f))
+                    .border(1.dp, hintTint.copy(alpha = 0.28f), RoundedCornerShape(9.dp))
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    hintText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = lerp(colors.onSurface, hintTint, 0.35f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
 }
 
 @Composable
+private fun VariantCapsule(
+    label: String,
+    isSelected: Boolean,
+    isInstalled: Boolean,
+    isFastCached: Boolean,
+    emerald: Color,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val pillShape = CircleShape
+    val bgColor = when {
+        isSelected -> colors.primary
+        isInstalled -> emerald.copy(alpha = 0.15f)
+        else -> colors.surfaceContainerHigh.copy(alpha = 0.65f)
+    }
+    val borderColor = when {
+        isSelected -> colors.primary
+        isInstalled -> emerald.copy(alpha = 0.55f)
+        else -> colors.outlineVariant.copy(alpha = 0.5f)
+    }
+    val textColor = when {
+        isSelected -> colors.onPrimary
+        isInstalled -> lerp(colors.onSurface, emerald, 0.45f)
+        else -> colors.onSurfaceVariant
+    }
+
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 32.dp)
+            .clip(pillShape)
+            .background(bgColor, pillShape)
+            .border(1.dp, borderColor, pillShape)
+            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (isInstalled) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .background(if (isSelected) colors.onPrimary else emerald, CircleShape)
+            )
+        }
+        val text = buildString {
+            append(label)
+            if (isInstalled) append(" (当前)")
+            else if (isFastCached) append(" ⚡")
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (isSelected || isInstalled) FontWeight.Bold else FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun SkinEntryActions(
-    installed: Boolean,
+    actionMode: PrimaryActionMode,
     isQueued: Boolean,
     onPreview: () -> Unit,
     onInstall: () -> Unit,
@@ -589,33 +900,54 @@ private fun SkinEntryActions(
             GlassPrimaryButton(onClick = onInstall, enabled = false, contentPadding = actionPadding) {
                 Text("处理中…", style = MaterialTheme.typography.labelMedium)
             }
-        } else if (installed) {
-            GlassSecondaryButton(onClick = onRemove, contentPadding = actionPadding) {
-                Text(
-                    "卸载",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = lerp(colors.onSurface, colors.error, 0.72f)
-                )
-            }
         } else {
-            GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
-                Text("装入", style = MaterialTheme.typography.labelMedium)
+            when (actionMode) {
+                PrimaryActionMode.UNINSTALL -> {
+                    GlassSecondaryButton(onClick = onRemove, contentPadding = actionPadding) {
+                        Text(
+                            "卸载",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = lerp(colors.onSurface, colors.error, 0.72f)
+                        )
+                    }
+                }
+                PrimaryActionMode.FAST_SWITCH_VARIANT -> {
+                    GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
+                        Text("⚡ 秒切形态", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
+                PrimaryActionMode.SWITCH_VARIANT -> {
+                    GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
+                        Text("切换形态", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                PrimaryActionMode.FAST_INSTALL -> {
+                    GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
+                        Text("⚡ 秒装", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
+                PrimaryActionMode.INSTALL -> {
+                    GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
+                        Text("装入", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
         }
     }
 }
 
 private fun SkinEntry.isQueued(queuedModUris: Set<String>, queuedTargetHashes: Set<String>): Boolean =
-    source?.uri?.toString() in queuedModUris || converted?.uri?.toString() in queuedModUris ||
+    allMemberUris().any { it in queuedModUris } ||
         (targetHash != null && targetHash in queuedTargetHashes && !installed)
 
 @Composable
-private fun StatusTag(entry: SkinEntry) {
+private fun StatusTag(entry: SkinEntry, isFastCached: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val (label, accent) = when {
         entry.installed -> "生效中" to colors.primary
         entry.onlyConverted -> "仅产物" to colors.tertiary
         entry.hasConverted -> "已转换" to colors.secondary
+        isFastCached -> "已缓存 ⚡" to colors.tertiary
         else -> "未转换" to colors.outline
     }
     SheetPill(label, accent, luminous = entry.installed)
@@ -647,66 +979,196 @@ private fun Modifier.sheetGlow(shape: Shape, accent: Color) = border(
     shape = shape
 )
 
+internal fun primarySlotIdentityOf(mod: ModInfo): String {
+    val skelOrAtlas = mod.resolvedTargets.firstNotNullOfOrNull { t ->
+        t.resolvedAssetKey?.trim()?.lowercase()?.takeIf { key ->
+            key.endsWith(".skel") || key.endsWith(".skel.bytes") || key.endsWith(".atlas") || key.endsWith(".atlas.txt")
+        }?.substringBeforeLast('.')
+    }
+    if (!skelOrAtlas.isNullOrBlank()) return "spine:$skelOrAtlas"
+
+    val firstAsset = mod.resolvedTargets.firstNotNullOfOrNull { t ->
+        t.resolvedAssetKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    }
+    if (!firstAsset.isNullOrBlank()) return "asset:$firstAsset"
+
+    val family = mod.resolvedFamilyKey?.trim()?.lowercase()
+    if (!family.isNullOrBlank()) return "family:$family"
+
+    val group = mod.variantGroupKey?.trim()
+    if (!group.isNullOrBlank()) return "group:$group"
+
+    return "uri:${mod.uri}"
+}
+
+private fun deriveVariantLabels(items: List<ModInfo>): List<String> {
+    if (items.size <= 1) {
+        val single = items.firstOrNull()
+        return listOf(single?.variantLabel?.takeIf { it.isNotBlank() } ?: single?.name.orEmpty())
+    }
+    val rawLabels = items.map { mod ->
+        val explicit = mod.variantLabel?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicit != null) return@map explicit
+        val uriFrag = ModVariantUri.extractVariantId(mod.uri)?.substringAfterLast('/')?.replace('_', ' ')?.trim()
+        if (!uriFrag.isNullOrEmpty() && uriFrag != "__base__" && uriFrag != "__root__") return@map uriFrag
+        if (" · " in mod.name) return@map mod.name.substringAfterLast(" · ").trim()
+        mod.name.substringAfterLast('/').trim()
+    }
+    val allExplicit = items.all { !it.variantLabel.isNullOrBlank() }
+    val cleaned = if (allExplicit) rawLabels else stripCommonWordPrefix(rawLabels)
+    val seen = HashMap<String, Int>()
+    return cleaned.map { label ->
+        val base = label.ifBlank { "默认形态" }
+        val n = (seen[base] ?: 0) + 1
+        seen[base] = n
+        if (n == 1) base else "$base ($n)"
+    }
+}
+
+private fun stripCommonWordPrefix(labels: List<String>): List<String> {
+    if (labels.size < 2) return labels
+    val tokenized = labels.map { it.replace('_', ' ').replace('-', ' ').trim().split(Regex("\\s+")) }
+    val first = tokenized.first()
+    var prefixWords = 0
+    while (prefixWords < first.size - 1 &&
+        tokenized.all { prefixWords < it.size - 1 && it[prefixWords].equals(first[prefixWords], ignoreCase = true) }
+    ) {
+        prefixWords++
+    }
+    if (prefixWords == 0) return labels
+    return tokenized.mapIndexed { idx, words ->
+        words.drop(prefixWords).joinToString(" ").trim().ifEmpty { labels[idx] }
+    }
+}
+
+private fun deriveGroupSourceTitle(items: List<ModInfo>): String {
+    val first = items.first()
+    if (" · " in first.name) return first.name.substringBeforeLast(" · ").trim()
+    val names = items.map { it.name }
+    val slashPrefixes = names.map { it.substringBeforeLast('/', "") }
+    if (slashPrefixes.first().isNotEmpty() && slashPrefixes.all { it == slashPrefixes.first() }) {
+        return slashPrefixes.first()
+    }
+    return first.name
+}
+
 /**
- * 把某个角色的 mod 汇总成卡片条目：同一 bundle + 同一资源身份的源与产物合并成一条。
- *
- * 合并键用 (targetHash, resolvedFamilyKey) 而不是只用 targetHash —— 一个 bundle 里
- * 常有多个角色/多个资源（实测某立绘包被 45 个角色共用），只按 bundle 合并会把不相干的
- * 东西并成一条。
- *
- * 同一键下若有多个 PC 源（不同作者的同款），各自单独成条 —— 它们是竞争关系，
- * 用户要在其中挑一个，并成一条就没法选了。
+ * 把某个角色的 mod 汇总成卡片条目：
+ * 1. 同一 bundle + 同一资源身份的 PC 源与已转换产物配对；
+ * 2. 指向同一套皮肤槽位（同 `targetHash` + 同主骨骼/资产键，不误合并 Part A / Part B 两段动画）的
+ *    多个候选形态（单包多子目录、Base+差分、同目录多作者变体）自动归并进同一张 [SkinEntry] 卡片的 [SkinEntry.variants]！
  */
 fun buildSkinEntries(characterName: String, allMods: List<ModInfo>): List<SkinEntry> {
-    // 异常条目不进皮肤页：装入入口（installSingle 等）都会拦它，出现在这里只会
-    // 让用户点了「装入」然后毫无反应。角色表更新/用户删源文件后会自然归位。
-    // 「待更新」同理（游戏更新后 hash 目录名落后）：它的更新入口在「全部」视图的
-    // 待更新区，在这里出现同样只会点了没反应。
     val mine = allMods.filter {
         it.character.trim() == characterName && it.defect == null && it.outdatedCurrentHash == null
     }
     if (mine.isEmpty()) return emptyList()
 
-    // 每个 bundle 总共被多少 mod 指向（跨角色），用于说明共用关系
     val sharedTotals = allMods.groupingBy { it.targetHash ?: "" }.eachCount()
 
     val sources = mine.filter { it.kind == ModKind.PC_SOURCE }
     val converted = mine.filter { it.kind == ModKind.CONVERTED_BUNDLE }
     val usedConverted = HashSet<String>()
 
-    val out = ArrayList<SkinEntry>()
+    data class RawCandidate(
+        val costume: String,
+        val category: ModCategory,
+        val targetHash: String?,
+        val slotIdentity: String,
+        val source: ModInfo?,
+        val convertedMod: ModInfo?
+    ) {
+        val primary: ModInfo get() = this.convertedMod ?: this.source!!
+    }
+
+    val rawCandidates = ArrayList<RawCandidate>()
     for (s in sources) {
-        val key = s.targetHash to s.resolvedFamilyKey
-        // 找一个还没被认领的同键产物配给它
-        val c = converted.firstOrNull {
-            it.uri.toString() !in usedConverted &&
-                it.targetHash == key.first && it.resolvedFamilyKey == key.second
+        val sameSlotSourceCount = sources.count {
+            it.targetHash == s.targetHash && it.resolvedFamilyKey == s.resolvedFamilyKey
         }
+        val c = if (sameSlotSourceCount <= 1 || s.installState == ModInstallState.INSTALLED) {
+            converted.firstOrNull {
+                it.uri.toString() !in usedConverted &&
+                    it.targetHash == s.targetHash && it.resolvedFamilyKey == s.resolvedFamilyKey
+            }
+        } else null
         if (c != null) usedConverted.add(c.uri.toString())
-        out.add(
-            SkinEntry(
+        rawCandidates.add(
+            RawCandidate(
                 costume = s.costume.trim().ifBlank { s.name },
                 category = categoryOf(s.type, s.costume),
                 targetHash = s.targetHash,
+                slotIdentity = primarySlotIdentityOf(s),
                 source = s,
-                converted = c,
-                sharedTotal = sharedTotals[s.targetHash ?: ""] ?: 1
+                convertedMod = c
             )
         )
     }
-    // 配不上任何源文件的产物单独列出来 —— 源可能已被删除或换了目录
+
     for (c in converted) {
         if (c.uri.toString() in usedConverted) continue
-        out.add(
-            SkinEntry(
+        rawCandidates.add(
+            RawCandidate(
                 costume = c.costume.trim().ifBlank { c.name },
                 category = categoryOf(c.type, c.costume),
                 targetHash = c.targetHash,
+                slotIdentity = primarySlotIdentityOf(c),
                 source = null,
-                converted = c,
-                sharedTotal = sharedTotals[c.targetHash ?: ""] ?: 1
+                convertedMod = c
             )
         )
     }
+
+    val grouped = LinkedHashMap<String, MutableList<RawCandidate>>()
+    for (cand in rawCandidates) {
+        val groupKey = if (!cand.targetHash.isNullOrBlank()) {
+            "${cand.targetHash}|${cand.category.name}|${cand.slotIdentity}"
+        } else {
+            "unhashed|${cand.primary.uri}"
+        }
+        grouped.getOrPut(groupKey) { mutableListOf() }.add(cand)
+    }
+
+    val out = ArrayList<SkinEntry>(grouped.size)
+    for ((_, group) in grouped) {
+        if (group.size == 1) {
+            val single = group.first()
+            out.add(
+                SkinEntry(
+                    costume = single.costume,
+                    category = single.category,
+                    targetHash = single.targetHash,
+                    source = single.source,
+                    converted = single.convertedMod,
+                    sharedTotal = sharedTotals[single.targetHash ?: ""] ?: 1
+                )
+            )
+        } else {
+            val labels = deriveVariantLabels(group.map { it.primary })
+            val variants = group.mapIndexed { idx, item ->
+                SkinVariant(
+                    id = item.primary.uri.toString(),
+                    label = labels[idx],
+                    source = item.source,
+                    converted = item.convertedMod
+                )
+            }
+            val defaultActive = variants.firstOrNull { it.installed } ?: variants.first()
+            val rep = group.first()
+            out.add(
+                SkinEntry(
+                    costume = rep.costume,
+                    category = rep.category,
+                    targetHash = rep.targetHash,
+                    source = defaultActive.source,
+                    converted = defaultActive.converted,
+                    sharedTotal = sharedTotals[rep.targetHash ?: ""] ?: 1,
+                    variants = variants,
+                    groupSourceTitle = deriveGroupSourceTitle(group.map { it.primary })
+                )
+            )
+        }
+    }
+
     return out.sortedWith(compareBy({ it.category.ordinal }, { it.costume.lowercase() }))
 }

@@ -365,10 +365,40 @@
             activeAnim = name;
             applyActivePose();
         };
+        const selectSkinAndSyncUi = name => {
+            if (!name || !data.skins.some(skin => skin.name === name)) return;
+            setSkin(name);
+            const inputs = element('skins').querySelectorAll('input[name="skin"]');
+            data.skins.forEach((skin, idx) => {
+                if (inputs[idx]) inputs[idx].checked = skin.name === name;
+            });
+        };
         applyActivePose();
-        addOptions(element('skins'), 'skin', data.skins, setSkin, data.skins.find(skin => skin.name === activeSkin));
+        addOptions(element('skins'), 'skin', data.skins, name => {
+            setSkin(name);
+            notifyNativeSkins(data.skins.map(s => s.name), name);
+        }, data.skins.find(skin => skin.name === activeSkin));
         addOptions(element('animations'), 'animation', data.animations, play,
             data.animations.find(animation => animation.name === activeAnim));
+        notifyNativeSkins(data.skins.map(s => s.name), activeSkin);
+        window.addEventListener('hashchange', () => {
+            const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+            const requestedSkin = hashParams.get('skin');
+            if (requestedSkin && requestedSkin !== activeSkin) {
+                selectSkinAndSyncUi(requestedSkin);
+                notifyNativeSkins(data.skins.map(s => s.name), activeSkin);
+            }
+        });
+    }
+
+    function notifyNativeSkins(skinNames, activeSkinName) {
+        try {
+            const link = document.createElement('a');
+            const encodedList = encodeURIComponent(JSON.stringify(skinNames || []));
+            const encodedActive = encodeURIComponent(activeSkinName || '');
+            link.href = 'bd2preview://skins?list=' + encodedList + '&active=' + encodedActive;
+            link.click();
+        } catch (_) {}
     }
 
     function addOptions(list, group, items, onSelect, selected) {

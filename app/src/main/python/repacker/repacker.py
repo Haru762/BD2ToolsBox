@@ -229,7 +229,7 @@ def _build_file_index(working_dir):
                 index['modfile_stems'].append(mf_stem)
                 index['dir_modfiles'].setdefault(os.path.abspath(root), []).append(mf_stem)
                 continue
-            if should_ignore_entry(f) or lowered.endswith(('.png~', '.jsonbk', '.skelbk', '.ini')):
+            if lowered == '.bd2_bake_skin.txt' or should_ignore_entry(f) or lowered.endswith(('.png~', '.jsonbk', '.skelbk', '.ini')):
                 continue
             filepath = os.path.join(root, f)
             index['all_files'].append(filepath)
@@ -644,11 +644,31 @@ def _detach_stream(data):
         data.m_StreamData.path = ""
 
 
+def _read_bake_skin_marker(mod_filepath: str):
+    """Read optional .bd2_bake_skin.txt marker placed in extracted mod directory (or parent)."""
+    current = os.path.dirname(os.path.abspath(mod_filepath))
+    for _ in range(3):
+        marker = os.path.join(current, ".bd2_bake_skin.txt")
+        if os.path.isfile(marker):
+            try:
+                with open(marker, "r", encoding="utf-8") as f:
+                    skin = f.read().strip()
+                return skin if skin and skin != "default" else None
+            except OSError:
+                return None
+        parent = os.path.dirname(current)
+        if not parent or parent == current:
+            break
+        current = parent
+    return None
+
+
 def _replace_text_assets(items, asset_map, report, edited):
     """Replace all planned TextAssets or abort the repack."""
     succeeded = 0
     for mod_filepath, target_name, is_json in items:
         mod_filename = os.path.basename(mod_filepath)
+        bake_skin = _read_bake_skin_marker(mod_filepath)
         try:
             objects = _asset_objects(asset_map, target_name, "TextAsset")
             if is_json:
@@ -658,9 +678,14 @@ def _replace_text_assets(items, asset_map, report, edited):
                     for obj in objects:
                         version = spine_binary_version(obj.read().m_Script)
                         if version not in converted:
-                            json_to_skel(mod_filepath, temp_path, target_version=version)
+                            if bake_skin:
+                                json_to_skel(mod_filepath, temp_path, target_version=version, bake_skin=bake_skin)
+                            else:
+                                json_to_skel(mod_filepath, temp_path, target_version=version)
                             with open(temp_path, 'rb') as f:
                                 converted[version] = f.read().decode("utf-8", "surrogateescape")
+                            if bake_skin:
+                                report(f"Baked Spine skin '{bake_skin}' -> default: {mod_filename}")
                         _write_text_asset(obj, converted[version])
             elif target_name.lower().endswith((".skel", ".skel.bytes")):
                 with open(mod_filepath, "rb") as f:
@@ -672,7 +697,10 @@ def _replace_text_assets(items, asset_map, report, edited):
                     version = spine_binary_version(obj.read().m_Script)
                     if version not in converted:
                         script = raw
-                        if mod_family != version.split(".")[:2]:
+                        if bake_skin:
+                            script = transcode_skel_bytes(raw, version, bake_skin=bake_skin)
+                            report(f"Baked Spine skin '{bake_skin}' -> default ({version}): {mod_filename}")
+                        elif mod_family != version.split(".")[:2]:
                             script = transcode_skel_bytes(raw, version)
                             report(f"Transcoded binary Spine {mod_version} -> {version}: {mod_filename}")
                         converted[version] = script.decode("utf-8", "surrogateescape")

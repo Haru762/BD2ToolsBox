@@ -3,41 +3,73 @@ package com.bd2toolsbox
 import android.annotation.SuppressLint
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.graphics.Color
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.text.TextUtils
-import android.webkit.WebView
+import android.view.Gravity
+import android.view.ViewGroup
 import android.webkit.WebResourceRequest
+import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.bd2toolsbox.core.model.ThemeMode
 import com.bd2toolsbox.data.repository.PreviewCacheRepository
 import com.bd2toolsbox.data.repository.SpineRuntimeRepository
+import com.bd2toolsbox.feature.preview.PreviewVariantBridge
+import com.bd2toolsbox.feature.preview.PreviewVariantOption
+import com.bd2toolsbox.ui.theme.BD2ModManagerTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.io.DataInputStream
 import java.io.File
 import java.net.URLEncoder
 import javax.inject.Inject
 
 /**
- * Spine 动画预览页：WebView 跑 assets 里的 spine-viewer，加载 mod 的
- * skel/atlas。
- *
- * Spine 运行时不随包分发（专有许可与 GPLv3 不兼容），首次预览时从
- * npm CDN 取一次（SpineRuntimeRepository 管）；取到前先显示提示页。
+ * Spine 动画预览页：WebView 跑 assets 里的 spine-viewer，底部悬浮原生多形态瞬切对比与一键直装控制坞。
  */
-@AndroidEntryPoint // T16：接入 Hilt 对象图；T20 补上字段注入，不再经静态 get(context)
+@AndroidEntryPoint
 class SpinePreviewActivity : ComponentActivity() {
 
     @Inject lateinit var spineRuntimeRepository: SpineRuntimeRepository
 
     private var webView: WebView? = null
-
-    /** 仅在退出预览时清理；配置变更后的 Activity 仍然要用。 */
     private var tempDir: File? = null
+    private var previewSessionId: String? = null
+    private var currentBasePreviewUrl: String? = null
+
+    private val availableSkins = MutableStateFlow<List<String>>(emptyList())
+    private val activeSpineSkin = MutableStateFlow<String?>(null)
+    private val switchingVariant = MutableStateFlow(false)
+    private val switchError = MutableStateFlow<String?>(null)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,6 +77,7 @@ class SpinePreviewActivity : ComponentActivity() {
 
         val skelPath = intent.getStringExtra("skelPath")
         val atlasPath = intent.getStringExtra("atlasPath")
+        previewSessionId = intent.getStringExtra("previewSessionId")
         intent.getStringExtra("tempDirPath")?.let { tempDir = File(it) }
 
         if (skelPath == null || atlasPath == null) {
@@ -52,9 +85,13 @@ class SpinePreviewActivity : ComponentActivity() {
             return
         }
 
-        webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor(previewBackground(isDarkTheme())))
-            setContentView(this)
+        val dark = isDarkTheme()
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(AndroidColor.parseColor(previewBackground(dark)))
+        }
+
+        val wv = WebView(this).apply {
+            setBackgroundColor(AndroidColor.parseColor(previewBackground(dark)))
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
@@ -68,13 +105,68 @@ class SpinePreviewActivity : ComponentActivity() {
             settings.apply {
                 javaScriptEnabled = true
                 allowFileAccess = true
-                // Local XHR only; runtime downloads are handled by the repository.
                 allowFileAccessFromFileURLs = true
                 allowUniversalAccessFromFileURLs = false
                 blockNetworkLoads = true
             }
         }
+        webView = wv
+        root.addView(
+            wv,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
 
+        val dockCompose = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                BD2ModManagerTheme(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT) {
+                    val session by PreviewVariantBridge.session.collectAsStateWithLifecycle()
+                    val skins by availableSkins.collectAsStateWithLifecycle()
+                    val selectedSkin by activeSpineSkin.collectAsStateWithLifecycle()
+                    val isSwitching by switchingVariant.collectAsStateWithLifecycle()
+                    val errText by switchError.collectAsStateWithLifecycle()
+
+                    val activeSession = session?.takeIf {
+                        previewSessionId == null || it.sessionId == previewSessionId
+                    }
+                    if (activeSession != null) {
+                        PreviewVariantFloatingDock(
+                            title = activeSession.title,
+                            options = activeSession.options,
+                            activeUriString = activeSession.activeUriString,
+                            spineSkins = skins,
+                            selectedSpineSkin = selectedSkin,
+                            isSwitching = isSwitching,
+                            errorMessage = errText,
+                            dark = dark,
+                            onSelectVariant = { opt -> switchVariantInPlace(activeSession.sessionId, opt) },
+                            onSelectSpineSkin = { skin -> selectSpineSkinInViewer(skin) },
+                            onApplyInstall = { uri, skinToBake ->
+                                PreviewVariantBridge.requestInstall(uri, skinToBake)
+                                finish()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        root.addView(
+            dockCompose,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        )
+
+        setContentView(root)
+        prepareAndLoadPair(skelPath, atlasPath)
+    }
+
+    private fun prepareAndLoadPair(skelPath: String, atlasPath: String) {
         lifecycleScope.launch {
             val (pair, use42) = withContext(Dispatchers.IO) {
                 val skel = File(skelPath)
@@ -107,8 +199,37 @@ class SpinePreviewActivity : ComponentActivity() {
                     return@launch
                 }
             }
+            availableSkins.value = emptyList()
+            activeSpineSkin.value = null
             loadPreview(pair.first, pair.second)
         }
+    }
+
+    private fun switchVariantInPlace(sessionId: String, option: PreviewVariantOption) {
+        if (switchingVariant.value) return
+        val currentActive = PreviewVariantBridge.session.value?.activeUriString
+        if (currentActive == option.uriString && switchError.value == null) return
+
+        switchingVariant.value = true
+        switchError.value = null
+        lifecycleScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                PreviewVariantBridge.prepareVariant(sessionId, option.uriString)
+            }
+            switchingVariant.value = false
+            if (prepared.skelPath != null && prepared.atlasPath != null) {
+                prepareAndLoadPair(prepared.skelPath, prepared.atlasPath)
+            } else {
+                switchError.value = prepared.error ?: "无法加载该形态的 Spine 素材"
+            }
+        }
+    }
+
+    private fun selectSpineSkinInViewer(skinName: String) {
+        val base = currentBasePreviewUrl ?: return
+        activeSpineSkin.value = skinName
+        val encoded = URLEncoder.encode(skinName, "UTF-8")
+        webView?.loadUrl("$base#skin=$encoded")
     }
 
     private fun handlePreviewNavigation(url: android.net.Uri?): Boolean {
@@ -121,6 +242,21 @@ class SpinePreviewActivity : ComponentActivity() {
                     } else {
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     }
+                "skins" -> {
+                    val rawList = url.getQueryParameter("list").orEmpty()
+                    val active = url.getQueryParameter("active")?.takeIf { it.isNotBlank() }
+                    val parsed = runCatching {
+                        val arr = JSONArray(rawList)
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val s = arr.optString(i).trim()
+                                if (s.isNotEmpty()) add(s)
+                            }
+                        }
+                    }.getOrDefault(emptyList())
+                    availableSkins.value = parsed
+                    activeSpineSkin.value = active ?: parsed.firstOrNull()
+                }
             }
             return true
         }
@@ -129,7 +265,6 @@ class SpinePreviewActivity : ComponentActivity() {
 
     private fun readVersion(file: File): String? {
         if (file.name.endsWith(".json", true)) return PreviewCacheRepository.spineJsonVersion(file)
-        // 4.x: 8-byte hash and a length-prefixed version (short ASCII string).
         return runCatching {
             DataInputStream(file.inputStream().buffered()).use { input ->
                 if (input.skipBytes(8) != 8) return@use null
@@ -145,13 +280,12 @@ class SpinePreviewActivity : ComponentActivity() {
     private fun loadPreview(skeleton: File, atlas: File) {
         fun encode(file: File) = URLEncoder.encode(file.absolutePath, "UTF-8")
         val runtime = spineRuntimeRepository
-        // T47：预览控制层与原生容器共享同一明暗模式
-        webView?.loadUrl(
-            "file:///android_asset/spine-viewer/preview.html" +
-                "?skel=${encode(skeleton)}&atlas=${encode(atlas)}" +
-                "&runtime=${encode(runtime.file)}&runtime42=${encode(runtime.webgl42File)}" +
-                "&theme=${if (isDarkTheme()) "dark" else "light"}"
-        )
+        val url = "file:///android_asset/spine-viewer/preview.html" +
+            "?skel=${encode(skeleton)}&atlas=${encode(atlas)}" +
+            "&runtime=${encode(runtime.file)}&runtime42=${encode(runtime.webgl42File)}" +
+            "&theme=${if (isDarkTheme()) "dark" else "light"}"
+        currentBasePreviewUrl = url
+        webView?.loadUrl(url)
     }
 
     private fun isDarkTheme(): Boolean =
@@ -161,13 +295,13 @@ class SpinePreviewActivity : ComponentActivity() {
 
     private fun previewBackground(dark: Boolean): String = if (dark) "#101a23" else "#eef4f6"
 
-    /** 运行时下载中的提示与失败原因都走这里。底色与预览页当前主题一致、不闪白。 */
     private fun showMessage(text: String, loading: Boolean = false) {
         val safe = TextUtils.htmlEncode(text)
         val dark = isDarkTheme()
         val theme = if (dark) "dark" else "light"
         val label = if (loading) "正在准备" else "暂时无法预览"
         val role = if (loading) "status" else "alert"
+        currentBasePreviewUrl = null
         webView?.loadDataWithBaseURL(
             null,
             """
@@ -273,13 +407,328 @@ class SpinePreviewActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // WebView 必须显式拆掉，否则渲染线程泄漏
         webView?.let {
-            (it.parent as? android.view.ViewGroup)?.removeView(it)
+            (it.parent as? ViewGroup)?.removeView(it)
             it.removeAllViews()
             it.destroy()
         }
         webView = null
-        if (isFinishing) tempDir?.deleteRecursively()
+        if (isFinishing) {
+            PreviewVariantBridge.clearSession(previewSessionId)
+            tempDir?.deleteRecursively()
+        }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PreviewVariantFloatingDock(
+    title: String,
+    options: List<PreviewVariantOption>,
+    activeUriString: String,
+    spineSkins: List<String>,
+    selectedSpineSkin: String?,
+    isSwitching: Boolean,
+    errorMessage: String?,
+    dark: Boolean,
+    onSelectVariant: (PreviewVariantOption) -> Unit,
+    onSelectSpineSkin: (String) -> Unit,
+    onApplyInstall: (uriString: String, bakedSkin: String?) -> Unit
+) {
+    val hasMultiVariants = options.size >= 2
+    val hasBakeableSkins = spineSkins.count { !it.equals("default", ignoreCase = true) } >= 1 && spineSkins.size >= 2
+    val activeOption = options.firstOrNull { it.uriString == activeUriString } ?: options.firstOrNull() ?: return
+    val nonDefaultSkin = selectedSpineSkin?.takeIf { !it.equals("default", ignoreCase = true) }
+
+    // 普通已装入的单形态且无额外 Spine Skin 时，无需常驻占用底部空间
+    if (!hasMultiVariants && !hasBakeableSkins && activeOption.isInstalled) return
+
+    var collapsed by remember { mutableStateOf(false) }
+
+    val panelBg = if (dark) Color(0xEB152430) else Color(0xF0F4FAFC)
+    val sectionBg = if (dark) Color(0x880A131A) else Color(0xCCE6F1F5)
+    val rimColor = if (dark) Color(0x47A0E2EB) else Color(0x38155E71)
+    val accentCyan = if (dark) Color(0xFFA0E2EB) else Color(0xFF155E71)
+    val emerald = if (dark) Color(0xFF6EE7B7) else Color(0xFF059669)
+    val textMain = if (dark) Color(0xFFEDF7FA) else Color(0xFF1A2B32)
+    val textSub = if (dark) Color(0xFF9ABAC4) else Color(0xFF526D78)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        if (collapsed) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(panelBg, CircleShape)
+                    .border(1.dp, rimColor, CircleShape)
+                    .clickable(role = Role.Button) { collapsed = false }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (hasMultiVariants) "展开形态切换 (${activeOption.label})" else "展开直装面板",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentCyan
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 620.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(panelBg, RoundedCornerShape(24.dp))
+                    .border(1.dp, rimColor, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = if (hasMultiVariants) "$title · 实时形态对比" else title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = textMain,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isSwitching) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = accentCyan
+                            )
+                        }
+                    }
+                    Text(
+                        text = "收起",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = textSub,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { collapsed = true }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+
+                if (hasMultiVariants || hasBakeableSkins) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(sectionBg, RoundedCornerShape(14.dp))
+                            .border(1.dp, rimColor.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        if (hasMultiVariants) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "包内形态",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = textSub,
+                                    modifier = Modifier.align(Alignment.CenterVertically).padding(end = 2.dp)
+                                )
+                                options.forEach { opt ->
+                                    val selected = opt.uriString == activeOption.uriString
+                                    PreviewDockCapsule(
+                                        label = buildString {
+                                            append(opt.label)
+                                            if (opt.isInstalled) append(" (已装)")
+                                            else if (opt.isFastCached) append(" ⚡")
+                                        },
+                                        selected = selected,
+                                        installed = opt.isInstalled,
+                                        accent = accentCyan,
+                                        emerald = emerald,
+                                        textMain = textMain,
+                                        textSub = textSub,
+                                        dark = dark,
+                                        enabled = !isSwitching,
+                                        onClick = { onSelectVariant(opt) }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (hasMultiVariants && hasBakeableSkins) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(rimColor.copy(alpha = 0.2f))
+                            )
+                        }
+
+                        if (hasBakeableSkins) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "内置 Skin",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = textSub,
+                                    modifier = Modifier.align(Alignment.CenterVertically).padding(end = 2.dp)
+                                )
+                                spineSkins.forEach { skinName ->
+                                    val selected = skinName == (selectedSpineSkin ?: spineSkins.firstOrNull())
+                                    PreviewDockCapsule(
+                                        label = skinName,
+                                        selected = selected,
+                                        installed = false,
+                                        accent = accentCyan,
+                                        emerald = emerald,
+                                        textMain = textMain,
+                                        textSub = textSub,
+                                        dark = dark,
+                                        enabled = !isSwitching,
+                                        onClick = { onSelectSpineSkin(skinName) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                val alreadyLiveWithSameSkin = activeOption.isInstalled && nonDefaultSkin == null
+                val fastReady = activeOption.isFastCached && nonDefaultSkin == null
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    val statusHint = when {
+                        nonDefaultSkin != null -> "将在装入时自动把 Skin「$nonDefaultSkin」烘焙为游戏默认形态"
+                        alreadyLiveWithSameSkin -> "● 当前预览的「${activeOption.label}」已在游戏内生效"
+                        fastReady -> "⚡ 已命中本地形态缓存 · 免 ASTC 重打包秒切"
+                        else -> "点击右侧即可直接装入当前预览形态"
+                    }
+                    Text(
+                        text = statusHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (fastReady || alreadyLiveWithSameSkin) emerald else textSub,
+                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    if (!alreadyLiveWithSameSkin) {
+                        val btnText = when {
+                            fastReady && hasMultiVariants -> "⚡ 秒切此形态"
+                            hasMultiVariants -> "切换装入此形态"
+                            fastReady -> "⚡ 秒装此形态"
+                            else -> "装入此形态"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.horizontalGradient(listOf(accentCyan, emerald)),
+                                    CircleShape
+                                )
+                                .clickable(enabled = !isSwitching, role = Role.Button) {
+                                    onApplyInstall(activeOption.uriString, nonDefaultSkin)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = btnText,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (dark) Color(0xFF072227) else Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewDockCapsule(
+    label: String,
+    selected: Boolean,
+    installed: Boolean,
+    accent: Color,
+    emerald: Color,
+    textMain: Color,
+    textSub: Color,
+    dark: ColorSchemeFlag,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val bg = when {
+        selected -> accent
+        installed -> emerald.copy(alpha = 0.16f)
+        else -> textMain.copy(alpha = 0.07f)
+    }
+    val border = when {
+        selected -> accent
+        installed -> emerald.copy(alpha = 0.50f)
+        else -> textSub.copy(alpha = 0.28f)
+    }
+    val fg = when {
+        selected -> if (dark) Color(0xFF08232C) else Color.White
+        installed -> emerald
+        else -> textMain.copy(alpha = 0.88f)
+    }
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 30.dp)
+            .clip(CircleShape)
+            .background(bg, CircleShape)
+            .border(1.dp, border, CircleShape)
+            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (installed && !selected) {
+            Box(Modifier.size(6.dp).background(emerald, CircleShape))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected || installed) FontWeight.Bold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private typealias ColorSchemeFlag = Boolean

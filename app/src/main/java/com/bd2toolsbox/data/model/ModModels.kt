@@ -211,6 +211,41 @@ fun isUnknownCharacter(character: String?): Boolean {
             c == "未识别" || c == "未知角色"
 }
 
+/**
+ * 多形态 Mod 虚拟 URI 编解码辅助：
+ * 通过 `#bd2variant=<encodedId>` 让同一个 `.zip` 或 `Base+差分` 目录下的不同形态拥有
+ * 唯一且稳定的 `mod.uri.toString()`（供账本、缓存、选中集独立寻址），同时调用 [baseUri]
+ * 可一键还原底层真实 SAF Document Uri 交给 `ContentResolver` / `DocumentFile`。
+ */
+object ModVariantUri {
+    private const val FRAGMENT_PREFIX = "bd2variant="
+
+    fun withVariant(base: Uri, variantId: String): Uri =
+        base.buildUpon().encodedFragment(FRAGMENT_PREFIX + Uri.encode(variantId)).build()
+
+    fun baseUri(uri: Uri): Uri {
+        val raw = uri.toString()
+        val idx = raw.indexOf("#$FRAGMENT_PREFIX")
+        if (idx < 0) return uri
+        return runCatching { Uri.parse(raw.substring(0, idx)) }.getOrDefault(uri)
+    }
+
+    fun baseUriString(uriString: String): String {
+        val idx = uriString.indexOf("#$FRAGMENT_PREFIX")
+        return if (idx >= 0) uriString.substring(0, idx) else uriString
+    }
+
+    fun extractVariantId(uri: Uri): String? {
+        val raw = uri.toString()
+        val idx = raw.indexOf("#$FRAGMENT_PREFIX")
+        if (idx < 0) return null
+        val encoded = raw.substring(idx + 1 + FRAGMENT_PREFIX.length)
+        if (encoded.isEmpty()) return null
+        return runCatching { java.net.URLDecoder.decode(encoded, "UTF-8") }.getOrDefault(encoded)
+            .takeIf { it.isNotEmpty() }
+    }
+}
+
 data class ModInfo(
     val name: String,
     val character: String,
@@ -248,7 +283,19 @@ data class ModInfo(
      */
     val outdatedCurrentHash: String? = null,
     /** 源内容检查结果随解析缓存保存，不依赖角色表或当前 catalog。 */
-    val sourceDefect: ModDefect? = null
+    val sourceDefect: ModDefect? = null,
+    /** 源文件元数据签名（用于多形态秒切缓存校验源是否改动）。 */
+    val sourceSignature: String? = null,
+    /** 同包多形态分支标识；单形态普通 Mod 为 null。 */
+    val variantId: String? = null,
+    /** 界面胶囊展示的形态短名（如 `01 常服`、`02 战损破衣`）；单形态为 null。 */
+    val variantLabel: String? = null,
+    /** 同源多形态组标识（通常为剥离 `#bd2variant=` 后的底层归档/目录 URI 字符串）。 */
+    val variantGroupKey: String? = null,
+    /** 该形态按提取先后顺序排列的包内相对路径（先基底后差分覆盖）；空列表表示整包提取。 */
+    val variantEntryPaths: List<String> = emptyList(),
+    /** 可选：装入重打包时烘焙进 `default` 的 Spine Skin 名称。 */
+    val bakedSpineSkin: String? = null
 )
 
 @Serializable
@@ -269,10 +316,24 @@ data class ModCacheInfo(
     /** 子文件元数据签名；旧缓存无此字段，重扫时自动重建。 */
     val sourceSignature: String? = null,
     val resolvedTargets: List<ResolvedTarget> = emptyList(),
-    val sourceDefect: ModDefect? = null
+    val sourceDefect: ModDefect? = null,
+    val variantId: String? = null,
+    val variantLabel: String? = null,
+    val variantGroupKey: String? = null,
+    val variantEntryPaths: List<String> = emptyList()
 )
 
 data class CharacterInfo(val character: String, val costume: String, val type: String, val hashedName: String)
+
+data class ModVariantCandidate(
+    val variantId: String,
+    val variantLabel: String,
+    val entryPaths: List<String>,
+    val fileId: String?,
+    val fileNames: List<String>,
+    val hasModfile: Boolean = false,
+    val resolverFileNames: List<String> = fileNames
+)
 
 data class ModDetails(
     val fileId: String?,
@@ -281,7 +342,9 @@ data class ModDetails(
     val sourceDefect: ModDefect? = null,
     val defectReason: String? = null,
     /** .modfile 产生的目标名只用于解析，不能作为实际存在的文件展示。 */
-    val resolverFileNames: List<String> = fileNames
+    val resolverFileNames: List<String> = fileNames,
+    /** 当单包内识别出 >= 2 个多形态分支时非空。 */
+    val variants: List<ModVariantCandidate> = emptyList()
 )
 
 data class RepackJob(val hashedName: String, val modsToInstall: List<ModInfo>)
