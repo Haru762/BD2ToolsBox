@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.data.model.InstallJob
 import com.bd2toolsbox.data.model.JobStatus
 import com.bd2toolsbox.data.model.readableTitle
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
 
 private val CompactRowShape = RoundedCornerShape(16.dp)
 
@@ -59,7 +61,7 @@ fun SelectionRow(label: String, value: String, onClick: () -> Unit) {
             }
             Icon(
                 Icons.Default.FolderOpen,
-                contentDescription = "选择",
+                contentDescription = tr("选择", "Select"),
                 tint = colors.secondary
             )
         }
@@ -74,11 +76,11 @@ fun InstallJobRow(installJob: InstallJob, trailing: (@Composable () -> Unit)? = 
     val colors = MaterialTheme.colorScheme
     val status = installJob.status
     val (statusIcon, progressMessage) = when (status) {
-        is JobStatus.Pending -> Icons.Default.Schedule to "排队等待中..."
-        is JobStatus.Downloading -> Icons.Default.Download to status.progressMessage
-        is JobStatus.Installing -> Icons.Default.Build to status.progressMessage
-        is JobStatus.Finished -> Icons.Default.CheckCircle to "转换成功！"
-        is JobStatus.Failed -> Icons.Default.Error to status.displayMessage
+        is JobStatus.Pending -> Icons.Default.Schedule to tr("排队等待中...", "Queued...")
+        is JobStatus.Downloading -> Icons.Default.Download to trRuntime(status.progressMessage)
+        is JobStatus.Installing -> Icons.Default.Build to trRuntime(status.progressMessage)
+        is JobStatus.Finished -> Icons.Default.CheckCircle to tr("转换成功！", "Converted")
+        is JobStatus.Failed -> Icons.Default.Error to trRuntime(status.displayMessage)
     }
     val statusTint = when (status) {
         is JobStatus.Pending -> colors.onSurfaceVariant
@@ -100,7 +102,7 @@ fun InstallJobRow(installJob: InstallJob, trailing: (@Composable () -> Unit)? = 
         ) {
             Icon(
                 statusIcon,
-                contentDescription = "状态",
+                contentDescription = tr("状态", "Status"),
                 modifier = Modifier.size(20.dp),
                 tint = statusTint
             )
@@ -109,13 +111,16 @@ fun InstallJobRow(installJob: InstallJob, trailing: (@Composable () -> Unit)? = 
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    formatInstallJobTitle(installJob),
+                    trRuntime(formatInstallJobTitle(installJob)),
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "包 ${installJob.job.hashedName.take(10)}… · $progressMessage",
+                    tr(
+                        "包 ${installJob.job.hashedName.take(10)}… · $progressMessage",
+                        "Bundle ${installJob.job.hashedName.take(10)}… · $progressMessage"
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
                 )

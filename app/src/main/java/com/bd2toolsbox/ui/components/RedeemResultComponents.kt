@@ -15,25 +15,27 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.feature.cdk.AccountRedeemResult
 import com.bd2toolsbox.feature.cdk.BatchRedeemSummary
 import com.bd2toolsbox.feature.cdk.RedeemSummary
 import com.bd2toolsbox.feature.cdk.describe
 import com.bd2toolsbox.feature.cdk.label
 import com.bd2toolsbox.feature.cdk.resultLabel
+import com.bd2toolsbox.ui.i18n.tr
 
 /**
  * 兑换结果标签的语义色（T45）。
  *
  * **成功只在真有成功时出现**：全终局失败是错误色，未知/待重试是警示/信息色。
  */
-fun toneFor(summary: RedeemSummary): StatusTone = when (summary.resultLabel()) {
-    "已兑换" -> StatusTone.SUCCESS
-    "部分成功" -> StatusTone.WARNING
-    "兑换失败" -> StatusTone.ERROR
-    "待重试" -> StatusTone.WARNING
-    "结果未知" -> StatusTone.INFO
-    else -> StatusTone.NEUTRAL
+fun toneFor(summary: RedeemSummary): StatusTone = when {
+    summary.total == 0 -> StatusTone.NEUTRAL
+    summary.successCount == 0 && summary.alreadyRedeemedCount == 0 && summary.unknownCount > 0 -> StatusTone.INFO
+    summary.successCount == 0 && summary.alreadyRedeemedCount == 0 && summary.terminalFailureCount > 0 && !summary.canRetry -> StatusTone.ERROR
+    summary.successCount == 0 && summary.alreadyRedeemedCount == 0 -> StatusTone.WARNING
+    summary.allRedeemed -> StatusTone.SUCCESS
+    else -> StatusTone.WARNING
 }
 
 /**
@@ -49,11 +51,17 @@ fun RedeemAccountResultRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val description = result.describe()
+    val a11yDesc = tr("兑换结果：$description", "Redemption result: $description")
+    val detailPart = if (description.contains("：")) {
+        description.substringAfter("：")
+    } else {
+        description.substringAfter(": ")
+    }
     LiquidGlassCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .semantics { contentDescription = "兑换结果：$description" },
+            .semantics { contentDescription = a11yDesc },
         shape = RoundedCornerShape(16.dp),
         elevation = GlassElevation.Subtle
     ) {
@@ -73,7 +81,7 @@ fun RedeemAccountResultRow(
                     color = scheme.onSurface
                 )
                 Text(
-                    description.substringAfter("："),
+                    detailPart,
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
@@ -89,12 +97,23 @@ fun RedeemAccountResultRow(
 fun batchResultText(batch: BatchRedeemSummary): String {
     val agg = batch.aggregate
     return when {
-        agg.total == 0 -> "没有可兑换的兑换码。"
+        agg.total == 0 -> I18n.tr("没有可兑换的兑换码。", "No redeemable codes available.")
         batch.canRetry && agg.successCount + agg.alreadyRedeemedCount == 0 ->
-            "本次未兑换成功：${agg.pendingCount} 项可重试、${agg.unknownCount} 项结果未知、" +
-                "${agg.terminalFailureCount} 项失败。可重试的项会保留在列表里。"
-        agg.allRedeemed -> "全部 ${agg.total} 项已兑换（其中 ${agg.alreadyRedeemedCount} 项此前已兑换）。"
-        else -> "共 ${agg.total} 项：成功 ${agg.successCount}、已兑换 ${agg.alreadyRedeemedCount}、" +
-            "失败 ${agg.terminalFailureCount}、待重试 ${agg.pendingCount}、结果未知 ${agg.unknownCount}。"
+            I18n.tr(
+                "本次未兑换成功：${agg.pendingCount} 项可重试、${agg.unknownCount} 项结果未知、" +
+                    "${agg.terminalFailureCount} 项失败。可重试的项会保留在列表里。",
+                "No codes redeemed in this run: ${agg.pendingCount} retryable, ${agg.unknownCount} unknown, " +
+                    "${agg.terminalFailureCount} failed. Retryable codes remain in the list."
+            )
+        agg.allRedeemed -> I18n.tr(
+            "全部 ${agg.total} 项已兑换（其中 ${agg.alreadyRedeemedCount} 项此前已兑换）。",
+            "All ${agg.total} item(s) redeemed (${agg.alreadyRedeemedCount} previously redeemed)."
+        )
+        else -> I18n.tr(
+            "共 ${agg.total} 项：成功 ${agg.successCount}、已兑换 ${agg.alreadyRedeemedCount}、" +
+                "失败 ${agg.terminalFailureCount}、待重试 ${agg.pendingCount}、结果未知 ${agg.unknownCount}。",
+            "Total ${agg.total}: ${agg.successCount} succeeded, ${agg.alreadyRedeemedCount} already redeemed, " +
+                "${agg.terminalFailureCount} failed, ${agg.pendingCount} retryable, ${agg.unknownCount} unknown."
+        )
     }
 }

@@ -36,11 +36,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.ThemeMode
 import com.bd2toolsbox.data.repository.PreviewCacheRepository
 import com.bd2toolsbox.data.repository.SpineRuntimeRepository
 import com.bd2toolsbox.feature.preview.PreviewVariantBridge
 import com.bd2toolsbox.feature.preview.PreviewVariantOption
+import com.bd2toolsbox.ui.i18n.LocalEffectiveLanguage
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
+import com.bd2toolsbox.ui.i18n.trVariant
 import com.bd2toolsbox.ui.theme.BD2ModManagerTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
@@ -122,33 +127,36 @@ class SpinePreviewActivity : ComponentActivity() {
         val dockCompose = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                BD2ModManagerTheme(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT) {
-                    val session by PreviewVariantBridge.session.collectAsStateWithLifecycle()
-                    val skins by availableSkins.collectAsStateWithLifecycle()
-                    val selectedSkin by activeSpineSkin.collectAsStateWithLifecycle()
-                    val isSwitching by switchingVariant.collectAsStateWithLifecycle()
-                    val errText by switchError.collectAsStateWithLifecycle()
+                val effectiveLang = I18n.effective()
+                CompositionLocalProvider(LocalEffectiveLanguage provides effectiveLang) {
+                    BD2ModManagerTheme(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT) {
+                        val session by PreviewVariantBridge.session.collectAsStateWithLifecycle()
+                        val skins by availableSkins.collectAsStateWithLifecycle()
+                        val selectedSkin by activeSpineSkin.collectAsStateWithLifecycle()
+                        val isSwitching by switchingVariant.collectAsStateWithLifecycle()
+                        val errText by switchError.collectAsStateWithLifecycle()
 
-                    val activeSession = session?.takeIf {
-                        previewSessionId == null || it.sessionId == previewSessionId
-                    }
-                    if (activeSession != null) {
-                        PreviewVariantFloatingDock(
-                            title = activeSession.title,
-                            options = activeSession.options,
-                            activeUriString = activeSession.activeUriString,
-                            spineSkins = skins,
-                            selectedSpineSkin = selectedSkin,
-                            isSwitching = isSwitching,
-                            errorMessage = errText,
-                            dark = dark,
-                            onSelectVariant = { opt -> switchVariantInPlace(activeSession.sessionId, opt) },
-                            onSelectSpineSkin = { skin -> selectSpineSkinInViewer(skin) },
-                            onApplyInstall = { uri, skinToBake ->
-                                PreviewVariantBridge.requestInstall(uri, skinToBake)
-                                finish()
-                            }
-                        )
+                        val activeSession = session?.takeIf {
+                            previewSessionId == null || it.sessionId == previewSessionId
+                        }
+                        if (activeSession != null) {
+                            PreviewVariantFloatingDock(
+                                title = activeSession.title,
+                                options = activeSession.options,
+                                activeUriString = activeSession.activeUriString,
+                                spineSkins = skins,
+                                selectedSpineSkin = selectedSkin,
+                                isSwitching = isSwitching,
+                                errorMessage = errText,
+                                dark = dark,
+                                onSelectVariant = { opt -> switchVariantInPlace(activeSession.sessionId, opt) },
+                                onSelectSpineSkin = { skin -> selectSpineSkinInViewer(skin) },
+                                onApplyInstall = { uri, skinToBake ->
+                                    PreviewVariantBridge.requestInstall(uri, skinToBake)
+                                    finish()
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -183,19 +191,26 @@ class SpinePreviewActivity : ComponentActivity() {
                 selected to (version == "4.2" || version?.startsWith("4.2.") == true)
             }
             if (pair == null) {
-                showMessage("找不到同名的 Spine 骨架与图集。")
+                showMessage(I18n.tr("找不到同名的 Spine 骨架与图集。", "Matching Spine skeleton and atlas files were not found."))
                 return@launch
             }
             val runtime = spineRuntimeRepository
             if (!(if (use42) runtime.isWebgl42Ready() else runtime.isReady())) {
-                val size = if (use42) "约 216 KB" else "约 1.2 MB"
+                val size = if (use42) {
+                    I18n.tr("约 216 KB", "~216 KB")
+                } else {
+                    I18n.tr("约 1.2 MB", "~1.2 MB")
+                }
                 showMessage(
-                    "正在下载 Spine 运行时（$size）。\n首次预览需要下载，之后可直接打开。",
+                    I18n.tr(
+                        "正在下载 Spine 运行时（$size）。\n首次预览需要下载，之后可直接打开。",
+                        "Downloading Spine runtime ($size).\nRequired once on first preview; subsequent previews open offline."
+                    ),
                     loading = true
                 )
                 val error = if (use42) runtime.ensureWebgl42() else runtime.ensure()
                 if (error != null) {
-                    showMessage(error)
+                    showMessage(I18n.localizeRuntimeNonNull(error))
                     return@launch
                 }
             }
@@ -220,7 +235,8 @@ class SpinePreviewActivity : ComponentActivity() {
             if (prepared.skelPath != null && prepared.atlasPath != null) {
                 prepareAndLoadPair(prepared.skelPath, prepared.atlasPath)
             } else {
-                switchError.value = prepared.error ?: "无法加载该形态的 Spine 素材"
+                switchError.value = prepared.error?.let { I18n.localizeRuntimeNonNull(it) }
+                    ?: I18n.tr("无法加载该形态的 Spine 素材", "Unable to load Spine assets for this variant")
             }
         }
     }
@@ -280,10 +296,12 @@ class SpinePreviewActivity : ComponentActivity() {
     private fun loadPreview(skeleton: File, atlas: File) {
         fun encode(file: File) = URLEncoder.encode(file.absolutePath, "UTF-8")
         val runtime = spineRuntimeRepository
+        val lang = if (I18n.isEn()) "en" else "zh"
         val url = "file:///android_asset/spine-viewer/preview.html" +
             "?skel=${encode(skeleton)}&atlas=${encode(atlas)}" +
             "&runtime=${encode(runtime.file)}&runtime42=${encode(runtime.webgl42File)}" +
-            "&theme=${if (isDarkTheme()) "dark" else "light"}"
+            "&theme=${if (isDarkTheme()) "dark" else "light"}" +
+            "&lang=$lang"
         currentBasePreviewUrl = url
         webView?.loadUrl(url)
     }
@@ -299,18 +317,25 @@ class SpinePreviewActivity : ComponentActivity() {
         val safe = TextUtils.htmlEncode(text)
         val dark = isDarkTheme()
         val theme = if (dark) "dark" else "light"
-        val label = if (loading) "正在准备" else "暂时无法预览"
+        val isEn = I18n.isEn()
+        val htmlLang = if (isEn) "en" else "zh-CN"
+        val pageTitle = if (isEn) "Spine Preview" else "Spine 动画预览"
+        val label = if (loading) {
+            if (isEn) "Preparing" else "正在准备"
+        } else {
+            if (isEn) "Preview Unavailable" else "暂时无法预览"
+        }
         val role = if (loading) "status" else "alert"
         currentBasePreviewUrl = null
         webView?.loadDataWithBaseURL(
             null,
             """
             <!doctype html>
-            <html lang="zh-CN" data-theme="$theme">
+            <html lang="$htmlLang" data-theme="$theme">
             <head>
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-              <title>Spine 动画预览</title>
+              <title>$pageTitle</title>
               <style>
                 :root {
                   color-scheme: light;
@@ -392,7 +417,7 @@ class SpinePreviewActivity : ComponentActivity() {
               <main>
                 <div role="$role">
                   <span class="state">$label</span>
-                  <h1>Spine 动画预览</h1>
+                  <h1>$pageTitle</h1>
                   <p>$safe</p>
                 </div>
               </main>
@@ -461,6 +486,7 @@ private fun PreviewVariantFloatingDock(
         contentAlignment = Alignment.BottomCenter
     ) {
         if (collapsed) {
+            val activeLabel = trVariant(activeOption.label)
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
@@ -472,7 +498,11 @@ private fun PreviewVariantFloatingDock(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = if (hasMultiVariants) "展开形态面板 (${activeOption.label})" else "展开装入面板",
+                    text = if (hasMultiVariants) {
+                        tr("展开形态面板 ($activeLabel)", "Show Variants ($activeLabel)")
+                    } else {
+                        tr("展开装入面板", "Show Install Panel")
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = accentCyan
@@ -500,7 +530,7 @@ private fun PreviewVariantFloatingDock(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = if (hasMultiVariants) "$title · 形态对比" else title,
+                            text = if (hasMultiVariants) tr("$title · 形态对比", "$title · Variants") else title,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = textMain,
@@ -516,7 +546,7 @@ private fun PreviewVariantFloatingDock(
                         }
                     }
                     Text(
-                        text = "折叠",
+                        text = tr("折叠", "Collapse"),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = textSub,
@@ -543,7 +573,7 @@ private fun PreviewVariantFloatingDock(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    "归档形态",
+                                    tr("归档形态", "Variants"),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = textSub,
@@ -551,10 +581,12 @@ private fun PreviewVariantFloatingDock(
                                 )
                                 options.forEach { opt ->
                                     val selected = opt.uriString == activeOption.uriString
+                                    val optLabel = trVariant(opt.label)
+                                    val activeSuffix = tr(" · 已生效", " · Active")
                                     PreviewDockCapsule(
                                         label = buildString {
-                                            append(opt.label)
-                                            if (opt.isInstalled) append(" · 已生效")
+                                            append(optLabel)
+                                            if (opt.isInstalled) append(activeSuffix)
                                             else if (opt.isFastCached) append(" ⚡")
                                         },
                                         selected = selected,
@@ -586,7 +618,7 @@ private fun PreviewVariantFloatingDock(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    "内置皮肤",
+                                    tr("内置皮肤", "Spine Skins"),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = textSub,
@@ -614,7 +646,7 @@ private fun PreviewVariantFloatingDock(
 
                 if (!errorMessage.isNullOrBlank()) {
                     Text(
-                        text = errorMessage,
+                        text = trRuntime(errorMessage),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
                         maxLines = 2,
@@ -625,8 +657,8 @@ private fun PreviewVariantFloatingDock(
                 val alreadyLiveWithSameSkin = activeOption.isInstalled && nonDefaultSkin == null
                 val fastReady = activeOption.isFastCached && nonDefaultSkin == null
                 val conciseStatus = when {
-                    nonDefaultSkin != null -> "内置皮肤：$nonDefaultSkin"
-                    alreadyLiveWithSameSkin -> "● 已生效"
+                    nonDefaultSkin != null -> tr("内置皮肤：$nonDefaultSkin", "Spine Skin: $nonDefaultSkin")
+                    alreadyLiveWithSameSkin -> tr("● 已生效", "● Active")
                     else -> null
                 }
                 if (conciseStatus != null || !alreadyLiveWithSameSkin) {
@@ -648,10 +680,10 @@ private fun PreviewVariantFloatingDock(
 
                         if (!alreadyLiveWithSameSkin) {
                             val btnText = when {
-                                fastReady && hasMultiVariants -> "⚡ 快速切换"
-                                hasMultiVariants -> "切换装入"
-                                fastReady -> "⚡ 快速装入"
-                                else -> "装入"
+                                fastReady && hasMultiVariants -> tr("⚡ 快速切换", "⚡ Fast Switch")
+                                hasMultiVariants -> tr("切换装入", "Switch & Install")
+                                fastReady -> tr("⚡ 快速装入", "⚡ Fast Install")
+                                else -> tr("装入", "Install")
                             }
                             Box(
                                 modifier = Modifier

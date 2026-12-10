@@ -1,5 +1,6 @@
 package com.bd2toolsbox.feature.cdk
 
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.model.RedeemOutcome
 import com.bd2toolsbox.data.model.countRedemption
 import com.bd2toolsbox.data.model.redemptionDisposition
@@ -24,14 +25,16 @@ fun summarizeOutcomes(outcomes: Collection<RedeemOutcome>): RedeemSummary =
  * 全终局失败给失败标签，混合给「部分成功」。
  */
 fun RedeemSummary.resultLabel(): String = when {
-    total == 0 -> "未处理"
+    total == 0 -> I18n.tr("未处理", "Not Attempted")
     // 有未知就不能声称失败也不能声称成功 —— 未知优先。
-    successCount == 0 && alreadyRedeemedCount == 0 && unknownCount > 0 -> "结果未知"
+    successCount == 0 && alreadyRedeemedCount == 0 && unknownCount > 0 ->
+        I18n.tr("结果未知", "Unknown")
     successCount == 0 && alreadyRedeemedCount == 0 && terminalFailureCount > 0 && !canRetry ->
-        "兑换失败"
-    successCount == 0 && alreadyRedeemedCount == 0 -> "待重试"
-    allRedeemed -> "已兑换"
-    else -> "部分成功"
+        I18n.tr("兑换失败", "Failed")
+    successCount == 0 && alreadyRedeemedCount == 0 ->
+        I18n.tr("待重试", "Retryable")
+    allRedeemed -> I18n.tr("已兑换", "Redeemed")
+    else -> I18n.tr("部分成功", "Partial")
 }
 
 /**
@@ -39,14 +42,19 @@ fun RedeemSummary.resultLabel(): String = when {
  */
 fun AccountRedeemResult.describe(): String {
     val s = summary
+    val isEn = I18n.isEn()
     val parts = buildList {
-        if (s.successCount > 0) add("成功 ${s.successCount}")
-        if (s.alreadyRedeemedCount > 0) add("已兑换 ${s.alreadyRedeemedCount}")
-        if (s.terminalFailureCount > 0) add("失败 ${s.terminalFailureCount}")
-        if (s.pendingCount > 0) add("待重试 ${s.pendingCount}")
-        if (s.unknownCount > 0) add("结果未知 ${s.unknownCount}")
+        if (s.successCount > 0) add(if (isEn) "${s.successCount} succeeded" else "成功 ${s.successCount}")
+        if (s.alreadyRedeemedCount > 0) add(if (isEn) "${s.alreadyRedeemedCount} already redeemed" else "已兑换 ${s.alreadyRedeemedCount}")
+        if (s.terminalFailureCount > 0) add(if (isEn) "${s.terminalFailureCount} failed" else "失败 ${s.terminalFailureCount}")
+        if (s.pendingCount > 0) add(if (isEn) "${s.pendingCount} retryable" else "待重试 ${s.pendingCount}")
+        if (s.unknownCount > 0) add(if (isEn) "${s.unknownCount} unknown" else "结果未知 ${s.unknownCount}")
     }
-    return "$accountName：" + if (parts.isEmpty()) "未处理" else parts.joinToString("，")
+    return if (isEn) {
+        "$accountName: " + if (parts.isEmpty()) "Not attempted" else parts.joinToString(", ")
+    } else {
+        "$accountName：" + if (parts.isEmpty()) "未处理" else parts.joinToString("，")
+    }
 }
 
 /** 账号级标签：与 [describe] 一致，成功只在真有成功时出现。 */

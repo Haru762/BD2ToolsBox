@@ -18,6 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
+import com.bd2toolsbox.ui.i18n.trRuntimeOrNull
 
 /**
  * 任务面板的展示态（T43）。**收起只改展示，绝不取消任务或释放 Binder。**
@@ -54,10 +57,14 @@ fun TaskProgressPanel(
     onCancel: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
+    val displayTitle = trRuntime(title)
+    val displayDetail = trRuntimeOrNull(detail)
+    val effectiveCancelLabel = if (cancelLabel == "取消") tr("取消", "Cancel") else cancelLabel
+    val progressDesc = tr("任务进度：$displayTitle", "Task progress: $displayTitle")
     LiquidGlassCard(
         modifier = modifier
             .fillMaxWidth()
-            .semantics { contentDescription = "任务进度：$title" },
+            .semantics { contentDescription = progressDesc },
         elevation = GlassElevation.Sheet
     ) {
         Column(
@@ -75,7 +82,7 @@ fun TaskProgressPanel(
                     )
                 }
                 Text(
-                    title,
+                    displayTitle,
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.onSurface,
                     modifier = Modifier.weight(1f)
@@ -86,7 +93,7 @@ fun TaskProgressPanel(
                         modifier = Modifier.padding(start = 8.dp),
                         onClick = onToggleCollapse
                     ) {
-                        Text(if (collapsed) "展开" else "收起")
+                        Text(if (collapsed) tr("展开", "Expand") else tr("收起", "Minimize"))
                     }
                 }
             }
@@ -96,15 +103,15 @@ fun TaskProgressPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (!collapsed && onToggleCollapse != null) {
-                        LiquidGlassPill(onClick = onToggleCollapse) { Text("收起") }
+                        LiquidGlassPill(onClick = onToggleCollapse) { Text(tr("收起", "Minimize")) }
                     }
-                    LiquidGlassPill(onClick = onCancel, enabled = cancelEnabled) { Text(cancelLabel) }
+                    LiquidGlassPill(onClick = onCancel, enabled = cancelEnabled) { Text(effectiveCancelLabel) }
                 }
             }
             if (!collapsed) {
-                if (detail != null) {
+                if (displayDetail != null) {
                     Text(
-                        detail,
+                        displayDetail,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )

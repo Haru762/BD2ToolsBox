@@ -41,6 +41,8 @@ import com.bd2toolsbox.ui.components.LiquidGlassCard
 import com.bd2toolsbox.ui.components.LiquidGlassPill
 import com.bd2toolsbox.ui.components.LiquidSegmentedSwitch
 import com.bd2toolsbox.ui.components.LocalGlassChromePadding
+import com.bd2toolsbox.ui.i18n.isEnUi
+import com.bd2toolsbox.ui.i18n.tr
 import kotlinx.coroutines.launch
 
 private val CharacterFilterHeight = 42.dp
@@ -129,8 +131,12 @@ fun CharacterScreen(
     )
 }
 
-private enum class CharacterCategory(val label: String) {
-    ALL("全部"), FEMALE("女"), MALE("男"), COLLAB("联动"), NPC("NPC");
+private enum class CharacterCategory(val label: String, val labelEn: String) {
+    ALL("全部", "All"),
+    FEMALE("女", "Female"),
+    MALE("男", "Male"),
+    COLLAB("联动", "Collab"),
+    NPC("NPC", "NPC");
 
     fun matches(profile: CharacterProfile): Boolean = when (this) {
         ALL -> true
@@ -265,12 +271,12 @@ fun CharacterScreen(
                             LiquidGlassCard(modifier = Modifier.fillMaxWidth(), elevation = GlassElevation.Subtle) {
                                 Text(
                                     text = when {
-                                        entries.isEmpty() -> "角色表读取失败，请重启应用重试"
-                                        query.isNotEmpty() -> "没有与「$query」匹配且符合当前筛选的角色"
-                                        category != CharacterCategory.ALL -> "当前分类下没有符合条件的角色"
-                                        filter == CharacterFilter.INSTALLED -> "还没有已装入游戏的角色 Mod"
-                                        filter == CharacterFilter.HAS_MODS -> "还没有本地 Mod 包，添加文件夹后会自动按角色整理"
-                                        else -> "没有符合条件的角色"
+                                        entries.isEmpty() -> tr("角色表读取失败，请重启应用重试", "Failed to load character database. Restart the app and try again.")
+                                        query.isNotEmpty() -> tr("没有与「$query」匹配且符合当前筛选的角色", "No characters matching \"$query\" in current filter")
+                                        category != CharacterCategory.ALL -> tr("当前分类下没有符合条件的角色", "No matching characters in this category")
+                                        filter == CharacterFilter.INSTALLED -> tr("还没有已装入游戏的角色 Mod", "No character mods installed yet")
+                                        filter == CharacterFilter.HAS_MODS -> tr("还没有本地 Mod 包，添加文件夹后会自动按角色整理", "No local mods found. Add a mod folder to organize by character.")
+                                        else -> tr("没有符合条件的角色", "No matching characters")
                                     },
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp),
                                     textAlign = TextAlign.Center,
@@ -285,7 +291,7 @@ fun CharacterScreen(
                     if (showNpcHeader) {
                         item(key = "npc-header") {
                             Text(
-                                "NPC 与剧情插画",
+                                tr("NPC 与剧情插画", "NPCs & Story Illustrations"),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 8.dp, top = 8.dp).semantics { heading() }
@@ -298,6 +304,7 @@ fun CharacterScreen(
                 }
             },
             floatingHeader = {
+                val isEn = isEnUi()
                 LiquidSegmentedSwitch(
                     items = CharacterCategory.entries,
                     selected = category,
@@ -307,7 +314,7 @@ fun CharacterScreen(
                     height = CharacterFilterHeight
                 ) { option, selected ->
                     Text(
-                        option.label,
+                        if (isEn) option.labelEn else option.label,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         softWrap = false,
@@ -364,7 +371,7 @@ private fun PcExclusiveStrip(activeCount: Int, onClick: () -> Unit) {
             ) {
                 Icon(Icons.Default.AutoAwesome, null, Modifier.size(16.dp), tint = colors.primary)
                 Text(
-                    "官方 PC 独占与反和谐",
+                    tr("官方 PC 独占与反和谐", "Official PC Exclusive & Uncensored"),
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
@@ -372,7 +379,7 @@ private fun PcExclusiveStrip(activeCount: Int, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    if (active) "生效 $activeCount 项" else "开启",
+                    if (active) tr("生效 $activeCount 项", "$activeCount Active") else tr("开启", "Open"),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (active) colors.primary else colors.onSurfaceVariant,
                     maxLines = 1
@@ -404,11 +411,11 @@ private fun AvatarSyncHint(onRetry: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                "头像加载失败，请检查网络",
+                tr("头像加载失败，请检查网络", "Failed to load avatars. Check your network."),
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall
             )
-            LiquidGlassPill(onClick = onRetry) { Text("重试") }
+            LiquidGlassPill(onClick = onRetry) { Text(tr("重试", "Retry")) }
         }
     }
 }
@@ -425,7 +432,8 @@ private fun CharacterRow(profile: CharacterProfile, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val installed = entry.installedCount > 0
-    val name = profile.nameCn.ifBlank { entry.name }
+    val isEn = isEnUi()
+    val name = if (isEn) entry.name else profile.nameCn.ifBlank { entry.name }
 
     LiquidGlassCard(
         onClick = onClick,
@@ -458,7 +466,7 @@ private fun CharacterRow(profile: CharacterProfile, onClick: () -> Unit) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (profile.nameCn.isNotBlank() && profile.nameCn != entry.name) {
+                        if (!isEn && profile.nameCn.isNotBlank() && profile.nameCn != entry.name) {
                             Text(
                                 entry.name,
                                 modifier = Modifier.weight(1f, fill = false),
@@ -470,7 +478,11 @@ private fun CharacterRow(profile: CharacterProfile, onClick: () -> Unit) {
                         }
                     }
                     if (profile.isCollab) {
-                        CharacterMicroBadge("✦ 联动", colors.tertiaryContainer, colors.onTertiaryContainer)
+                        CharacterMicroBadge(
+                            tr("✦ 联动", "✦ Collab"),
+                            colors.tertiaryContainer,
+                            colors.onTertiaryContainer
+                        )
                     }
                 }
                 if (entry.hasMods) {
@@ -494,7 +506,11 @@ private fun CharacterRow(profile: CharacterProfile, onClick: () -> Unit) {
                         contentColor = if (installed) colors.primary else colors.onSurfaceVariant
                     ) {
                         Text(
-                            if (installed) "生效 ${entry.installedCount}" else "${entry.total} 套",
+                            if (installed) {
+                                tr("生效 ${entry.installedCount}", "${entry.installedCount} Active")
+                            } else {
+                                tr("${entry.total} 套", if (entry.total == 1) "1 Mod" else "${entry.total} Mods")
+                            },
                             style = typography.labelSmall,
                             fontWeight = if (installed) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1
@@ -516,9 +532,9 @@ private fun CharacterRow(profile: CharacterProfile, onClick: () -> Unit) {
 private fun CategoryBadge(category: ModCategory, count: Int, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val (label, background, foreground) = when (category) {
-        ModCategory.CUTSCENE -> Triple("过场", colors.primaryContainer, colors.onPrimaryContainer)
-        ModCategory.ILLUST -> Triple("立绘", colors.tertiaryContainer, colors.onTertiaryContainer)
-        ModCategory.DATING -> Triple("心契", colors.secondaryContainer, colors.onSecondaryContainer)
+        ModCategory.CUTSCENE -> Triple(tr("过场", "Cutscene"), colors.primaryContainer, colors.onPrimaryContainer)
+        ModCategory.ILLUST -> Triple(tr("立绘", "Idle"), colors.tertiaryContainer, colors.onTertiaryContainer)
+        ModCategory.DATING -> Triple(tr("心契", "Fated"), colors.secondaryContainer, colors.onSecondaryContainer)
         ModCategory.OTHER -> return
     }
     CharacterMicroBadge("$label $count", background, foreground, modifier)

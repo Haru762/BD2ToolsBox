@@ -18,7 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.operations.RecoveryDisposition
+import com.bd2toolsbox.ui.i18n.LocalEffectiveLanguage
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
 
 /**
  * 启动恢复处置的**用户可见结论**（T25）。
@@ -55,9 +59,12 @@ object RecoveryPresentation {
     fun title(dispositions: List<RecoveryDisposition>): String {
         val actionable = actionable(dispositions)
         return when {
-            actionable.any { it is RecoveryDisposition.NeedsReconciliation } -> "有装入没核对完"
-            actionable.any { it is RecoveryDisposition.Interrupted } -> "上次操作被打断"
-            actionable.any { it is RecoveryDisposition.Unknown } -> "装入记录读不出来"
+            actionable.any { it is RecoveryDisposition.NeedsReconciliation } ->
+                I18n.tr("有装入没核对完", "Pending Install Reconciliation")
+            actionable.any { it is RecoveryDisposition.Interrupted } ->
+                I18n.tr("上次操作被打断", "Previous Operation Interrupted")
+            actionable.any { it is RecoveryDisposition.Unknown } ->
+                I18n.tr("装入记录读不出来", "Unreadable Install Ledger")
             else -> ""
         }
     }
@@ -66,17 +73,27 @@ object RecoveryPresentation {
     fun message(dispositions: List<RecoveryDisposition>): String {
         val lines = actionable(dispositions).map { d ->
             when (d) {
-                is RecoveryDisposition.Interrupted ->
+                is RecoveryDisposition.Interrupted -> I18n.tr(
                     "· 被打断的操作 ${d.operationId}：涉及 ${d.bundleNames.size} 个资源包，" +
                         "游戏文件可能没换、也可能换了一半。请先确认游戏能正常启动，再用" +
-                        "「核对并修复记录」按目标内容处理。"
-                is RecoveryDisposition.NeedsReconciliation ->
+                        "「核对并修复记录」按目标内容处理。",
+                    "· Interrupted operation ${d.operationId} (${d.bundleNames.size} bundle(s)): " +
+                        "game files may be partially replaced. Verify the game launches, then tap " +
+                        "\"Reconcile & Repair\"."
+                )
+                is RecoveryDisposition.NeedsReconciliation -> I18n.tr(
                     "· 待核对的操作 ${d.operationId}：游戏文件已换成新的，但装入记录没来得及更新" +
                         "（${d.bundleNames.size} 个资源包）。请用「核对并修复记录」补账，" +
-                        "**不要重新安装**。"
-                is RecoveryDisposition.Unknown ->
+                        "**不要重新安装**。",
+                    "· Unreconciled operation ${d.operationId}: game bundles were updated (${d.bundleNames.size} bundle(s)), " +
+                        "but the ledger was not finalized. Tap \"Reconcile & Repair\" — do NOT reinstall."
+                )
+                is RecoveryDisposition.Unknown -> I18n.tr(
                     "· 有一条装入记录读不出来（${d.message}）。已保留原文件，未做任何自动动作；" +
-                        "请检查存储权限后重试。"
+                        "请检查存储权限后重试。",
+                    "· Failed to read a journal record (${I18n.localizeRuntimeNonNull(d.message)}). " +
+                        "Files were left untouched; check storage permissions and retry."
+                )
                 is RecoveryDisposition.Committed -> ""
             }
         }.filter { it.isNotEmpty() }
@@ -103,10 +120,12 @@ fun RecoveryBanner(
      */
     onReconcile: (() -> Unit)? = null
 ) {
+    val _lang = LocalEffectiveLanguage.current
     if (!RecoveryPresentation.shouldShow(dispositions)) return
     val hasUnknown = RecoveryPresentation.actionable(dispositions)
         .any { it is RecoveryDisposition.Unknown }
     val title = RecoveryPresentation.title(dispositions)
+    val bannerDesc = tr("启动恢复：$title", "Startup recovery: $title")
     val colors = MaterialTheme.colorScheme
     val accent = if (hasUnknown) colors.error else colors.secondary
     val containerColor = if (hasUnknown) colors.errorContainer else colors.secondaryContainer
@@ -115,7 +134,7 @@ fun RecoveryBanner(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .semantics { contentDescription = "启动恢复：$title" },
+            .semantics { contentDescription = bannerDesc },
         tint = containerColor.copy(alpha = 0.24f),
         contentColor = contentColor,
         elevation = GlassElevation.Sheet
@@ -150,10 +169,10 @@ fun RecoveryBanner(
                 LiquidGlassPill(
                     contentColor = contentColor,
                     onClick = onDismiss
-                ) { Text("知道了") }
+                ) { Text(tr("知道了", "Got It")) }
             }
             Text(
-                RecoveryPresentation.message(dispositions),
+                trRuntime(RecoveryPresentation.message(dispositions)),
                 style = MaterialTheme.typography.bodySmall
             )
             if (onReconcile != null && RecoveryPresentation.canReconcile(dispositions)) {
@@ -163,7 +182,7 @@ fun RecoveryBanner(
                     active = true,
                     contentColor = contentColor,
                     onClick = onReconcile
-                ) { Text("核对并修复记录") }
+                ) { Text(tr("核对并修复记录", "Reconcile & Repair")) }
             }
         }
     }

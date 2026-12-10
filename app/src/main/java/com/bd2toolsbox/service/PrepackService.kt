@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.documentfile.provider.DocumentFile
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.python.PythonRuntime
 import com.bd2toolsbox.MainActivity
 import com.bd2toolsbox.feature.preview.PrepackExecutor
@@ -185,16 +186,12 @@ class PrepackService : Service() {
             // 解释器，此时启动扫描/新一轮预解包都会跟它抢（真机症状：停了预解包
             // 依旧扫不了）。run() 的 finally 是唯一收场点；这里只把状态改成
             // 「正在取消」，界面与通知如实反映。
-            _progress.value = _progress.value?.copy(detail = "正在取消…")
+            _progress.value = _progress.value?.copy(detail = I18n.tr("正在取消…", "Cancelling…"))
             return START_NOT_STICKY
         }
 
-        // 目标从 companion 取（见 start() 的注释，Intent 装不下大批量）。取走即清，
-        // 重复的 start 意图不会把同一批目标解两遍。
         val pending = pendingRun
         pendingRun = null
-        // T24：交接与本次启动必须是同一个任务 —— 否则宁可让用户重按一次，
-        // 也不能拿错参数去写缓存（后一次 start 的列表被当成前一次的）。
         val intentTaskId = intent?.getStringExtra(EXTRA_TASK_ID)
         if (pending != null && intentTaskId != null && pending.id != intentTaskId) {
             Log.w(TAG, "任务 ID 不匹配（交接 ${pending.id}，启动 $intentTaskId），丢弃本次交接")
@@ -204,26 +201,21 @@ class PrepackService : Service() {
         }
         val targets = pending?.targets.orEmpty()
         if (targets.isEmpty()) {
-            // 经 startForegroundService 拉起的服务必须先挂通知再退，否则系统按
-            // 「5 秒内没 startForeground」直接判死。这里挂上随即收掉，通知一闪而过。
             startForeground(NOTIFICATION_ID, buildNotification(0, 0, ""))
             stopSelf()
             return START_NOT_STICKY
         }
 
-        // 必须先 startForeground 再干活，否则 5 秒后系统会判定违规
-        startForeground(NOTIFICATION_ID, buildNotification(0, targets.size, "准备中…"))
+        val prepText = I18n.tr("准备中…", "Preparing…")
+        startForeground(NOTIFICATION_ID, buildNotification(0, targets.size, prepText))
 
-        // 已经在跑就不重复启动 —— 重复点击只会互相抢 CPU。判 progress 而不是
-        // worker.isActive：取消进行中 isActive 已是 false，但 python 还在收尾，
-        // 这时放新批次进来会把 cancelRequested 重置、旧批次在后台复活。
         if (_progress.value != null || worker?.isActive == true) {
             Log.d(TAG, "已有任务在跑，忽略本次请求")
             return START_NOT_STICKY
         }
 
         cancelRequested = false
-        _progress.value = Progress(0, targets.size, "", "准备中…")
+        _progress.value = Progress(0, targets.size, "", prepText)
         worker = scope.launch { run(targets) }
         return START_NOT_STICKY
     }
@@ -235,19 +227,14 @@ class PrepackService : Service() {
 
             var done = 0
             for (t in targets) {
-                // 必须查「当前协程」而不是 scope：取消走的是 worker.cancel()，
-                // 那只取消这个 Job，scope 自身仍然是 active 的。而循环体内 unpackBundle
-                // 是阻塞调用、没有挂起点，取消不会自动抛 CancellationException ——
-                // 不显式检查的话「取消」按钮会完全失效，任务照跑到底。
                 if (!currentCoroutineContext().isActive) {
                     Log.d(TAG, "已取消，停在 $done/${targets.size}")
                     break
                 }
-                // 每个 mod 一行日志：真机上预解包被系统杀掉时（LMK/厂商省电），
-                // 进度条只停在最后一个 mod，这行日志是唯一的死因线索。
                 Log.i(TAG, "预解包 ${done + 1}/${targets.size}: ${t.displayName}")
-                _progress.value = Progress(done, targets.size, t.displayName, "准备中…")
-                notify(done, targets.size, t.displayName, "准备中…")
+                val prepText = I18n.tr("准备中…", "Preparing…")
+                _progress.value = Progress(done, targets.size, t.displayName, prepText)
+                notify(done, targets.size, t.displayName, prepText)
 
                 val tmp = File(ctx.cacheDir, "prepack_tmp")
                 try {
@@ -255,14 +242,9 @@ class PrepackService : Service() {
                     val doc = DocumentFile.fromTreeUri(ctx, Uri.parse(t.treeUri))
                         ?.findFile(t.hashDir)?.findFile("__data")
                     if (doc == null) { done++; continue }
-                    // 这里不能写 `?: run { done++; return@run }` —— 那个 run 是 stdlib 的，
-                    // return@run 只跳出那个小 lambda，然后照样往下走去解包一个空的 tmp，
-                    // 而且 done 会被加两次、进度错乱。（原 ViewModel 版就是这么写的。）
                     val ins = ctx.contentResolver.openInputStream(doc.uri)
                     if (ins == null) { done++; continue }
 
-                    // 手动循环而不是 copyTo：这一段要搬几十 MB，是「看着卡住」的主要来源，
-                    // 得能报出百分比。顺带每块都查一次取消，让「停止」在大文件中途也灵敏。
                     ins.use { input ->
                         tmp.outputStream().use { out ->
                             val buf = ByteArray(256 * 1024)
@@ -274,14 +256,12 @@ class PrepackService : Service() {
                                 if (read <= 0) break
                                 out.write(buf, 0, read)
                                 copied += read
-                                // 节流：StateFlow 每刷一次就触发一次重组，
-                                // 256 KB 一块的话不节流会一秒刷几十次。
                                 val now = System.currentTimeMillis()
                                 if (now - lastPush >= PUSH_INTERVAL_MS) {
                                     lastPush = now
                                     val pct = if (t.size > 0)
                                         (copied * 100 / t.size).coerceIn(0, 100) else 0
-                                    push(done, targets.size, t.displayName, "读取 $pct%")
+                                    push(done, targets.size, t.displayName, I18n.tr("读取 $pct%", "Reading $pct%"))
                                 }
                             }
                         }
@@ -370,19 +350,22 @@ class PrepackService : Service() {
      */
     private fun describeUnpack(line: String): String {
         val m = Regex("""asset\s+(\d+)\s*/\s*(\d+)""", RegexOption.IGNORE_CASE).find(line)
-        if (m != null) return "解包 ${m.groupValues[1]}/${m.groupValues[2]}"
-        if (line.contains("loaded bundle", true)) return "读取资源表…"
-        if (line.contains("complete", true)) return "收尾…"
-        return "解包中…"
+        if (m != null) return I18n.tr("解包 ${m.groupValues[1]}/${m.groupValues[2]}", "Unpacking ${m.groupValues[1]}/${m.groupValues[2]}")
+        if (line.contains("loaded bundle", true)) return I18n.tr("读取资源表…", "Reading asset table…")
+        if (line.contains("complete", true)) return I18n.tr("收尾…", "Finalizing…")
+        return I18n.tr("解包中…", "Unpacking…")
     }
 
     // ---------------------------------------------------------------- 通知
 
     private fun createChannel() {
         val mgr = getSystemService(NotificationManager::class.java) ?: return
-        // IMPORTANCE_LOW：要常驻但不该响铃或弹横幅，它只是个进度指示
-        val ch = NotificationChannel(CHANNEL_ID, "批量预解包", NotificationManager.IMPORTANCE_LOW)
-        ch.description = "显示批量预解包的进度"
+        val ch = NotificationChannel(
+            CHANNEL_ID,
+            I18n.tr("批量预解包", "Batch Pre-unpack"),
+            NotificationManager.IMPORTANCE_LOW
+        )
+        ch.description = I18n.tr("显示批量预解包的进度", "Shows progress for batch pre-unpacking")
         ch.setShowBadge(false)
         mgr.createNotificationChannel(ch)
     }
@@ -394,10 +377,6 @@ class PrepackService : Service() {
         detail: String = ""
     ): Notification {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE or Intent.FLAG_ACTIVITY_NEW_TASK
-        // SINGLE_TOP 不能加：它的位值(0x20000000)落在 PendingIntent 保留位区间，
-        // 与 UPDATE_CURRENT 组合后 getActivity 静默返回 null —— 通知点不动
-        // （模拟器探针实测：base ✓ +NEW_TASK ✓ +both null）。NEW_TASK 本身
-        // 已让已有实例置顶，足够。
 
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), flags
@@ -408,15 +387,16 @@ class PrepackService : Service() {
             flags
         )
 
+        val localizedDetail = I18n.localizeRuntimeNonNull(detail)
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("批量预解包 $done/$total")
-            .setContentText(if (detail.isBlank()) current else "$current · $detail")
+            .setContentTitle(I18n.tr("批量预解包 $done/$total", "Pre-unpacking $done/$total"))
+            .setContentText(if (localizedDetail.isBlank()) current else "$current · $localizedDetail")
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setProgress(total, done, total <= 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "取消", cancelIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, I18n.tr("取消", "Cancel"), cancelIntent)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }

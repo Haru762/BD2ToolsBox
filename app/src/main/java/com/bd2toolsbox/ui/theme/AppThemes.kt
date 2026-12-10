@@ -19,16 +19,17 @@ import androidx.compose.ui.graphics.Color
  */
 enum class AppTheme(
     val label: String,
+    val labelEn: String,
     /** 设置里那个小圆点用的颜色，取 primary。 */
     val swatch: Color
 ) {
-    PURPLE("紫", Color(0xFF6650A4)),
-    BLUE("蓝", Color(0xFF1B6BB5)),
-    TEAL("青", Color(0xFF00696E)),
-    GREEN("绿", Color(0xFF2E6B33)),
-    ORANGE("橙", Color(0xFF9A4A0A)),
-    ROSE("粉", Color(0xFFA23A62)),
-    GRAPHITE("石墨", Color(0xFF4A4A55));
+    PURPLE("紫", "Purple", Color(0xFF6650A4)),
+    BLUE("蓝", "Blue", Color(0xFF1B6BB5)),
+    TEAL("青", "Teal", Color(0xFF00696E)),
+    GREEN("绿", "Green", Color(0xFF2E6B33)),
+    ORANGE("橙", "Orange", Color(0xFF9A4A0A)),
+    ROSE("粉", "Rose", Color(0xFFA23A62)),
+    GRAPHITE("石墨", "Graphite", Color(0xFF4A4A55));
 
     companion object {
         fun fromName(name: String?): AppTheme =

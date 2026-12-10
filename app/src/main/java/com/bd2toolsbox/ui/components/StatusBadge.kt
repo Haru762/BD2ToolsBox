@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.data.model.ModInstallState
+import com.bd2toolsbox.ui.i18n.tr
 
 /**
  * 状态语义（T41）。**状态标签与操作按钮是两回事**：
@@ -71,8 +72,9 @@ fun StatusBadge(
         StatusTone.WARNING -> scheme.onSecondaryContainer
         StatusTone.ERROR -> scheme.onErrorContainer
     }
+    val statusDesc = tr("状态：$text", "Status: $text")
     LiquidGlassPill(
-        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = "状态：$text" },
+        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = statusDesc },
         tint = accent,
         active = tone != StatusTone.NEUTRAL,
         contentColor = content,

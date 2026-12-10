@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntimeOrNull
 
 /**
  * MOD 行的操作入口（T42）。
@@ -31,11 +33,14 @@ fun ModActionButtons(
     previewDisabledReason: String? = null
 ) {
     Row(modifier = modifier) {
+        val localizedReason = trRuntimeOrNull(previewDisabledReason)
         val previewDescription = if (previewEnabled) {
-            "预览"
+            tr("预览", "Preview")
         } else {
-            "预览不可用：" + (previewDisabledReason ?: "该资源暂不支持直接预览")
+            tr("预览不可用：", "Preview unavailable: ") +
+                (localizedReason ?: tr("该资源暂不支持直接预览", "Direct preview is not supported for this asset"))
         }
+        val moreDesc = tr("更多操作", "More actions")
         LiquidGlassIconButton(
             onClick = onPreview,
             enabled = previewEnabled,
@@ -49,7 +54,7 @@ fun ModActionButtons(
         }
         LiquidGlassIconButton(
             onClick = onMore,
-            modifier = Modifier.semantics { contentDescription = "更多操作" }
+            modifier = Modifier.semantics { contentDescription = moreDesc }
         ) {
             Icon(
                 Icons.Default.MoreVert,

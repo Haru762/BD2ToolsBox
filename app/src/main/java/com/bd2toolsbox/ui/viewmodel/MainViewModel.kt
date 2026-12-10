@@ -61,6 +61,8 @@ import com.bd2toolsbox.core.storage.JournalMoveFacts
 import com.bd2toolsbox.core.storage.clearTargetLedger
 import com.bd2toolsbox.core.operations.OperationRecovery
 import com.bd2toolsbox.core.operations.RecoveryDisposition
+import com.bd2toolsbox.core.i18n.AppLanguage
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.ThemeMode
 import com.bd2toolsbox.core.storage.JournalTarget
 import com.bd2toolsbox.core.storage.LedgerRecord
@@ -406,6 +408,16 @@ class MainViewModel @Inject constructor(
         settingsStore.put(mapOf(SettingsRepository.KEY_THEME_MODE to mode.name))
     }
 
+    /** 界面语言：跟随系统 / 简体中文 / English，免重启实时生效。 */
+    private val _appLanguage = MutableStateFlow(I18n.userLanguage())
+    val appLanguage: StateFlow<AppLanguage> = _appLanguage.asStateFlow()
+
+    fun setAppLanguage(language: AppLanguage) {
+        I18n.setUserLanguage(language)
+        _appLanguage.value = language
+        settingsRepository.setAppLanguage(language)
+    }
+
     private val _useAstc = MutableStateFlow(false)
 
     /** 装入前是否自动备份原版 bundle，让卸载能本地秒还原而不必重新下载。默认开。 */
@@ -569,10 +581,10 @@ class MainViewModel @Inject constructor(
         }
 
         val categoryLabel = when (categoryOf(modInfo.type, modInfo.costume)) {
-            ModCategory.CUTSCENE -> "过场动画"
-            ModCategory.ILLUST -> "角色立绘"
-            ModCategory.DATING -> "心契之约 有缘"
-            ModCategory.OTHER -> "NPC 特殊"
+            ModCategory.CUTSCENE -> "过场动画 cutscene skill"
+            ModCategory.ILLUST -> "角色立绘 idle standing illustration"
+            ModCategory.DATING -> "心契之约 有缘 fated guest dating"
+            ModCategory.OTHER -> "NPC 特殊 other special"
         }
         return categoryLabel.contains(keyword, ignoreCase = true)
     }
@@ -750,6 +762,9 @@ class MainViewModel @Inject constructor(
         updateSelectedQuality(settingsRepository.quality())
         _appTheme.value = AppTheme.fromName(appearance.colorPreset)
         _themeMode.value = appearance.themeMode
+        val savedLanguage = settingsRepository.appLanguage()
+        I18n.setUserLanguage(savedLanguage)
+        _appLanguage.value = savedLanguage
         _onboardingDone.value = settingsRepository.onboardingDone()
         _wallpaperScrim.value = appearance.scrim
     }
@@ -1857,25 +1872,32 @@ class MainViewModel @Inject constructor(
     }
 
     private fun resolvePcExclusiveDisplayTitle(target: PcExclusiveTarget): String {
+        val isEn = I18n.isEn()
         return when (target.category) {
-            PcExclusiveCategory.CENSOR_CLOUD -> "全局去圣光与反和谐白雾（433 处配置）"
-            PcExclusiveCategory.GACHA -> "3.5 周年 UP 抽卡横幅原版立绘（4 幅）"
+            PcExclusiveCategory.CENSOR_CLOUD ->
+                if (isEn) "Global Censor Light & Fog Removal (433 entries)"
+                else "全局去圣光与反和谐白雾（433 处配置）"
+            PcExclusiveCategory.GACHA ->
+                if (isEn) "3.5th Anniversary Gacha Banner Illustrations (4 banners)"
+                else "3.5 周年 UP 抽卡横幅原版立绘（4 幅）"
             PcExclusiveCategory.DATING -> {
                 val meta = characterMetaRepository.forDatingId(target.fileId)
                 val partSuffix = Regex("dating\\d+_(\\d+)", RegexOption.IGNORE_CASE)
                     .find(target.fileId)?.groupValues?.getOrNull(1)
-                    ?.let { " · 阶段 $it" }.orEmpty()
+                    ?.let { if (isEn) " · Stage $it" else " · 阶段 $it" }.orEmpty()
                 if (meta != null) {
-                    val charLabel = meta.characterCn.ifBlank { meta.character }
-                    val cosLabel = meta.costumeCn.ifBlank { meta.costume }
-                    "$charLabel · $cosLabel（心契之约$partSuffix）"
+                    val charLabel = if (isEn) meta.character.ifBlank { meta.characterCn } else meta.characterCn.ifBlank { meta.character }
+                    val cosLabel = if (isEn) meta.costume.ifBlank { meta.costumeCn } else meta.costumeCn.ifBlank { meta.costume }
+                    if (isEn) "$charLabel · $cosLabel (Fated Guest$partSuffix)"
+                    else "$charLabel · $cosLabel（心契之约$partSuffix）"
                 } else {
                     val fallback = characterRepository.findBestMatch(target.fileId.substringBeforeLast('_'), emptyList())
                         ?: characterRepository.findBestMatch(target.fileId, emptyList())
                     if (fallback != null) {
                         "${fallback.character} · ${fallback.costume}$partSuffix"
                     } else {
-                        "${target.fileId}（心契之约$partSuffix）"
+                        if (isEn) "${target.fileId} (Fated Guest$partSuffix)"
+                        else "${target.fileId}（心契之约$partSuffix）"
                     }
                 }
             }
@@ -1884,8 +1906,8 @@ class MainViewModel @Inject constructor(
             PcExclusiveCategory.BATTLE -> {
                 val meta = characterMetaRepository.forFileId(target.fileId)
                 val baseName = if (meta != null) {
-                    val charLabel = meta.characterCn.ifBlank { meta.character }
-                    val cosLabel = meta.costumeCn.ifBlank { meta.costume }
+                    val charLabel = if (isEn) meta.character.ifBlank { meta.characterCn } else meta.characterCn.ifBlank { meta.character }
+                    val cosLabel = if (isEn) meta.costume.ifBlank { meta.costumeCn } else meta.costumeCn.ifBlank { meta.costume }
                     "$charLabel · $cosLabel"
                 } else {
                     val fallback = characterRepository.findBestMatch(
@@ -1898,7 +1920,8 @@ class MainViewModel @Inject constructor(
                         target.fileId
                     }
                 }
-                "$baseName（${target.category.label}）"
+                if (isEn) "$baseName (${target.category.localizedLabel(true)})"
+                else "$baseName（${target.category.label}）"
             }
         }
     }
@@ -6044,13 +6067,14 @@ class MainViewModel @Inject constructor(
     /** Toast 统一走 application context：更新可能跑过界面销毁那一刻。 */
     private fun toast(context: Context, text: String) {
         val appCtx = context.applicationContext ?: context
+        val localized = I18n.localizeRuntimeNonNull(text)
         val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
         if (mainLooper != null && Looper.myLooper() != mainLooper) {
             Handler(mainLooper).post {
-                runCatching { Toast.makeText(appCtx, text, Toast.LENGTH_LONG)?.show() }
+                runCatching { Toast.makeText(appCtx, localized, Toast.LENGTH_LONG)?.show() }
             }
         } else {
-            runCatching { Toast.makeText(appCtx, text, Toast.LENGTH_LONG)?.show() }
+            runCatching { Toast.makeText(appCtx, localized, Toast.LENGTH_LONG)?.show() }
         }
     }
 

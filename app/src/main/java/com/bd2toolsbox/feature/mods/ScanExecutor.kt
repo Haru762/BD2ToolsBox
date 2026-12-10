@@ -1,6 +1,7 @@
 package com.bd2toolsbox.feature.mods
 
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.model.BundleCheckResult
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -51,7 +52,7 @@ class ScanExecutor @Inject constructor(
     suspend fun check(outputDir: String, onProgress: (String) -> Unit = {}): ScanCheck {
         if (!access.isAvailable()) return ScanCheck.NotConnected
         val result = access.checkLocalBundles(outputDir, onProgress)
-            ?: return ScanCheck.Failed("读取游戏资源目录失败")
+            ?: return ScanCheck.Failed(I18n.tr("读取游戏资源目录失败", "Failed to read game asset directory"))
         return if (result.needsScanCount == 0) ScanCheck.UpToDate else ScanCheck.NeedsScan(result)
     }
 
@@ -74,7 +75,7 @@ class ScanExecutor @Inject constructor(
                 checkResult = checkResult,
                 onBundleProgress = onProgress
             )
-            return if (success) ScanRun.Finished(scanned, failed) else ScanRun.Failed("建立文件索引失败。")
+            return if (success) ScanRun.Finished(scanned, failed) else ScanRun.Failed(I18n.tr("建立文件索引失败。", "Failed to build bundle index."))
         } finally {
             access.release(connection)
         }

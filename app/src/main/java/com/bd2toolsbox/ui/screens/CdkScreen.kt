@@ -40,6 +40,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.model.CdkItem
 import com.bd2toolsbox.data.model.RedeemRecord
 import com.bd2toolsbox.feature.cdk.BatchRedeemSummary
@@ -59,6 +60,9 @@ import com.bd2toolsbox.ui.components.bouncyPress
 import com.bd2toolsbox.ui.components.liquidGlass
 import com.bd2toolsbox.ui.dialogs.GlassAlertDialog
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
+import com.bd2toolsbox.ui.i18n.isEnUi
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
 import com.bd2toolsbox.ui.theme.AppTheme
 import com.bd2toolsbox.ui.theme.appColorScheme
 import kotlinx.coroutines.CancellationException
@@ -87,7 +91,10 @@ fun CdkScreen(viewModel: CdkViewModel) {
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        if (!silent) toast("兑换失败：${e.message ?: "未知原因"}")
+        if (!silent) {
+            val reason = e.message?.let { I18n.localizeRuntimeNonNull(it) } ?: I18n.tr("未知原因", "Unknown error")
+            toast(I18n.tr("兑换失败：$reason", "Redemption failed: $reason"))
+        }
         null
     }
 
@@ -120,7 +127,9 @@ fun CdkScreen(viewModel: CdkViewModel) {
             if (result.isSuccess) {
                 redeemPending(silent = true)
             } else if (viewModel.ui.value.items != null) {
-                toast("刷新失败：${viewModel.ui.value.error ?: "未知原因"}")
+                val reason = viewModel.ui.value.error?.let { I18n.localizeRuntimeNonNull(it) }
+                    ?: I18n.tr("未知原因", "Unknown error")
+                toast(I18n.tr("刷新失败：$reason", "Refresh failed: $reason"))
             }
         }
     }
@@ -128,7 +137,7 @@ fun CdkScreen(viewModel: CdkViewModel) {
     fun addAccount(): Boolean {
         if (viewModel.ui.value.busy || manualRedeeming) return false
         if (!viewModel.addAccount(newAccount)) {
-            toast("昵称为空，或已经添加过了")
+            toast(I18n.tr("昵称为空，或已经添加过了", "Nickname is empty or already added"))
             return false
         }
         newAccount = ""
@@ -160,15 +169,18 @@ fun CdkScreen(viewModel: CdkViewModel) {
             if (viewModel.ui.value.busy || manualRedeeming) return@launch
             val summary = submit { viewModel.redeemOne(cdk) } ?: return@launch
             if (summary.total == 0) {
-                toast("这个码所有账号都处理完了")
+                toast(I18n.tr("这个码所有账号都处理完了", "Already processed for all bound nicknames"))
             } else {
-                Toast.makeText(
-                    context,
+                val msg = if (I18n.isEn()) {
+                    "${summary.resultLabel()} (${summary.successCount} succeeded, " +
+                        "${summary.alreadyRedeemedCount} already redeemed, ${summary.terminalFailureCount} failed, " +
+                        "${summary.pendingCount} retryable, ${summary.unknownCount} unknown)"
+                } else {
                     summary.resultLabel() + "（成功 ${summary.successCount}、已兑换 " +
                         "${summary.alreadyRedeemedCount}、失败 ${summary.terminalFailureCount}、" +
-                        "待重试 ${summary.pendingCount}、未知 ${summary.unknownCount}）",
-                    Toast.LENGTH_LONG
-                ).show()
+                        "待重试 ${summary.pendingCount}、未知 ${summary.unknownCount}）"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -217,7 +229,7 @@ fun CdkScreen(viewModel: CdkViewModel) {
                     if (copied.isNotEmpty()) {
                         manualInput = if (manualInput.isBlank()) copied else "$manualInput\n$copied"
                     } else {
-                        toast("剪贴板没有可粘贴的文字")
+                        toast(I18n.tr("剪贴板没有可粘贴的文字", "Clipboard is empty"))
                     }
                 },
                 onRedeem = ::redeemManual,
@@ -241,17 +253,17 @@ fun CdkScreen(viewModel: CdkViewModel) {
                         }
                         Text(
                             when {
-                                loadingList -> "正在获取兑换码…"
-                                error != null -> "加载失败：$error"
-                                codes == null -> "尚未获取兑换码"
-                                else -> "当前没有可用的兑换码"
+                                loadingList -> tr("正在获取兑换码…", "Loading coupon codes…")
+                                error != null -> tr("加载失败：${trRuntime(error)}", "Load failed: ${trRuntime(error)}")
+                                codes == null -> tr("尚未获取兑换码", "Coupon codes not loaded yet")
+                                else -> tr("当前没有可用的兑换码", "No active coupon codes available")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             textAlign = TextAlign.Center,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (codes == null && !loadingList) {
-                            LiquidGlassPill(onClick = ::refresh, enabled = !busy) { Text("重试") }
+                            LiquidGlassPill(onClick = ::refresh, enabled = !busy) { Text(tr("重试", "Retry")) }
                         }
                     }
                 }
@@ -260,7 +272,10 @@ fun CdkScreen(viewModel: CdkViewModel) {
             val (expired, active) = codes.partition { it.expired }
             item(key = "coupons-heading") {
                 Text(
-                    "兑换码列表 (${active.size} 可用 / 共 ${codes.size})",
+                    tr(
+                        "兑换码列表 (${active.size} 可用 / 共 ${codes.size})",
+                        "Coupon Codes (${active.size} active / ${codes.size} total)"
+                    ),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 4.dp).semantics { heading() }
@@ -275,7 +290,7 @@ fun CdkScreen(viewModel: CdkViewModel) {
                     redeeming = state.redeemingCode == cdk.code,
                     onCopy = {
                         clipboard.setText(AnnotatedString(cdk.code))
-                        toast("已复制 ${cdk.code}")
+                        toast(I18n.tr("已复制 ${cdk.code}", "Copied ${cdk.code}"))
                     },
                     onRedeem = { redeemOne(cdk) }
                 )
@@ -339,22 +354,27 @@ private fun NicknameCard(
             ) {
                 Icon(Icons.Default.Person, null, Modifier.size(18.dp), tint = scheme.primary)
                 Text(
-                    "游戏昵称",
+                    tr("游戏昵称", "Nickname"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.semantics { heading() }
                 )
                 Text(
-                    if (hasAccounts) "已绑定 ${accounts.size} 个 · 新码自动发邮箱" else "未绑定 · 新码自动发邮箱",
+                    if (hasAccounts) {
+                        tr("已绑定 ${accounts.size} 个 · 新码自动发邮箱", "${accounts.size} bound · Auto-redeem to mailbox")
+                    } else {
+                        tr("未绑定 · 新码自动发邮箱", "None bound · Auto-redeem to mailbox")
+                    },
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val refreshDesc = tr("刷新兑换码", "Refresh coupon codes")
                 IconButton(
                     onClick = onRefresh,
-                    modifier = Modifier.size(34.dp).semantics { contentDescription = "刷新兑换码" },
+                    modifier = Modifier.size(34.dp).semantics { contentDescription = refreshDesc },
                     enabled = !busy
                 ) {
                     if (refreshing) {
@@ -380,7 +400,7 @@ private fun NicknameCard(
                         ) {
                             Icon(Icons.Default.Add, null, Modifier.size(14.dp))
                             Spacer(Modifier.width(2.dp))
-                            Text("添加", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            Text(tr("添加", "Add"), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                     }
                 }
@@ -398,8 +418,8 @@ private fun NicknameCard(
                             .liquidGlass(CircleShape, GlassElevation.Subtle)
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         singleLine = true,
-                        placeholder = "输入游戏内昵称（新码自动发往邮箱）",
-                        accessibilityLabel = "游戏内昵称，新码自动兑换后发往游戏内邮箱"
+                        placeholder = tr("输入游戏内昵称", "Enter in-game nickname"),
+                        accessibilityLabel = tr("游戏内昵称，新码自动兑换后发往游戏内邮箱", "In-game nickname for auto-redeeming new codes to mailbox")
                     )
                     FilledTonalButton(
                         onClick = { if (onAddAccount()) showAddInput = false },
@@ -407,10 +427,10 @@ private fun NicknameCard(
                         enabled = !busy && newAccount.isNotBlank(),
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 12.dp)
-                    ) { Text("添加", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold) }
+                    ) { Text(tr("添加", "Add"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold) }
                     if (hasAccounts) {
                         IconButton(onClick = { showAddInput = false }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Close, "收起昵称输入", Modifier.size(16.dp))
+                            Icon(Icons.Default.Close, tr("收起昵称输入", "Close nickname input"), Modifier.size(16.dp))
                         }
                     }
                 }
@@ -435,7 +455,7 @@ private fun NicknameCard(
                         RedeemProgress()
                     } else {
                         Text(
-                            "一键兑换 ($pendingCount)",
+                            tr("一键兑换 ($pendingCount)", "Redeem All ($pendingCount)"),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -451,7 +471,7 @@ private fun NicknameCard(
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     interactionSource = historyInteractionSource
-                ) { Text("兑换记录", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                ) { Text(tr("兑换记录", "History"), style = MaterialTheme.typography.labelMedium, maxLines = 1) }
             }
         }
     }
@@ -484,7 +504,7 @@ private fun AccountChip(name: String, enabled: Boolean, onRemove: () -> Unit) {
                 contentColor = scheme.onSurfaceVariant
             )
         ) {
-            Icon(Icons.Default.Close, contentDescription = "删除账号 $name", modifier = Modifier.size(15.dp))
+            Icon(Icons.Default.Close, contentDescription = tr("删除账号 $name", "Remove nickname $name"), modifier = Modifier.size(15.dp))
         }
     }
 }
@@ -500,7 +520,11 @@ private fun ManualRedeemCard(
     redeeming: Boolean
 ) {
     val scheme = MaterialTheme.colorScheme
-    val placeholder = if (hasAccounts) "手动输入或粘贴兑换码（支持多码）" else "先在上方绑定昵称即可兑换"
+    val placeholder = if (hasAccounts) {
+        tr("手动输入或粘贴兑换码（支持多码）", "Enter or paste coupon codes (multi-code supported)")
+    } else {
+        tr("先在上方绑定昵称即可兑换", "Bind an in-game nickname above to redeem")
+    }
     CdkCard(cornerRadius = 18.dp, tint = scheme.tertiaryContainer.copy(alpha = 0.18f)) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
@@ -515,9 +539,9 @@ private fun ManualRedeemCard(
                 maxLines = 3,
                 placeholder = placeholder,
                 accessibilityLabel = if (hasAccounts) {
-                    "手动兑换，多个兑换码可用换行、空格或逗号分隔"
+                    tr("手动兑换，多个兑换码可用换行、空格或逗号分隔", "Manual redeem; separate multiple codes with spaces, commas, or newlines")
                 } else {
-                    "手动兑换，$placeholder"
+                    tr("手动兑换，$placeholder", "Manual redeem, $placeholder")
                 }
             )
             if (input.isNotBlank()) {
@@ -526,7 +550,7 @@ private fun ManualRedeemCard(
                     modifier = Modifier.size(28.dp),
                     enabled = !redeeming
                 ) {
-                    Icon(Icons.Default.Close, "清空兑换码", Modifier.size(16.dp))
+                    Icon(Icons.Default.Close, tr("清空兑换码", "Clear coupon input"), Modifier.size(16.dp))
                 }
             }
             TextButton(
@@ -534,7 +558,7 @@ private fun ManualRedeemCard(
                 modifier = Modifier.height(34.dp),
                 enabled = !redeeming,
                 contentPadding = PaddingValues(horizontal = 8.dp)
-            ) { Text("粘贴", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+            ) { Text(tr("粘贴", "Paste"), style = MaterialTheme.typography.labelMedium, maxLines = 1) }
             val redeemEnabled = hasAccounts && input.isNotBlank() && !busy
             val redeemInteractionSource = remember { MutableInteractionSource() }
             Button(
@@ -547,7 +571,7 @@ private fun ManualRedeemCard(
                 interactionSource = redeemInteractionSource
             ) {
                 if (redeeming) RedeemProgress()
-                else Text("兑换", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                else Text(tr("兑换", "Redeem"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -594,6 +618,77 @@ private fun CdkInputField(
     )
 }
 
+private val REWARD_SHORTHAND_RULES: List<Pair<Regex, (MatchResult) -> String>> = listOf(
+    Regex("(\\d+)\\s*[wW万]\\s*") to { m -> "${m.groupValues[1].toInt() * 10}k " },
+    Regex("(\\d+)\\s*抽(?![卡抽])") to { m ->
+        val n = m.groupValues[1]
+        if (n == "1") "1 Draw Ticket" else "$n Draw Tickets"
+    },
+    Regex("(\\d+)\\s*钻(?!石)") to { m -> "${m.groupValues[1]} Free Dia" },
+    Regex("5星招募券\\s*(\\d+)\\s*张?") to { m -> "5★ Recruit Scroll ×${m.groupValues[1]}" },
+    Regex("4星招募券\\s*(\\d+)\\s*张?") to { m -> "4★ Recruit Scroll ×${m.groupValues[1]}" },
+    Regex("(\\d+)\\s*张") to { m -> " ×${m.groupValues[1]}" }
+)
+
+private val REWARD_EN_TERMS: List<Pair<String, String>> = listOf(
+    "（在商品邮箱里）" to " (Product Mailbox)",
+    "(在商品邮箱里)" to " (Product Mailbox)",
+    "咖啡车感谢劵" to "Coffee Truck Ticket",
+    "咖啡车感谢券" to "Coffee Truck Ticket",
+    "一个UR3的毒蛇之手" to "UR III Venomous Touch",
+    "毒蛇之手" to "Venomous Touch",
+    "属性抽抽乐券" to "Property Draw Ticket",
+    "选择抽抽乐券" to "Selective Draw Ticket",
+    "抽抽乐券" to "Draw Ticket",
+    "抽卡券" to "Draw Ticket",
+    "免费钻石" to "Free Dia",
+    "钻石" to "Dia",
+    "女神的眼泪" to "Goddess Tear",
+    "女神之泪" to "Goddess Tear",
+    "古代水晶" to "Ancient Crystal",
+    "炼制水晶" to "Refining Crystal",
+    "精炼水晶" to "Refining Crystal",
+    "炼制粉末" to "Refining Powder",
+    "精炼粉末" to "Refining Powder",
+    "希望粉末" to "Powder of Hope",
+    "血之鸡尾酒" to "Blood Cocktail",
+    "觉醒灵药" to "Awakening Elixir",
+    "刻印墨水" to "Engraving Ink",
+    "黄金线" to "Golden Thread",
+    "装饰币" to "Deco Coins",
+    "+装饰" to " + Deco",
+    "白米饭" to "Cooked Rice",
+    "米饭" to "Cooked Rice",
+    "火炬" to "Torch",
+    "金币" to "Gold",
+    "红史莱姆" to "Red Slime",
+    "蓝史莱姆" to "Blue Slime",
+    "史莱姆" to "Slime",
+    "五星服装随机券" to "5★ Random Costume Ticket",
+    "5星服装随机券" to "5★ Random Costume Ticket",
+    "服装选择券" to "Costume Selective Ticket",
+    "最高级契约书" to "4★/5★ Recruit Scroll",
+    "高级契约书" to "4★ Recruit Scroll",
+    "普通契约书" to "3★ Recruit Scroll",
+    "5星招募券" to "5★ Recruit Scroll",
+    "招募券" to "Recruit Scroll",
+    "契约书" to "Recruit Scroll",
+    "、" to ", ",
+    "，" to ", "
+)
+
+private fun localizeRewardText(reward: String, isEn: Boolean): String {
+    if (!isEn || reward.isBlank()) return reward
+    var out = reward
+    for ((zh, en) in REWARD_EN_TERMS) {
+        if (out.contains(zh)) out = out.replace(zh, en)
+    }
+    for ((regex, transform) in REWARD_SHORTHAND_RULES) {
+        out = regex.replace(out, transform)
+    }
+    return out.replace(Regex("\\s{2,}"), " ").trim()
+}
+
 @Composable
 private fun CdkTicket(
     cdk: CdkItem,
@@ -604,11 +699,17 @@ private fun CdkTicket(
     onCopy: () -> Unit,
     onRedeem: () -> Unit
 ) {
+    val isEn = isEnUi()
     val scheme = MaterialTheme.colorScheme
-    val expiry = if (cdk.endAt <= 0) "长期有效" else "至 ${formatDate(cdk.endAt, "yyyy-MM-dd")}"
+    val expiry = if (cdk.endAt <= 0) {
+        tr("长期有效", "No expiry")
+    } else {
+        tr("至 ${formatDate(cdk.endAt, "yyyy-MM-dd")}", "Until ${formatDate(cdk.endAt, "yyyy-MM-dd")}")
+    }
     val settled = status == CdkCodeStatus.REDEEMED || status == CdkCodeStatus.TERMINAL_FAILURE
     val dimmed = settled || cdk.expired
     val accent = if (dimmed) scheme.surfaceContainerHigh else scheme.primaryContainer
+    val rewardDisplay = localizeRewardText(cdk.reward, isEn)
     CdkCard(cornerRadius = 16.dp, tint = accent.copy(alpha = if (dimmed) 0.1f else 0.24f)) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 9.dp),
@@ -632,15 +733,15 @@ private fun CdkTicket(
                     )
                     when {
                         settled -> CdkSettlementBadge(status)
-                        cdk.expired -> StatusBadge(text = "已过期")
-                        else -> StatusBadge(text = "可用", tone = StatusTone.INFO)
+                        cdk.expired -> StatusBadge(text = tr("已过期", "Expired"))
+                        else -> StatusBadge(text = tr("可用", "Active"), tone = StatusTone.INFO)
                     }
                 }
                 Text(
                     buildAnnotatedString {
-                        if (cdk.reward.isNotBlank()) {
+                        if (rewardDisplay.isNotBlank()) {
                             withStyle(SpanStyle(color = if (dimmed) scheme.onSurfaceVariant else scheme.primary)) {
-                                append(cdk.reward)
+                                append(rewardDisplay)
                             }
                             append(" · ")
                         }
@@ -657,7 +758,7 @@ private fun CdkTicket(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.ContentCopy, "复制 ${cdk.code}", Modifier.size(16.dp))
+                    Icon(Icons.Default.ContentCopy, tr("复制 ${cdk.code}", "Copy ${cdk.code}"), Modifier.size(16.dp))
                 }
                 if (!dimmed && hasAccounts) {
                     val redeemEnabled = !busy
@@ -672,7 +773,7 @@ private fun CdkTicket(
                         interactionSource = redeemInteractionSource
                     ) {
                         if (redeeming) RedeemProgress()
-                        else Text("兑换", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        else Text(tr("兑换", "Redeem"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -696,8 +797,8 @@ private fun CdkSettlementBadge(status: CdkCodeStatus) {
         }
     }
     MaterialTheme(colorScheme = badgeScheme) {
-        if (redeemed) StatusBadge(text = "已兑换", tone = StatusTone.SUCCESS)
-        else StatusBadge(text = "已失效", tone = StatusTone.WARNING)
+        if (redeemed) StatusBadge(text = tr("已兑换", "Redeemed"), tone = StatusTone.SUCCESS)
+        else StatusBadge(text = tr("已失效", "Invalid"), tone = StatusTone.WARNING)
     }
 }
 
@@ -706,7 +807,7 @@ private fun RedeemProgress() {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(14.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
         Text(
-            "兑换中…",
+            tr("兑换中…", "Redeeming…"),
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -721,13 +822,13 @@ private fun formatDate(epochSeconds: Long, pattern: String = "yyyy-MM-dd HH:mm")
 private fun BatchResultDialog(batch: BatchRedeemSummary, onDismiss: () -> Unit) {
     GlassAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("兑换结果") },
+        title = { Text(tr("兑换结果", "Redemption Result")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(batchResultText(batch), style = MaterialTheme.typography.bodyMedium)
                 if (batch.aggregate.successCount > 0) {
                     Text(
-                        "成功的奖励已发往游戏内邮箱，重启游戏后查收。",
+                        tr("成功的奖励已发往游戏内邮箱，重启游戏后查收。", "Redeemed rewards were sent to your in-game mailbox. Restart the game to claim."),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -741,18 +842,19 @@ private fun BatchResultDialog(batch: BatchRedeemSummary, onDismiss: () -> Unit) 
                 }
             }
         },
-        confirmButton = { GlassPrimaryButton(onClick = onDismiss) { Text("好") } }
+        confirmButton = { GlassPrimaryButton(onClick = onDismiss) { Text(tr("好", "OK")) } }
     )
 }
 
 @Composable
 private fun HistoryDialog(history: List<RedeemRecord>, onDismiss: () -> Unit) {
+    val isEn = isEnUi()
     GlassAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("兑换记录") },
+        title = { Text(tr("兑换记录", "Redemption History")) },
         text = {
             if (history.isEmpty()) {
-                Text("还没有成功兑换的记录")
+                Text(tr("还没有成功兑换的记录", "No redeemed coupons yet"))
             } else {
                 LazyColumn(
                     Modifier.heightIn(max = 360.dp),
@@ -766,7 +868,7 @@ private fun HistoryDialog(history: List<RedeemRecord>, onDismiss: () -> Unit) {
                             ) {
                                 Text(record.code, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                                 Text(
-                                    listOf(record.reward, record.userId, formatDate(record.at))
+                                    listOf(localizeRewardText(record.reward, isEn), record.userId, formatDate(record.at))
                                         .filter { it.isNotBlank() }.joinToString(" · "),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -777,6 +879,6 @@ private fun HistoryDialog(history: List<RedeemRecord>, onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmButton = { GlassPrimaryButton(onClick = onDismiss) { Text("关闭") } }
+        confirmButton = { GlassPrimaryButton(onClick = onDismiss) { Text(tr("关闭", "Close")) } }
     )
 }

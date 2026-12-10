@@ -51,9 +51,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.BackupPurge
 import com.bd2toolsbox.core.model.PurgeOutcome
 import com.bd2toolsbox.data.model.ModInfo
+import com.bd2toolsbox.ui.i18n.tr
 
 // 保留旧调用的尾随 lambda（onDismiss）。
 @Composable
@@ -97,11 +99,11 @@ fun BackupManageDialog(
 
     if (result != null) {
         GlassDetailDialog(
-            title = "清空原版备份",
-            subtitle = "清理结果",
+            title = tr("清空原版备份", "Clear Original Backups"),
+            subtitle = tr("清理结果", "Cleanup Result"),
             icon = Icons.Default.Save,
             onDismissRequest = onAcknowledgeResult,
-            actions = { GlassDetailAction("知道了", onAcknowledgeResult) },
+            actions = { GlassDetailAction(tr("知道了", "Got It"), onAcknowledgeResult) },
             body = {
                 GlassDetailPanel {
                     Text(
@@ -117,20 +119,20 @@ fun BackupManageDialog(
     val fingerprint = confirmedFingerprint
     if (fingerprint != null) {
         GlassDetailDialog(
-            title = BackupPurge.DIALOG_TITLE,
-            subtitle = "空间清理",
+            title = BackupPurge.dialogTitle(),
+            subtitle = tr("空间清理", "Storage Cleanup"),
             icon = Icons.Default.Warning,
             tone = GlassDetailTone.Danger,
             onDismissRequest = { confirmedFingerprint = null },
             actions = {
                 GlassDetailAction(
-                    BackupPurge.CANCEL_LABEL,
+                    BackupPurge.cancelLabel(),
                     onClick = { confirmedFingerprint = null },
                     prominent = false,
                 )
                 if (blocker == null) {
                     GlassDetailAction(
-                        BackupPurge.CONFIRM_LABEL,
+                        BackupPurge.confirmLabel(),
                         onClick = {
                             onConfirmClear(fingerprint)
                             confirmedFingerprint = null
@@ -157,34 +159,38 @@ fun BackupManageDialog(
     }
 
     GlassDetailDialog(
-        title = "原版备份",
-        subtitle = "存储管理",
+        title = tr("原版备份", "Original Backups"),
+        subtitle = tr("存储管理", "Storage Management"),
         icon = Icons.Default.Save,
         onDismissRequest = onDismiss,
         actions = {
             if (usage.second > 0) {
                 GlassDetailAction(
-                    "清空备份",
+                    tr("清空备份", "Clear Backups"),
                     onClick = { confirmedFingerprint = currentFingerprint() },
                     tone = GlassDetailTone.Danger,
                     prominent = false,
                 )
             }
-            GlassDetailAction("完成", onDismiss)
+            GlassDetailAction(tr("完成", "Done"), onDismiss)
         },
         body = {
             val colors = MaterialTheme.colorScheme
+            val autoBackupLabel = tr("装入前自动备份", "Auto-backup before installing")
             GlassDetailPanel(tone = GlassDetailTone.Accent) {
-                Text("备份占用", style = MaterialTheme.typography.labelMedium)
+                Text(tr("备份占用", "Backup Usage"), style = MaterialTheme.typography.labelMedium)
                 Text(
                     formatBytes(usage.first),
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
-                GlassDetailPill("${usage.second} 个文件")
+                GlassDetailPill(tr("${usage.second} 个文件", "${usage.second} file(s)"))
                 if (usage.second > 0) {
                     Text(
-                        "清空后，卸载 mod 将改为从官方 CDN 重新下载原版。",
+                        tr(
+                            "清空后，卸载 mod 将改为从官方 CDN 重新下载原版。",
+                            "Once cleared, uninstalling mods will re-download pristine bundles from the official CDN."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -199,9 +205,12 @@ fun BackupManageDialog(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("装入前自动备份", style = MaterialTheme.typography.titleSmall)
+                        Text(autoBackupLabel, style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "卸载时可直接拷回原版，不会预先占用空间。",
+                            tr(
+                                "卸载时可直接拷回原版，不会预先占用空间。",
+                                "Restores pristine bundles locally on uninstall without pre-allocating storage."
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -209,7 +218,7 @@ fun BackupManageDialog(
                     Switch(
                         checked = enabled,
                         onCheckedChange = onToggle,
-                        modifier = Modifier.semantics { contentDescription = "装入前自动备份" },
+                        modifier = Modifier.semantics { contentDescription = autoBackupLabel },
                     )
                 }
             }
@@ -256,32 +265,41 @@ fun ModSourceDirsDialog(
     }
 
     GlassDetailDialog(
-        title = "mod 文件夹",
-        subtitle = "来源管理",
+        title = tr("mod 文件夹", "Mod Folders"),
+        subtitle = tr("来源管理", "Source Management"),
         icon = Icons.Default.FolderOpen,
         onDismissRequest = onDismiss,
         actions = {
-            GlassDetailAction("完成", onDismiss, prominent = false)
-            GlassDetailAction("添加文件夹", onAdd, icon = Icons.Default.Add)
+            GlassDetailAction(tr("完成", "Done"), onDismiss, prominent = false)
+            GlassDetailAction(tr("添加文件夹", "Add Folder"), onAdd, icon = Icons.Default.Add)
         },
         body = {
             val colors = MaterialTheme.colorScheme
             if (dirs.isEmpty()) {
                 GlassDetailPanel(tone = GlassDetailTone.Accent) {
-                    Text("还没有添加文件夹", style = MaterialTheme.typography.titleMedium)
+                    Text(tr("还没有添加文件夹", "No Folders Added Yet"), style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "选择保存 mod 的文件夹，再在系统文件选择器里点「使用此文件夹」。",
+                        tr(
+                            "选择保存 mod 的文件夹，再在系统文件选择器里点「使用此文件夹」。",
+                            "Pick the folder containing your mods and tap \"Use this folder\" in the system picker."
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
                 }
             } else {
                 Text(
-                    "已添加 ${dirs.size} 个文件夹，其中的 mod 会合并显示在同一个列表里。",
+                    tr(
+                        "已添加 ${dirs.size} 个文件夹，其中的 mod 会合并显示在同一个列表里。",
+                        "${dirs.size} folder(s) added. Mods inside are merged into a single library."
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
-                    "移除文件夹只会停止扫描，不会删除手机上的文件。",
+                    tr(
+                        "移除文件夹只会停止扫描，不会删除手机上的文件。",
+                        "Removing a folder only stops scanning it; your local files are untouched."
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -331,24 +349,25 @@ private fun ModSourceDirRow(path: String, count: Int, onRemove: () -> Unit) {
                 }
             }
         }
+        val removeDesc = tr("移除文件夹：$path", "Remove folder: $path")
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             GlassDetailPill(
-                "$count 个 mod",
+                tr("$count 个 mod", "$count mod(s)"),
                 tone = if (count > 0) GlassDetailTone.Accent else GlassDetailTone.Neutral,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
             GlassDetailAction(
-                "移除",
+                tr("移除", "Remove"),
                 onClick = onRemove,
                 icon = Icons.Default.RemoveCircleOutline,
                 prominent = false,
                 modifier = Modifier
                     .align(Alignment.CenterVertically)
-                    .semantics { contentDescription = "移除文件夹：$path" },
+                    .semantics { contentDescription = removeDesc },
             )
         }
     }
@@ -362,15 +381,15 @@ fun LostSourceDirsDialog(
 ) {
     if (dirs.isNullOrEmpty()) return
     GlassDetailDialog(
-        title = "文件夹访问授权已失效",
-        subtitle = "来源授权",
+        title = tr("文件夹访问授权已失效", "Folder Permission Expired"),
+        subtitle = tr("来源授权", "Folder Access"),
         icon = Icons.Default.Warning,
         tone = GlassDetailTone.Danger,
         onDismissRequest = onDismiss,
         actions = {
-            GlassDetailAction("知道了", onDismiss, prominent = false)
+            GlassDetailAction(tr("知道了", "Got It"), onDismiss, prominent = false)
             GlassDetailAction(
-                "重新选择文件夹",
+                tr("重新选择文件夹", "Re-select Folder"),
                 onClick = {
                     onReselect()
                     onDismiss()
@@ -381,7 +400,10 @@ fun LostSourceDirsDialog(
         body = {
             GlassDetailPanel(tone = GlassDetailTone.Danger) {
                 Text(
-                    "这些 mod 文件夹已停止扫描，手机上的文件没有被删除。重新选择对应文件夹即可恢复。",
+                    tr(
+                        "这些 mod 文件夹已停止扫描，手机上的文件没有被删除。重新选择对应文件夹即可恢复。",
+                        "Scanning paused for these folders (your files are safe). Re-select the folders to restore access."
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -417,9 +439,9 @@ private fun dirLabel(uri: Uri): String {
     val rel = raw.substringAfter(':', raw)
     val root = when {
         // "primary" 是系统给内置存储的固定卷名；其余是 SD 卡/U 盘的卷 ID
-        volume == "primary" -> "内部存储"
+        volume == "primary" -> I18n.tr("内部存储", "Internal Storage")
         volume.isEmpty() -> ""
-        else -> "SD 卡($volume)"
+        else -> I18n.tr("SD 卡($volume)", "SD Card ($volume)")
     }
     return listOf(root, rel).filter { it.isNotEmpty() }.joinToString("/")
         .ifEmpty { uri.toString() }

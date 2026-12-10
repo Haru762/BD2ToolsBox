@@ -57,6 +57,9 @@ import com.bd2toolsbox.ui.components.ShizukuWizardSheet
 import com.bd2toolsbox.ui.components.rememberShizukuStepState
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
+import com.bd2toolsbox.ui.i18n.LocalEffectiveLanguage
+import com.bd2toolsbox.ui.i18n.isEnUi
+import com.bd2toolsbox.ui.i18n.tr
 import kotlinx.coroutines.launch
 
 /**
@@ -75,7 +78,8 @@ fun OnboardingScreen(
     onRecheckShizuku: () -> Unit,
     onFinish: () -> Unit
 ) {
-    val pages = remember { onboardingPages() }
+    val lang = LocalEffectiveLanguage.current
+    val pages = remember(lang) { onboardingPages(isEn = lang == com.bd2toolsbox.core.i18n.EffectiveLanguage.EN) }
     val pagerState = rememberPagerState(pageCount = { pages.size })
     val scope = rememberCoroutineScope()
     val currentPage = pagerState.currentPage
@@ -109,12 +113,12 @@ fun OnboardingScreen(
                         .background(colors.primary, CircleShape)
                 )
                 Text(
-                    "使用引导",
+                    tr("使用引导", "Getting Started"),
                     modifier = Modifier.weight(1f).semantics { heading() },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
-                TextButton(onClick = onFinish, colors = navigationColors) { Text("跳过") }
+                TextButton(onClick = onFinish, colors = navigationColors) { Text(tr("跳过", "Skip")) }
             }
 
             HorizontalPager(
@@ -152,7 +156,7 @@ fun OnboardingScreen(
                                 },
                                 colors = navigationColors
                             ) {
-                                Text("上一步", textAlign = TextAlign.Center)
+                                Text(tr("上一步", "Back"), textAlign = TextAlign.Center)
                             }
                         }
                     }
@@ -166,7 +170,7 @@ fun OnboardingScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            if (isLast) "开始使用" else "下一步",
+                            if (isLast) tr("开始使用", "Get Started") else tr("下一步", "Next"),
                             modifier = Modifier.weight(1f, fill = false),
                             textAlign = TextAlign.Center
                         )
@@ -215,12 +219,13 @@ private fun OnboardingProgress(currentPage: Int, pageCount: Int) {
                     .border(1.dp, fill.copy(alpha = 0.62f), CircleShape)
             )
         }
+        val pageDesc = tr("第 ${currentPage + 1} 页，共 $pageCount 页", "Page ${currentPage + 1} of $pageCount")
         Text(
             "${currentPage + 1} / $pageCount",
             modifier = Modifier
                 .padding(start = 4.dp)
                 .clearAndSetSemantics {
-                    contentDescription = "第 ${currentPage + 1} 页，共 $pageCount 页"
+                    contentDescription = pageDesc
                 },
             style = MaterialTheme.typography.labelMedium,
             color = colors.onSurface
@@ -245,7 +250,55 @@ private data class OnboardingPage(
     val withShizukuGuide: Boolean = false
 )
 
-private fun onboardingPages() = listOf(
+private fun onboardingPages(isEn: Boolean = false) = if (isEn) listOf(
+    OnboardingPage(
+        icon = Icons.Default.Extension,
+        title = "Install Mods on Android",
+        body = "Converts PC Brown Dust 2 mods into Android-compatible Unity bundles and applies them to local game cache.",
+        bullets = listOf(
+            "Runs 100% offline on your device — nothing is uploaded",
+            "Only touches local asset cache; restore official bundles anytime"
+        )
+    ),
+    OnboardingPage(
+        icon = Icons.Default.Key,
+        title = "Start Shizuku First",
+        body = "Follow the highlighted step below. Progress updates automatically when you return.",
+        withShizukuGuide = true,
+        note = "You can convert mods without Shizuku, but Shizuku is required to write into the game folder."
+    ),
+    OnboardingPage(
+        icon = Icons.Default.FolderOpen,
+        title = "Add Mod Folders",
+        body = "Use the folder button at the top-left of the home screen to authorize where your mods are stored.",
+        bullets = listOf(
+            "Subfolders and archives are scanned recursively",
+            "Multiple folders are merged into one unified library",
+            "Manage or remove authorized folders anytime from the same menu"
+        ),
+        withFolderAction = true
+    ),
+    OnboardingPage(
+        icon = Icons.Default.PlaylistAddCheck,
+        title = "Pick a Costume & Install",
+        body = "Open any character card, select a costume or variant, and tap Install.",
+        bullets = listOf(
+            "PC source mods convert automatically; pre-converted bundles install directly",
+            "Select multiple costumes in a character sheet to batch-install together"
+        ),
+        note = "Existing local game bundles are reused first; missing baselines are fetched from CDN."
+    ),
+    OnboardingPage(
+        icon = Icons.Default.RestartAlt,
+        title = "Restart the Game",
+        body = "Force-close and relaunch Brown Dust 2 after installing — switching back from background will not reload assets.",
+        bullets = listOf(
+            "Uninstall a single costume from its card, or restore all pristine assets in Settings",
+            "Keep Auto-Backup enabled for instant offline uninstallation"
+        ),
+        note = "You can replay this guide anytime under Settings → Advanced."
+    )
+) else listOf(
     OnboardingPage(
         icon = Icons.Default.Extension,
         title = "把 mod 装进游戏",
@@ -367,7 +420,7 @@ private fun OnboardingStepPage(
                             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "现在就选一个文件夹",
+                                tr("现在就选一个文件夹", "Select a Folder Now"),
                                 modifier = Modifier.weight(1f, fill = false),
                                 textAlign = TextAlign.Center
                             )

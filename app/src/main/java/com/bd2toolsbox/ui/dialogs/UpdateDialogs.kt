@@ -47,9 +47,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.repository.UpdateRepository
 import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
+import com.bd2toolsbox.ui.i18n.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -64,52 +66,55 @@ fun UpdateDialog(
     if (release == null) return
 
     val context = LocalContext.current
-    val installedVersion = remember(context) {
+    val unknownVer = tr("未知", "Unknown")
+    val installedVersion = remember(context, unknownVer) {
         try {
             context.packageManager.getPackageInfo(context.packageName, 0)
-                .versionName?.trim().orEmpty().ifEmpty { "未知" }
+                .versionName?.trim().orEmpty().ifEmpty { unknownVer }
         } catch (_: Exception) {
-            "未知"
+            unknownVer
         }
     }
     val notes = remember(release.notes) { releaseNotesText(release.notes) }
 
     key(release.version) {
         GlassDetailDialog(
-            title = "发现新版本",
-            subtitle = "应用更新",
+            title = tr("发现新版本", "Update Available"),
+            subtitle = tr("应用更新", "App Update"),
             icon = Icons.Default.SystemUpdate,
             onDismissRequest = onDismiss,
             actions = {
-                GlassDetailAction("忽略此版本", onClick = { onIgnore(release.version) }, prominent = false)
-                GlassDetailAction("取消", onDismiss, prominent = false)
-                GlassDetailAction("下载并安装", onClick = { onDownload(release) })
+                GlassDetailAction(tr("忽略此版本", "Skip Version"), onClick = { onIgnore(release.version) }, prominent = false)
+                GlassDetailAction(tr("取消", "Cancel"), onDismiss, prominent = false)
+                GlassDetailAction(tr("下载并安装", "Download & Install"), onClick = { onDownload(release) })
             },
             body = {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    GlassDetailPill("当前 $installedVersion")
-                    GlassDetailPill("新版 ${release.version}", tone = GlassDetailTone.Accent)
+                    GlassDetailPill(tr("当前 $installedVersion", "Current $installedVersion"))
+                    GlassDetailPill(tr("新版 ${release.version}", "New ${release.version}"), tone = GlassDetailTone.Accent)
                     if (release.isPrerelease) {
                         GlassDetailPill("Beta", tone = GlassDetailTone.Success)
                     }
                 }
                 GlassDetailAction(
-                    "在浏览器打开发布页",
+                    tr("在浏览器打开发布页", "Open Release Page in Browser"),
                     onClick = { openReleasePage(context, release.htmlUrl) },
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
                     prominent = false,
                 )
                 GlassDetailPanel {
                     Text(
-                        "更新说明",
+                        tr("更新说明", "Release Notes"),
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.semantics { heading() },
                     )
                     Text(
-                        notes.ifBlank { "这个版本没有写更新说明，可以打开发布页查看。" },
+                        notes.ifBlank {
+                            tr("这个版本没有写更新说明，可以打开发布页查看。", "No release notes provided. Open the release page for details.")
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -127,14 +132,14 @@ fun UpdateReadyDialog(
 ) {
     if (apkName == null) return
     GlassDetailDialog(
-        title = "更新包已就绪",
-        subtitle = "下载完成",
+        title = tr("更新包已就绪", "Update Ready"),
+        subtitle = tr("下载完成", "Download Complete"),
         icon = Icons.Default.CheckCircle,
         tone = GlassDetailTone.Success,
         onDismissRequest = onDismiss,
         actions = {
-            GlassDetailAction("取消", onDismiss, prominent = false)
-            GlassDetailAction("安装", onInstall)
+            GlassDetailAction(tr("取消", "Cancel"), onDismiss, prominent = false)
+            GlassDetailAction(tr("安装", "Install"), onInstall)
         },
         body = {
             GlassDetailPanel {
@@ -144,7 +149,7 @@ fun UpdateReadyDialog(
                 ) {
                     GlassDetailBadge(Icons.AutoMirrored.Filled.InsertDriveFile)
                     Text(
-                        apkName.ifBlank { "APK 安装包" },
+                        apkName.ifBlank { tr("APK 安装包", "APK Package") },
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -157,7 +162,7 @@ fun UpdateReadyDialog(
 private fun openReleasePage(context: Context, url: String) {
     val uri = Uri.parse(url.trim()).normalizeScheme()
     if ((uri.scheme != "https" && uri.scheme != "http") || uri.host.isNullOrBlank()) {
-        Toast.makeText(context, "发布页链接无效", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, I18n.tr("发布页链接无效", "Invalid release page URL"), Toast.LENGTH_SHORT).show()
         return
     }
     try {
@@ -167,9 +172,9 @@ private fun openReleasePage(context: Context, url: String) {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     } catch (_: ActivityNotFoundException) {
-        Toast.makeText(context, "未找到可打开发布页的浏览器", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, I18n.tr("未找到可打开发布页的浏览器", "No browser found to open release page"), Toast.LENGTH_SHORT).show()
     } catch (_: SecurityException) {
-        Toast.makeText(context, "无法打开发布页", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, I18n.tr("无法打开发布页", "Unable to open release page"), Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -184,6 +189,7 @@ fun ImageViewerDialog(
     val hasNext = index < imagePaths.lastIndex
     val colors = MaterialTheme.colorScheme
 
+    val paneLabel = tr("贴图预览", "Texture Preview")
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -201,7 +207,7 @@ fun ImageViewerDialog(
                     .heightIn(max = 760.dp)
                     .fillMaxSize()
                     .pointerInput(Unit) { detectTapGestures { } }
-                    .semantics { paneTitle = "贴图预览" },
+                    .semantics { paneTitle = paneLabel },
                 color = glassPopupContainerColor(),
                 contentColor = colors.onSurface,
             ) {
@@ -215,12 +221,12 @@ fun ImageViewerDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "贴图预览",
+                            paneLabel,
                             modifier = Modifier.weight(1f).semantics { heading() },
                             style = MaterialTheme.typography.titleLarge,
                         )
                         GlassDetailPill("${index + 1} / ${imagePaths.size}", tone = GlassDetailTone.Accent)
-                        ViewerControl(Icons.Default.Close, "关闭", onDismiss)
+                        ViewerControl(Icons.Default.Close, tr("关闭", "Close"), onDismiss)
                     }
                     Box(
                         modifier = Modifier
@@ -231,7 +237,7 @@ fun ImageViewerDialog(
                     ) {
                         ViewerImage(
                             path = imagePaths[index],
-                            actionLabel = if (hasNext) "查看下一张" else "关闭预览",
+                            actionLabel = if (hasNext) tr("查看下一张", "Next texture") else tr("关闭预览", "Close preview"),
                             onClick = { if (hasNext) selectedIndex = index + 1 else onDismiss() },
                         )
                     }
@@ -243,13 +249,13 @@ fun ImageViewerDialog(
                         if (imagePaths.size > 1) {
                             ViewerControl(
                                 Icons.AutoMirrored.Filled.ArrowBack,
-                                "上一张",
+                                tr("上一张", "Previous"),
                                 onClick = { selectedIndex = index - 1 },
                                 enabled = index > 0,
                             )
                         }
                         Text(
-                            if (hasNext) "点按贴图查看下一张" else "点按贴图关闭预览",
+                            if (hasNext) tr("点按贴图查看下一张", "Tap image for next") else tr("点按贴图关闭预览", "Tap image to close"),
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -258,7 +264,7 @@ fun ImageViewerDialog(
                         if (imagePaths.size > 1) {
                             ViewerControl(
                                 Icons.AutoMirrored.Filled.ArrowForward,
-                                "下一张",
+                                tr("下一张", "Next"),
                                 onClick = { selectedIndex = index + 1 },
                                 enabled = hasNext,
                             )
@@ -314,14 +320,15 @@ private fun ViewerImage(
             val bitmap = withContext(Dispatchers.IO) { decodeViewerImage(path, width, height) }
             image = if (bitmap == null) ViewerImageState.Unavailable else ViewerImageState.Ready(bitmap)
         }
+        val loadingDesc = tr("正在加载贴图", "Loading texture")
         when (val state = image) {
             ViewerImageState.Loading -> CircularProgressIndicator(
-                modifier = Modifier.size(28.dp).semantics { contentDescription = "正在加载贴图" },
+                modifier = Modifier.size(28.dp).semantics { contentDescription = loadingDesc },
                 color = Color.White,
                 strokeCap = StrokeCap.Round,
             )
             ViewerImageState.Unavailable -> Text(
-                "无法读取贴图",
+                tr("无法读取贴图", "Unable to load texture"),
                 modifier = Modifier.padding(horizontal = 56.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White,
@@ -329,7 +336,7 @@ private fun ViewerImage(
             )
             is ViewerImageState.Ready -> Image(
                 bitmap = state.bitmap,
-                contentDescription = "贴图",
+                contentDescription = tr("贴图", "Texture"),
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Fit
             )

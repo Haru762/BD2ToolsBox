@@ -57,13 +57,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSheetDragHandle
+import com.bd2toolsbox.ui.i18n.tr
 import rikka.shizuku.Shizuku
 
 private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
-private const val SHIZUKU_DOWNLOAD_URL = "https://shizuku.rikka.app/zh-hans/download/"
+private const val SHIZUKU_DOWNLOAD_URL_ZH = "https://shizuku.rikka.app/zh-hans/download/"
+private const val SHIZUKU_DOWNLOAD_URL_EN = "https://shizuku.rikka.app/download/"
 internal const val SHIZUKU_PERMISSION_REQUEST_CODE = 1001
 
 // The first three states correspond to the active step; READY means all three are done.
@@ -126,10 +129,16 @@ fun rememberShizukuStepState(onBecameReady: (() -> Unit)? = null): State<Shizuku
 }
 
 fun openShizukuDownload(context: Context) {
+    val url = if (I18n.isEn()) SHIZUKU_DOWNLOAD_URL_EN else SHIZUKU_DOWNLOAD_URL_ZH
     runCatching {
-        context.startGuideActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SHIZUKU_DOWNLOAD_URL)))
+        context.startGuideActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }.onFailure {
-        context.shizukuTip("无法打开浏览器，请手动访问 shizuku.rikka.app 下载")
+        context.shizukuTip(
+            I18n.tr(
+                "无法打开浏览器，请手动访问 shizuku.rikka.app 下载",
+                "Unable to open browser. Visit shizuku.rikka.app manually to download."
+            )
+        )
     }
 }
 
@@ -142,17 +151,33 @@ fun openDeveloperWirelessDebugging(context: Context) {
             context.startGuideActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
             context.shizukuTip(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    "向下滑找到「无线调试」，开启后再点「使用配对码配对设备」"
+                    I18n.tr(
+                        "向下滑找到「无线调试」，开启后再点「使用配对码配对设备」",
+                        "Scroll down to \"Wireless debugging\", enable it, then tap \"Pair device with pairing code\"."
+                    )
                 } else {
-                    "此系统没有「无线调试」，请开启「USB 调试」，再按 Shizuku 的电脑启动说明操作"
+                    I18n.tr(
+                        "此系统没有「无线调试」，请开启「USB 调试」，再按 Shizuku 的电脑启动说明操作",
+                        "Wireless debugging requires Android 11+. Enable USB debugging and start Shizuku via PC."
+                    )
                 }
             )
         } else {
             context.startGuideActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
-            context.shizukuTip("请找到「版本号」（或系统版本）连续点击 7 次开启开发者选项，再返回点此按钮")
+            context.shizukuTip(
+                I18n.tr(
+                    "请找到「版本号」（或系统版本）连续点击 7 次开启开发者选项，再返回点此按钮",
+                    "Tap \"Build number\" 7 times to enable Developer options, then return and tap this button."
+                )
+            )
         }
     }.onFailure {
-        context.shizukuTip("无法打开设置，请手动进入「关于手机」或「开发者选项」")
+        context.shizukuTip(
+            I18n.tr(
+                "无法打开设置，请手动进入「关于手机」或「开发者选项」",
+                "Unable to open Settings. Navigate to About phone or Developer options manually."
+            )
+        )
     }
 }
 
@@ -161,7 +186,7 @@ fun openShizukuApp(context: Context) {
         val intent = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
         if (intent != null) context.startGuideActivity(intent) else openShizukuDownload(context)
     }.onFailure {
-        context.shizukuTip("无法打开 Shizuku，请从桌面手动打开")
+        context.shizukuTip(I18n.tr("无法打开 Shizuku，请从桌面手动打开", "Unable to launch Shizuku. Open it from your home screen."))
     }
 }
 
@@ -171,20 +196,35 @@ fun requestShizukuPermissionSafely(
 ) {
     runCatching {
         when {
-            !Shizuku.pingBinder() -> context.shizukuTip("Shizuku 服务尚未启动，请先打开 Shizuku 点「启动」")
+            !Shizuku.pingBinder() -> context.shizukuTip(
+                I18n.tr(
+                    "Shizuku 服务尚未启动，请先打开 Shizuku 点「启动」",
+                    "Shizuku is not running. Open Shizuku and tap \"Start\" first."
+                )
+            )
             Shizuku.isPreV11() -> {
-                context.shizukuTip("Shizuku 版本过旧，请更新后再授权")
+                context.shizukuTip(I18n.tr("Shizuku 版本过旧，请更新后再授权", "Shizuku version is outdated. Please update it first."))
                 openShizukuDownload(context)
             }
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> Unit
             Shizuku.shouldShowRequestPermissionRationale() -> {
-                context.shizukuTip("请在 Shizuku 的「已授权应用」中开启 BD2 ToolsBox")
+                context.shizukuTip(
+                    I18n.tr(
+                        "请在 Shizuku 的「已授权应用」中开启 BD2 ToolsBox",
+                        "Enable BD2 ToolsBox under \"Authorized applications\" in Shizuku."
+                    )
+                )
                 openShizukuApp(context)
             }
             else -> Shizuku.requestPermission(requestCode)
         }
     }.onFailure {
-        context.shizukuTip("未能弹出授权，请打开 Shizuku，在「已授权应用」中开启 BD2 ToolsBox")
+        context.shizukuTip(
+            I18n.tr(
+                "未能弹出授权，请打开 Shizuku，在「已授权应用」中开启 BD2 ToolsBox",
+                "Permission prompt failed. Open Shizuku and enable BD2 ToolsBox under \"Authorized applications\"."
+            )
+        )
     }
 }
 
@@ -199,10 +239,15 @@ private fun Context.shizukuTip(message: String) {
     Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 }
 
-private const val INSTALL_INSTRUCTIONS =
-    "安卓系统保护了游戏目录，需借助免费开源工具 Shizuku 授权写入（免 Root）。"
-private const val AUTHORIZE_INSTRUCTIONS =
-    "Shizuku 服务已在运行！最后一步：给本工具点「始终允许」即可。"
+private fun installInstructionsText(): String = I18n.tr(
+    "安卓系统保护了游戏目录，需借助免费开源工具 Shizuku 授权写入（免 Root）。",
+    "Android restricts access to game folders. Shizuku grants write access without root."
+)
+
+private fun authorizeInstructionsText(): String = I18n.tr(
+    "Shizuku 服务已在运行！最后一步：给本工具点「始终允许」即可。",
+    "Shizuku service is running! Tap \"Allow all the time\" to authorize BD2 ToolsBox."
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -222,23 +267,23 @@ fun ShizukuQuickGuideCard(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ShizukuStepProgress(state)
             when (state) {
-                ShizukuStepState.NOT_INSTALLED -> GuideBody(INSTALL_INSTRUCTIONS)
+                ShizukuStepState.NOT_INSTALLED -> GuideBody(installInstructionsText())
                 ShizukuStepState.NOT_RUNNING -> GuideBody(shizukuStartNote())
-                ShizukuStepState.PERMISSION_NEEDED -> GuideBody(AUTHORIZE_INSTRUCTIONS)
-                ShizukuStepState.READY -> ShizukuReadyBadge("Shizuku 已连接就绪")
+                ShizukuStepState.PERMISSION_NEEDED -> GuideBody(authorizeInstructionsText())
+                ShizukuStepState.READY -> ShizukuReadyBadge(tr("Shizuku 已连接就绪", "Shizuku connected and ready"))
             }
             ShizukuStepActions(state, context)
             if (state == ShizukuStepState.READY && onPrimaryRetry != null) {
                 GlassPrimaryButton(onClick = onPrimaryRetry, modifier = Modifier.fillMaxWidth()) {
-                    Text(primaryRetryLabel ?: "重试")
+                    Text(primaryRetryLabel ?: tr("重试", "Retry"))
                 }
             }
             if (state != ShizukuStepState.READY || onPrimaryRetry == null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (state != ShizukuStepState.READY && onOpenFullWizard != null) {
-                        GuideTextButton("查看详细图文步骤", onOpenFullWizard)
+                        GuideTextButton(tr("查看详细图文步骤", "Step-by-step Setup Guide"), onOpenFullWizard)
                     }
-                    GuideTextButton("重新检测", onRecheck)
+                    GuideTextButton(tr("重新检测", "Re-check"), onRecheck)
                 }
             }
         }
@@ -277,37 +322,51 @@ fun ShizukuWizardSheet(onDismiss: () -> Unit, onReady: () -> Unit = {}) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                "Shizuku 连接向导",
+                tr("Shizuku 连接向导", "Shizuku Setup Wizard"),
                 modifier = Modifier.semantics { heading() },
                 style = MaterialTheme.typography.headlineSmall
             )
             if (state != ShizukuStepState.READY) {
-                GuideBody("跟着当前亮起的一步操作，回到这里会自动更新进度。")
+                GuideBody(
+                    tr(
+                        "跟着当前亮起的一步操作，回到这里会自动更新进度。",
+                        "Follow the highlighted step below. Status updates automatically upon return."
+                    )
+                )
             }
-            WizardStep(ShizukuStepState.NOT_INSTALLED, state, "安装 Shizuku") {
-                GuideBody(INSTALL_INSTRUCTIONS)
-                GuideBody("下载并安装 Shizuku 后返回这里。")
+            WizardStep(ShizukuStepState.NOT_INSTALLED, state, tr("安装 Shizuku", "Install Shizuku")) {
+                GuideBody(installInstructionsText())
+                GuideBody(tr("下载并安装 Shizuku 后返回这里。", "Download and install Shizuku, then return here."))
                 ShizukuStepActions(ShizukuStepState.NOT_INSTALLED, context)
             }
             WizardStep(
                 ShizukuStepState.NOT_RUNNING, state,
-                if (wirelessSupported) "开启无线调试并配对" else "通过电脑启动 Shizuku"
+                if (wirelessSupported) {
+                    tr("开启无线调试并配对", "Enable Wireless Debugging & Pair")
+                } else {
+                    tr("通过电脑启动 Shizuku", "Start Shizuku via PC")
+                }
             ) {
                 GuideBody(shizukuStartNote())
                 if (wirelessSupported) WirelessDebuggingInstructions()
                 ShizukuStepActions(ShizukuStepState.NOT_RUNNING, context)
             }
-            WizardStep(ShizukuStepState.PERMISSION_NEEDED, state, "授权 BD2 ToolsBox") {
-                GuideBody(AUTHORIZE_INSTRUCTIONS)
+            WizardStep(ShizukuStepState.PERMISSION_NEEDED, state, tr("授权 BD2 ToolsBox", "Authorize BD2 ToolsBox")) {
+                GuideBody(authorizeInstructionsText())
                 ShizukuStepActions(ShizukuStepState.PERMISSION_NEEDED, context)
             }
             if (state == ShizukuStepState.READY) {
-                ShizukuReadyBadge("🎉 已全部就绪，现在可以一键装入 Mod 与建立索引了！")
+                ShizukuReadyBadge(
+                    tr(
+                        "🎉 已全部就绪，现在可以一键装入 Mod 与建立索引了！",
+                        "All set! You can now install mods and index game bundles."
+                    )
+                )
                 GlassPrimaryButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                    Text("完成")
+                    Text(tr("完成", "Done"))
                 }
             } else {
-                GuideTextButton("稍后继续", onDismiss, Modifier.align(Alignment.End))
+                GuideTextButton(tr("稍后继续", "Later"), onDismiss, Modifier.align(Alignment.End))
             }
         }
     }
@@ -315,18 +374,36 @@ fun ShizukuWizardSheet(onDismiss: () -> Unit, onReady: () -> Unit = {}) {
 
 private fun shizukuStartNote(): String =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        "未 Root 手机走「无线调试」（需连 Wi-Fi）；已 Root 手机直接打开 Shizuku 点启动即可。"
+        I18n.tr(
+            "未 Root 手机走「无线调试」（需连 Wi-Fi）；已 Root 手机直接打开 Shizuku 点启动即可。",
+            "Non-root devices use Wireless Debugging (Wi-Fi required); rooted devices can tap Start directly in Shizuku."
+        )
     } else {
-        "Android 10 没有无线调试。未 Root 手机请打开 Shizuku，按「通过连接电脑启动」操作；已 Root 手机可直接在 Shizuku 点启动。"
+        I18n.tr(
+            "Android 10 没有无线调试。未 Root 手机请打开 Shizuku，按「通过连接电脑启动」操作；已 Root 手机可直接在 Shizuku 点启动。",
+            "Android 10 lacks Wireless Debugging. Follow Shizuku's ADB-via-PC guide, or tap Start directly if rooted."
+        )
     }
 
 @Composable
 private fun WirelessDebuggingInstructions() {
     val instructions = listOf(
-        "连接 Wi-Fi，打开开发者选项，开启「无线调试」。若还没有开发者选项，在「关于手机」里连续点 7 次「版本号」，再回到这里点一次。",
-        "打开 Shizuku，在「通过无线调试启动」里点「配对」。已经配对过的手机只需开启无线调试，再到 Shizuku 点「启动」。",
-        "回到系统的「无线调试」，点「使用配对码配对设备」。保留配对窗口，下拉通知栏，展开 Shizuku 的通知，点「输入配对码」，填入刚显示的 6 位数字。看不到通知时，先允许 Shizuku 发送通知。",
-        "配对成功后，回到 Shizuku 点「启动」，再切回本工具。"
+        tr(
+            "连接 Wi-Fi，打开开发者选项，开启「无线调试」。若还没有开发者选项，在「关于手机」里连续点 7 次「版本号」，再回到这里点一次。",
+            "Connect to Wi-Fi, open Developer options, and enable Wireless debugging. (Tap Build number 7 times in About phone if Developer options is hidden.)"
+        ),
+        tr(
+            "打开 Shizuku，在「通过无线调试启动」里点「配对」。已经配对过的手机只需开启无线调试，再到 Shizuku 点「启动」。",
+            "Open Shizuku and tap \"Pairing\" under Start via Wireless debugging. If already paired, simply tap \"Start\"."
+        ),
+        tr(
+            "回到系统的「无线调试」，点「使用配对码配对设备」。保留配对窗口，下拉通知栏，展开 Shizuku 的通知，点「输入配对码」，填入刚显示的 6 位数字。看不到通知时，先允许 Shizuku 发送通知。",
+            "In system Wireless debugging, tap \"Pair device with pairing code\", pull down the notification shade, and enter the 6-digit code into Shizuku's notification."
+        ),
+        tr(
+            "配对成功后，回到 Shizuku 点「启动」，再切回本工具。",
+            "Once paired, tap \"Start\" in Shizuku and switch back to BD2 ToolsBox."
+        )
     )
     instructions.forEachIndexed { index, instruction ->
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -347,36 +424,39 @@ private fun ShizukuStepActions(state: ShizukuStepState, context: Context) {
             GlassPrimaryButton(
                 onClick = { openShizukuDownload(context) },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("下载安装 Shizuku", textAlign = TextAlign.Center) }
+            ) { Text(tr("下载安装 Shizuku", "Download Shizuku"), textAlign = TextAlign.Center) }
         }
         ShizukuStepState.NOT_RUNNING -> {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 GlassSecondaryButton(
                     onClick = { openDeveloperWirelessDebugging(context) },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("① 打开开发者选项", textAlign = TextAlign.Center) }
+                ) { Text(tr("① 打开开发者选项", "1. Open Developer Options"), textAlign = TextAlign.Center) }
                 GlassPrimaryButton(
                     onClick = { openShizukuApp(context) },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("② 打开 Shizuku 启动", textAlign = TextAlign.Center) }
+                ) { Text(tr("② 打开 Shizuku 启动", "2. Open Shizuku & Start"), textAlign = TextAlign.Center) }
             }
         }
         ShizukuStepState.PERMISSION_NEEDED -> {
             GlassPrimaryButton(
                 onClick = { requestShizukuPermissionSafely(context) },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("一键弹出授权") }
+            ) { Text(tr("一键弹出授权", "Grant Permission")) }
         }
         ShizukuStepState.READY -> Unit
     }
 }
 
-private val quickStepLabels = listOf("安装", "启动服务", "允许授权")
-
 @Composable
 private fun ShizukuStepProgress(state: ShizukuStepState) {
+    val labels = listOf(
+        tr("安装", "Install"),
+        tr("启动服务", "Start Service"),
+        tr("允许授权", "Authorize")
+    )
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        quickStepLabels.forEachIndexed { index, label ->
+        labels.forEachIndexed { index, label ->
             if (index > 0) {
                 Text(
                     "→",
@@ -431,9 +511,9 @@ private fun WizardStep(
 private fun Modifier.stepSemantics(index: Int, state: ShizukuStepState) =
     semantics(mergeDescendants = true) {
         stateDescription = when {
-            index < state.ordinal -> "已完成"
-            index == state.ordinal -> "当前步骤"
-            else -> "尚未完成"
+            index < state.ordinal -> I18n.tr("已完成", "Completed")
+            index == state.ordinal -> I18n.tr("当前步骤", "Current step")
+            else -> I18n.tr("尚未完成", "Pending")
         }
     }
 

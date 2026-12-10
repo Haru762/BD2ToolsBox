@@ -1,5 +1,7 @@
 package com.bd2toolsbox.core.model
 
+import com.bd2toolsbox.core.i18n.I18n
+
 /**
  * 缓存清理结果的**用户可见文案**（T29）。
  *
@@ -18,22 +20,29 @@ object CachePurge {
      */
     fun resultText(outcome: PurgeOutcome, humanBytes: String, what: String): String = when {
         outcome.attempted == 0 && outcome.remainingCount == 0 && outcome.remainingBytes <= 0L ->
-            "没有需要清理的$what。"
+            I18n.tr("没有需要清理的$what。", "No $what to clear.")
 
         outcome.failed == 0 && outcome.remainingCount == 0 && outcome.remainingBytes <= 0L ->
-            "已清理$what（${outcome.deleted} 项）。"
+            I18n.tr("已清理$what（${outcome.deleted} 项）。", "Cleared $what (${outcome.deleted} item(s)).")
 
         // 全失败：**必须**把实际占用说出来，不能显示成 0
         outcome.deleted == 0 ->
-            "${what}清理失败：${outcome.attempted} 项均未删除，仍占用 $humanBytes。" +
-                "请检查存储权限后重试。"
+            I18n.tr(
+                "${what}清理失败：${outcome.attempted} 项均未删除，仍占用 $humanBytes。请检查存储权限后重试。",
+                "Failed to clear $what: none of the ${outcome.attempted} item(s) were deleted ($humanBytes remaining). Check storage permissions and retry."
+            )
 
         outcome.remainingCount == 0 && outcome.remainingBytes > 0L ->
-            "部分成功：已删除 ${outcome.deleted} 项，但仍有残留文件占用 $humanBytes。"
+            I18n.tr(
+                "部分成功：已删除 ${outcome.deleted} 项，但仍有残留文件占用 $humanBytes。",
+                "Partially cleared: ${outcome.deleted} deleted, but residual files still occupy $humanBytes."
+            )
 
         else ->
-            "部分成功：已删除 ${outcome.deleted} 项，${outcome.failed} 项未删除，" +
-                "仍剩 ${outcome.remainingCount} 项（$humanBytes）。"
+            I18n.tr(
+                "部分成功：已删除 ${outcome.deleted} 项，${outcome.failed} 项未删除，仍剩 ${outcome.remainingCount} 项（$humanBytes）。",
+                "Partially cleared: ${outcome.deleted} deleted, ${outcome.failed} failed, ${outcome.remainingCount} remaining ($humanBytes)."
+            )
     }
 
     /** 清理是否算「完成了」——界面据此决定要不要让用户点「知道了」。 */

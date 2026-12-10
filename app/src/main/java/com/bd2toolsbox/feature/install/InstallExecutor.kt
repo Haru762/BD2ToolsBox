@@ -3,6 +3,7 @@ package com.bd2toolsbox.feature.install
 import android.util.Log
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
 import com.bd2toolsbox.core.fileaccess.TargetWritePreflight
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.model.OperationId
@@ -59,7 +60,10 @@ class InstallExecutor @Inject constructor(
                     val first = skippedUnwritableTargets.first()
                     val label = first.recoveryFacts?.ledgerUpserts?.firstOrNull()?.modName
                         ?.takeIf { it.isNotBlank() } ?: first.bundleName
-                    val message = "游戏内尚未缓存「$label」的原版资源，无线/ADB 模式无法新建未下载目录；请先打开游戏查看对应角色（或在游戏设置中下载完整资源）后再试"
+                    val message = I18n.tr(
+                        "游戏内尚未缓存「$label」的原版资源，无线/ADB 模式无法新建未下载目录；请先打开游戏查看对应角色（或在游戏设置中下载完整资源）后再试",
+                        "Pristine game asset for \"$label\" has not been downloaded yet, and wireless/ADB Shizuku cannot create missing bundle folders. View the character in-game (or download full game assets) first."
+                    )
                     val error = OperationError(OperationErrorKind.IO, message, target = first.bundleName)
                     return MoveExecutionResult(ConvertedSubmitResult(false, error, message, false))
                 }
@@ -81,10 +85,15 @@ class InstallExecutor @Inject constructor(
                     val message = buildString {
                         append(submitted.message)
                         if (skippedUnwritableTargets.isNotEmpty()) {
-                            append("（另有 ${skippedUnwritableTargets.size} 个游戏内尚未缓存的资源已自动跳过）")
+                            append(
+                                I18n.tr(
+                                    "（另有 ${skippedUnwritableTargets.size} 个游戏内尚未缓存的资源已自动跳过）",
+                                    " (${skippedUnwritableTargets.size} undownloaded game asset(s) skipped)"
+                                )
+                            )
                         }
                         if (warnings.isNotEmpty()) {
-                            append("\n部分源文件已变化或无法清理，已保留：\n")
+                            append(I18n.tr("\n部分源文件已变化或无法清理，已保留：\n", "\nSome source files changed or could not be cleaned up and were retained:\n"))
                             append(warnings.joinToString("\n"))
                         }
                     }

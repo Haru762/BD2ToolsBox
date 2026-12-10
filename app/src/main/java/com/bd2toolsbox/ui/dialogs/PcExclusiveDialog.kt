@@ -89,6 +89,9 @@ import com.bd2toolsbox.ui.components.LiquidGlassCard
 import com.bd2toolsbox.ui.components.bouncyPress
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.components.glassSheetRim
+import com.bd2toolsbox.ui.i18n.isEnUi
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -108,13 +111,13 @@ fun PcExclusiveDialog(
     when (state) {
         PcExclusivePlanState.Hidden -> Unit
         is PcExclusivePlanState.Loading -> PcExclusiveStatusDialog(
-            title = "官方 PC 独占资源",
-            message = state.message,
+            title = tr("官方 PC 独占资源", "Official PC Exclusive Assets"),
+            message = trRuntime(state.message),
             onDismiss = onDismiss,
         )
         is PcExclusivePlanState.Failed -> PcExclusiveStatusDialog(
-            title = "获取 PC 独占目录失败",
-            message = state.error,
+            title = tr("获取 PC 独占目录失败", "Failed to Fetch PC Catalog"),
+            message = trRuntime(state.error),
             onDismiss = onDismiss,
             onRetry = onRetry,
         )
@@ -168,24 +171,26 @@ private fun PcExclusiveStatusDialog(
         },
         confirmButton = {
             if (onRetry == null) {
-                GlassSecondaryButton(onClick = onDismiss) { Text("取消") }
+                GlassSecondaryButton(onClick = onDismiss) { Text(tr("取消", "Cancel")) }
             } else {
-                GlassPrimaryButton(onClick = onRetry) { Text("重试") }
+                GlassPrimaryButton(onClick = onRetry) { Text(tr("重试", "Retry")) }
             }
         },
         dismissButton = if (onRetry != null) {
-            { GlassSecondaryButton(onClick = onDismiss) { Text("关闭") } }
+            { GlassSecondaryButton(onClick = onDismiss) { Text(tr("关闭", "Close")) } }
         } else null,
     )
 }
 
-private enum class PcExclusiveFilter(val label: String) {
-    ALL("全部"),
-    STANDING("待机立绘"),
-    SKILL("大招演出"),
-    DATING("心契插画"),
-    GACHA("抽卡横幅"),
-    FOG("去迷雾");
+private enum class PcExclusiveFilter(val label: String, val labelEn: String) {
+    ALL("全部", "All"),
+    STANDING("待机立绘", "Standing"),
+    SKILL("大招演出", "Skill Cutscene"),
+    DATING("心契插画", "Fated Guest"),
+    GACHA("抽卡横幅", "Gacha Banner"),
+    FOG("去迷雾", "Decensor Fog");
+
+    fun localizedLabel(isEn: Boolean): String = if (isEn) labelEn else label
 
     companion object {
         fun forCategory(category: PcExclusiveCategory): PcExclusiveFilter = when (category) {
@@ -288,13 +293,19 @@ private fun PcExclusiveSheet(
                                         degraded = state.degraded,
                                     )
                                     Text(
-                                        "本地可复用 ${state.locallyCachedCount} 项 · 预计下载 ${formatBytes(state.estimatedDownloadBytes)}",
+                                        tr(
+                                            "本地可复用 ${state.locallyCachedCount} 项 · 预计下载 ${formatBytes(state.estimatedDownloadBytes)}",
+                                            "${state.locallyCachedCount} locally cached · Est. download ${formatBytes(state.estimatedDownloadBytes)}"
+                                        ),
                                         color = colors.onSurfaceVariant,
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                     if (state.missingInGameTargets.isNotEmpty()) {
                                         Text(
-                                            "无线/ADB 模式下已自动跳过 ${state.missingInGameTargets.size} 项游戏尚未下载的资源（可在游戏设置内下载完整资源包后再应用）",
+                                            tr(
+                                                "无线/ADB 模式下已自动跳过 ${state.missingInGameTargets.size} 项游戏尚未下载的资源（可在游戏设置内下载完整资源包后再应用）",
+                                                "Skipped ${state.missingInGameTargets.size} asset(s) not yet downloaded by the game in ADB mode (download Full Voice/Asset Pack in game settings first)"
+                                            ),
                                             color = colors.onSurfaceVariant,
                                             style = MaterialTheme.typography.bodySmall,
                                         )
@@ -320,9 +331,9 @@ private fun PcExclusiveSheet(
                                 item(key = "empty") {
                                     Text(
                                         if (filter == PcExclusiveFilter.FOG && !state.includeCensorCloud) {
-                                            "已关闭全局去迷雾"
+                                            tr("已关闭全局去迷雾", "Global fog removal is disabled")
                                         } else {
-                                            "此分类暂无资源"
+                                            tr("此分类暂无资源", "No assets in this category")
                                         },
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                                         color = colors.onSurfaceVariant,
@@ -381,7 +392,7 @@ private fun PcExclusiveHeader(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                "官方 PC 独占与反和谐",
+                tr("官方 PC 独占与反和谐", "Official PC Exclusive & Uncensored"),
                 modifier = Modifier.semantics { heading() },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
@@ -390,10 +401,10 @@ private fun PcExclusiveHeader(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                PcExclusivePill("目录 ${state.version}")
+                PcExclusivePill(tr("目录 ${state.version}", "Catalog ${state.version}"))
                 if (state.degraded) {
                     PcExclusivePill(
-                        label = "离线缓存",
+                        label = tr("离线缓存", "Offline Cache"),
                         tint = colors.errorContainer,
                         contentColor = colors.onErrorContainer,
                     )
@@ -407,7 +418,7 @@ private fun PcExclusiveHeader(
         ) {
             Icon(
                 Icons.Default.Refresh,
-                contentDescription = "重新拉取目录",
+                contentDescription = tr("重新拉取目录", "Refresh catalog"),
                 tint = colors.onSurfaceVariant,
             )
         }
@@ -418,7 +429,7 @@ private fun PcExclusiveHeader(
         ) {
             Icon(
                 Icons.Default.Close,
-                contentDescription = "关闭 PC 独占资源",
+                contentDescription = tr("关闭 PC 独占资源", "Close PC exclusive assets"),
                 tint = colors.onSurfaceVariant,
             )
         }
@@ -443,12 +454,12 @@ private fun PcExclusiveOverview(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val tile = Modifier.weight(1f).fillMaxRowHeight()
-            PcExclusiveMetric("可装入", "$availableCount", Icons.Default.Download, colors.primary, tile)
-            PcExclusiveMetric("已生效", "$installedCount", Icons.Default.CheckCircle, colors.tertiary, tile)
-            PcExclusiveMetric("受保护", "$protectedCount", Icons.Default.Shield, colors.secondary, tile)
+            PcExclusiveMetric(tr("可装入", "Ready"), "$availableCount", Icons.Default.Download, colors.primary, tile)
+            PcExclusiveMetric(tr("已生效", "Active"), "$installedCount", Icons.Default.CheckCircle, colors.tertiary, tile)
+            PcExclusiveMetric(tr("受保护", "Protected"), "$protectedCount", Icons.Default.Shield, colors.secondary, tile)
             PcExclusiveMetric(
-                label = "异常",
-                value = if (degraded) "离线" else "无",
+                label = tr("异常", "Issues"),
+                value = if (degraded) tr("离线", "Offline") else tr("无", "None"),
                 icon = Icons.Default.Error,
                 accent = if (degraded) colors.error else colors.onSurfaceVariant,
                 modifier = tile,
@@ -503,19 +514,19 @@ private fun PcExclusiveOptions(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PcExclusiveSwitchRow(
             icon = Icons.Default.CloudOff,
-            title = "移除全局圣光与白雾",
-            subtitle = "开启后，应用时移除角色与互动场景中的遮挡。",
+            title = tr("移除全局圣光与白雾", "Remove Global Censor Light & Fog"),
+            subtitle = tr("开启后，应用时移除角色与互动场景中的遮挡。", "Removes censor clouds and glare across character and interaction scenes."),
             checked = includeCensorCloud,
             onCheckedChange = onToggleCensorCloud,
         )
         if (conflictCount > 0) {
             PcExclusiveSwitchRow(
                 icon = Icons.Default.Shield,
-                title = "保留已装第三方 Mod",
+                title = tr("保留已装第三方 Mod", "Protect Installed Custom Mods"),
                 subtitle = if (skipModdedBundles) {
-                    "跳过 $conflictCount 项冲突资源，保留现有 Mod。"
+                    tr("跳过 $conflictCount 项冲突资源，保留现有 Mod。", "Skips $conflictCount conflicting bundle(s) to preserve your active mods.")
                 } else {
-                    "应用时，官方资源将覆盖 $conflictCount 项冲突的 Mod 资源包。"
+                    tr("应用时，官方资源将覆盖 $conflictCount 项冲突的 Mod 资源包。", "Official assets will overwrite $conflictCount conflicting custom mod bundle(s).")
                 },
                 subtitleColor = if (skipModdedBundles) colors.onSurfaceVariant else colors.error,
                 checked = skipModdedBundles,
@@ -586,16 +597,17 @@ private fun PcExclusiveFilters(
         selectedContainerColor = dialogPanelContainerColor(colors.primaryContainer).copy(alpha = 0.52f),
         selectedLabelColor = colors.onPrimaryContainer,
     )
+    val isEn = isEnUi()
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                "资源预览",
+                tr("资源预览", "Asset Preview"),
                 modifier = Modifier.semantics { heading() },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "分类仅筛选预览，不改变应用范围。",
+                tr("分类仅筛选预览，不改变应用范围。", "Category chips filter the preview list only without changing apply scope."),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
@@ -613,7 +625,7 @@ private fun PcExclusiveFilters(
                 FilterChip(
                     selected = filter == selected,
                     onClick = { onSelect(filter) },
-                    label = { Text("${filter.label} $count") },
+                    label = { Text("${filter.localizedLabel(isEn)} $count") },
                     modifier = Modifier.bouncyPress(interactionSource, pressedScale = 0.95f),
                     shape = CircleShape,
                     colors = chipColors,
@@ -628,12 +640,13 @@ private fun PcExclusiveFilters(
 @Composable
 private fun PcExclusiveTargetRow(item: PcExclusiveTarget, characterName: String?, skippedByConflict: Boolean) {
     val colors = MaterialTheme.colorScheme
+    val isEn = isEnUi()
     val category = PcExclusiveFilter.forCategory(item.category)
     val (statusLabel, statusContainer, statusContent) = when {
-        item.requiresGameDownload -> Triple("游戏未下载", colors.surfaceContainerHighest, colors.onSurfaceVariant)
-        skippedByConflict -> Triple("保留 Mod", colors.secondaryContainer, colors.onSecondaryContainer)
-        item.isInstalled -> Triple("已生效", colors.tertiaryContainer, colors.onTertiaryContainer)
-        item.isLocallyCached -> Triple("本地复用", colors.primaryContainer, colors.onPrimaryContainer)
+        item.requiresGameDownload -> Triple(tr("游戏未下载", "Not Downloaded in Game"), colors.surfaceContainerHighest, colors.onSurfaceVariant)
+        skippedByConflict -> Triple(tr("保留 Mod", "Mod Protected"), colors.secondaryContainer, colors.onSecondaryContainer)
+        item.isInstalled -> Triple(tr("已生效", "Active"), colors.tertiaryContainer, colors.onTertiaryContainer)
+        item.isLocallyCached -> Triple(tr("本地复用", "Cached"), colors.primaryContainer, colors.onPrimaryContainer)
         else -> Triple(formatBytes(item.sizeBytes), Color.Unspecified, colors.onSurfaceVariant)
     }
 
@@ -652,7 +665,7 @@ private fun PcExclusiveTargetRow(item: PcExclusiveTarget, characterName: String?
             PcExclusiveTargetAvatar(item.category, characterName)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    item.displayTitle,
+                    trRuntime(item.displayTitle),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
@@ -663,7 +676,7 @@ private fun PcExclusiveTargetRow(item: PcExclusiveTarget, characterName: String?
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(category.label, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    Text(category.localizedLabel(isEn), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     PcExclusivePill(
                         label = statusLabel,
                         tint = statusContainer,
@@ -671,8 +684,9 @@ private fun PcExclusiveTargetRow(item: PcExclusiveTarget, characterName: String?
                     )
                 }
                 if (item.conflictingModNames.isNotEmpty()) {
+                    val separator = if (isEn) ", " else "、"
                     Text(
-                        "已装：${item.conflictingModNames.joinToString("、")}",
+                        tr("已装：${item.conflictingModNames.joinToString("、")}", "Active: ${item.conflictingModNames.joinToString(separator)}"),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                         maxLines = 2,
@@ -760,7 +774,7 @@ private fun PcExclusiveActions(
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     contentPadding = buttonPadding,
                 ) {
-                    Text(if (canRestore) "还原原版" else "取消", textAlign = TextAlign.Center)
+                    Text(if (canRestore) tr("还原原版", "Restore Mobile") else tr("取消", "Cancel"), textAlign = TextAlign.Center)
                 }
                 GlassPrimaryButton(
                     onClick = onInstall,
@@ -768,7 +782,7 @@ private fun PcExclusiveActions(
                     modifier = Modifier.weight(1.65f).heightIn(min = 48.dp),
                     contentPadding = buttonPadding,
                 ) {
-                    Text("一键应用 ($effectiveCount)", textAlign = TextAlign.Center)
+                    Text(tr("一键应用 ($effectiveCount)", "Apply All ($effectiveCount)"), textAlign = TextAlign.Center)
                 }
             }
         }

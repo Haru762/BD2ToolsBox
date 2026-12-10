@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.model.BundleScanState
 import com.bd2toolsbox.data.model.JobStatus
 import com.bd2toolsbox.data.model.ModInfo
@@ -102,6 +104,9 @@ import com.bd2toolsbox.ui.components.TaskProgressPanel
 import com.bd2toolsbox.ui.components.WallpaperBackdrop
 import com.bd2toolsbox.ui.components.liquidGlass
 import com.bd2toolsbox.ui.dialogs.*
+import com.bd2toolsbox.ui.i18n.LocalEffectiveLanguage
+import com.bd2toolsbox.ui.i18n.isEnUi
+import com.bd2toolsbox.ui.i18n.tr
 import com.bd2toolsbox.ui.screens.CdkScreen
 import com.bd2toolsbox.ui.screens.CharacterFilter
 import com.bd2toolsbox.ui.screens.CharacterScreen
@@ -154,10 +159,17 @@ fun AppRoot(
         }
     }
 
-    // 取色开关、配色预设、壁纸都会让整个主题重组，所以在这一层收集
+    // 取色开关、配色预设、壁纸与界面语言都会让整个树重组，所以在这一层收集
     val dynamicColor by viewModel.dynamicColor.collectAsStateWithLifecycle()
     val appTheme by viewModel.appTheme.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val appLanguage by viewModel.appLanguage.collectAsStateWithLifecycle()
+    val sysConfig = LocalConfiguration.current
+    val effectiveLanguage = remember(appLanguage, sysConfig) {
+        I18n.updateSystemLocale(sysConfig.locales[0])
+        I18n.setUserLanguage(appLanguage)
+        I18n.effective()
+    }
     val wallpaperUri by viewModel.wallpaperUri.collectAsStateWithLifecycle()
     val wallpaperScrim by viewModel.wallpaperScrim.collectAsStateWithLifecycle()
 
@@ -170,6 +182,7 @@ fun AppRoot(
         val modalBlurState = remember { ModalBlurState() }
         CompositionLocalProvider(
             LocalModalBlurState provides modalBlurState,
+            LocalEffectiveLanguage provides effectiveLanguage,
             content = {
                 var uninstallConfirmationTarget by remember { mutableStateOf<String?>(null) }
                 var removeModTarget by remember { mutableStateOf<ModInfo?>(null) }
@@ -189,14 +202,17 @@ fun AppRoot(
                                 // 用户只看到「点了没反应」，会以为选目录失败了。
                                 if (!added) Toast.makeText(
                                     context,
-                                    "这个目录已经在列表里（或已被上层目录覆盖）",
+                                    I18n.tr(
+                                        "这个目录已经在列表里（或已被上层目录覆盖）",
+                                        "This folder is already added (or covered by a parent folder)"
+                                    ),
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
                             // T62：媒体隔离标记没建成时如实告知（混合用途根被拒、
                             // 只读授权、provider 改写文件名等）。成功与「已存在」不出声。
                             viewModel.mediaExclusionNotice.value?.let { notice ->
-                                Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, I18n.localizeRuntimeNonNull(notice), Toast.LENGTH_LONG).show()
                                 viewModel.clearMediaExclusionNotice()
                             }
                         }
@@ -523,10 +539,13 @@ fun AppRoot(
                                     val hiddenTaskTitle = when {
                                         bundleScanHidden && scan != null ->
                                             if (scan.totalCount > 0 && scan.currentIndex >= 0) {
-                                                "正在建立文件索引 (${scan.currentIndex + 1}/${scan.totalCount})"
-                                            } else "正在建立文件索引"
-                                        prepackHidden && prepackProgress != null -> "预解包进行中"
-                                        previewHidden && previewState is PreviewState.Preparing -> "预览准备中"
+                                                tr(
+                                                    "正在建立文件索引 (${scan.currentIndex + 1}/${scan.totalCount})",
+                                                    "Indexing game bundles (${scan.currentIndex + 1}/${scan.totalCount})"
+                                                )
+                                            } else tr("正在建立文件索引", "Indexing game bundles")
+                                        prepackHidden && prepackProgress != null -> tr("预解包进行中", "Pre-unpacking in progress")
+                                        previewHidden && previewState is PreviewState.Preparing -> tr("预览准备中", "Preparing preview")
                                         else -> null
                                     }
                                     if (hiddenTaskTitle != null) {
@@ -534,7 +553,10 @@ fun AppRoot(
                                             title = hiddenTaskTitle,
                                             modifier = Modifier
                                                 .padding(horizontal = 12.dp, vertical = 4.dp)
-                                                .clickable(onClickLabel = "后台任务中心", onClick = viewModel::openTaskCenter),
+                                                .clickable(
+                                                    onClickLabel = tr("后台任务中心", "Background Task Center"),
+                                                    onClick = viewModel::openTaskCenter
+                                                ),
                                             collapsed = true,
                                             onToggleCollapse = viewModel::openTaskCenter
                                         )
@@ -564,7 +586,7 @@ fun AppRoot(
                     val cacheEpoch by viewModel.variantCacheEpoch.collectAsStateWithLifecycle()
                     val variantAliases by viewModel.variantAliases.collectAsStateWithLifecycle()
                     val customVariantTags by viewModel.customVariantTags.collectAsStateWithLifecycle()
-                    val skins = remember(name, allMods, variantAliases) {
+                    val skins = remember(name, allMods, variantAliases, effectiveLanguage) {
                         buildSkinEntries(name, allMods, variantAliases)
                     }
                     val fastCachedUris = remember(name, skins, cacheEpoch) {
@@ -773,7 +795,10 @@ fun AppRoot(
                                 )
                                 Toast.makeText(
                                     context,
-                                    "备份内容刚刚发生变化，请重新确认清空",
+                                    I18n.tr(
+                                        "备份内容刚刚发生变化，请重新确认清空",
+                                        "Backups changed just now. Please confirm clearing again."
+                                    ),
                                     Toast.LENGTH_SHORT
                                 ).show()
                             } else {
@@ -877,7 +902,7 @@ fun AppRoot(
                     mod = deleteFolderTarget,
                     onConfirm = { mod ->
                         viewModel.deleteModFolder(context, mod) { _, msg ->
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, I18n.localizeRuntimeNonNull(msg), Toast.LENGTH_SHORT).show()
                         }
                         deleteFolderTarget = null
                     },
@@ -994,7 +1019,7 @@ private fun PageTopBar(
             maxWidth >= 340.dp * fontScale
         TopBarRow {
             Text(
-                "兑换码",
+                tr("兑换码", "Redeem Codes"),
                 modifier = Modifier.padding(start = 8.dp, end = 8.dp),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
@@ -1002,7 +1027,7 @@ private fun PageTopBar(
             )
             if (showAutoLabel) {
                 LiquidGlassPill(contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
-                    Text("自动兑换", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    Text(tr("自动兑换", "Auto Redeem"), style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
             }
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
@@ -1028,7 +1053,7 @@ private fun ModFolderMenu(
     Box {
         ToolbarButton(
             icon = Icons.Default.FolderOpen,
-            label = "mod 文件夹",
+            label = tr("mod 文件夹", "Mod Folders"),
             active = expanded,
             onClick = { if (hasDirectories || hasUnverified) expanded = true else onAdd() }
         )
@@ -1040,25 +1065,25 @@ private fun ModFolderMenu(
         }
         LiquidGlassDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
-                text = { Text("添加 Mod 文件夹") },
+                text = { Text(tr("添加 Mod 文件夹", "Add Mod Folder")) },
                 leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
                 onClick = { expanded = false; onAdd() }
             )
             if (hasDirectories) {
                 DropdownMenuItem(
-                    text = { Text("管理文件夹（$directoryCount）") },
+                    text = { Text(tr("管理文件夹（$directoryCount）", "Manage Folders ($directoryCount)")) },
                     leadingIcon = { Icon(Icons.Default.Tune, null) },
                     onClick = { expanded = false; onManage() }
                 )
                 DropdownMenuItem(
-                    text = { Text("重新扫描目录") },
+                    text = { Text(tr("重新扫描目录", "Rescan Folders")) },
                     leadingIcon = { Icon(Icons.Default.Refresh, null) },
                     onClick = { expanded = false; onRescan() }
                 )
             }
             if (hasUnverified) {
                 DropdownMenuItem(
-                    text = { Text("重试联网校验（$unverifiedCount）") },
+                    text = { Text(tr("重试联网校验（$unverifiedCount）", "Retry Online Validation ($unverifiedCount)")) },
                     leadingIcon = { Icon(Icons.Default.WifiOff, null) },
                     onClick = { expanded = false; onRetryValidation() }
                 )
@@ -1102,7 +1127,7 @@ private fun ModsTopBar(
                 )
                 ToolbarButton(
                     icon = if (searchActive) Icons.Default.Close else Icons.Default.Search,
-                    label = if (searchActive) "收起搜索" else "搜索",
+                    label = if (searchActive) tr("收起搜索", "Close Search") else tr("搜索", "Search"),
                     active = searchActive,
                     onClick = { viewModel.setSearchActive(!searchActive) }
                 )
@@ -1128,7 +1153,11 @@ private fun ModsTopBar(
             if (searchActive) {
                 ModSearchField(
                     query = searchQuery,
-                    placeholder = if (byCharacter) "搜索角色名或皮肤" else "搜索 Mod 名称、角色或皮肤",
+                    placeholder = if (byCharacter) {
+                        tr("搜索角色名或皮肤", "Search character or costume")
+                    } else {
+                        tr("搜索 Mod 名称、角色或皮肤", "Search mod name, character, or costume")
+                    },
                     onQueryChange = viewModel::onSearchQueryChanged,
                     modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 8.dp)
                 )
@@ -1143,7 +1172,7 @@ private fun PcExclusiveAction(activeCount: Int, showLabel: Boolean, onClick: () 
     if (showLabel && activeCount == 0) {
         LiquidGlassPill(active = true, contentColor = colors.primary, onClick = onClick) {
             Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text("PC独占", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            Text(tr("PC独占", "PC Excl."), style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
     } else {
         Box {
@@ -1156,7 +1185,11 @@ private fun PcExclusiveAction(activeCount: Int, showLabel: Boolean, onClick: () 
             ) {
                 Icon(
                     Icons.Default.AutoAwesome,
-                    contentDescription = if (activeCount > 0) "PC独占，已生效 $activeCount" else "PC独占",
+                    contentDescription = if (activeCount > 0) {
+                        tr("PC独占，已生效 $activeCount", "PC Exclusive ($activeCount active)")
+                    } else {
+                        tr("PC独占", "PC Exclusive")
+                    },
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -1219,16 +1252,17 @@ private fun ModSearchField(
 @Composable
 private fun ModsViewSwitch(byCharacter: Boolean, onViewChange: (Boolean) -> Unit) {
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val switchWidth = if (isEnUi()) 114.dp * fontScale else 104.dp * fontScale
     LiquidSegmentedSwitch(
         items = listOf(true, false),
         selected = byCharacter,
         onSelect = onViewChange,
-        modifier = Modifier.width(104.dp * fontScale),
+        modifier = Modifier.width(switchWidth),
         elevation = GlassElevation.Subtle,
         height = 42.dp,
     ) { characterView, _ ->
         Text(
-            if (characterView) "按角色" else "全部",
+            if (characterView) tr("按角色", "Chars") else tr("全部", "All"),
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -1256,7 +1290,7 @@ private fun ToolbarButton(
 
 @Composable
 internal fun SettingsGear(onClick: () -> Unit = {}) {
-    ToolbarButton(Icons.Default.Settings, label = "设置", onClick = onClick)
+    ToolbarButton(Icons.Default.Settings, label = tr("设置", "Settings"), onClick = onClick)
 }
 
 @Composable
@@ -1279,7 +1313,7 @@ private fun AppBottomBar(nav: TopLevelNavState, modifier: Modifier = Modifier) {
             val (label, icon) = when (tab) {
                 TopLevelTab.MODS -> "Mods" to Icons.Default.GridView
                 TopLevelTab.GUIDES -> "Wiki" to Icons.AutoMirrored.Filled.MenuBook
-                TopLevelTab.CDK -> "兑换码" to Icons.Default.CardGiftcard
+                TopLevelTab.CDK -> tr("兑换码", "Redeem") to Icons.Default.CardGiftcard
             }
             val iconScale by animateFloatAsState(
                 targetValue = if (selected) 1.08f else 1f,

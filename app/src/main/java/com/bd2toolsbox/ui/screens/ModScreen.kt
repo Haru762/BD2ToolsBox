@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.ModInstallState
 import com.bd2toolsbox.data.model.ModKind
@@ -80,6 +81,10 @@ import com.bd2toolsbox.ui.components.StatusTone
 import com.bd2toolsbox.ui.components.bouncyPress
 import com.bd2toolsbox.ui.components.liquidGlass
 import com.bd2toolsbox.ui.dialogs.GlassAlertDialog
+import com.bd2toolsbox.ui.i18n.isEnUi
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trModName
+import com.bd2toolsbox.ui.i18n.trRuntime
 import com.valentinilk.shimmer.shimmer
 import kotlinx.coroutines.launch
 
@@ -177,7 +182,10 @@ fun ModScreen(
     val abnormalTotal = remember(allMods) { allMods.count { it.defect != null } }
     LaunchedEffect(abnormalTotal) {
         if (lastAbnormalCount >= 0 && abnormalTotal > lastAbnormalCount) {
-            snackbarHostState.showSnackbar("新增 ${abnormalTotal - lastAbnormalCount} 个异常 mod，已折叠在顶部")
+            val delta = abnormalTotal - lastAbnormalCount
+            snackbarHostState.showSnackbar(
+                I18n.tr("新增 $delta 个异常 mod，已折叠在顶部", "$delta invalid mod(s) found (collapsed at top)")
+            )
         }
         lastAbnormalCount = abnormalTotal
     }
@@ -187,8 +195,9 @@ fun ModScreen(
     val outdatedTotal = remember(allMods) { allMods.count { it.outdatedCurrentHash != null } }
     LaunchedEffect(outdatedTotal) {
         if (lastOutdatedCount >= 0 && outdatedTotal > lastOutdatedCount) {
+            val delta = outdatedTotal - lastOutdatedCount
             snackbarHostState.showSnackbar(
-                "检测到 ${outdatedTotal - lastOutdatedCount} 个 mod 待更新，可在顶部一键修复"
+                I18n.tr("检测到 $delta 个 mod 待更新，可在顶部一键修复", "$delta mod(s) need hash update (fix at top)")
             )
         }
         lastOutdatedCount = outdatedTotal
@@ -313,7 +322,7 @@ fun ModScreen(
                         if (abnormalMods.isNotEmpty()) {
                             item(key = "top-abnormal") {
                                 CollapsibleSectionHeader(
-                                    label = "异常mod",
+                                    label = tr("异常mod", "Invalid Mods"),
                                     count = abnormalMods.size,
                                     icon = Icons.Default.ErrorOutline,
                                     iconContainer = MaterialTheme.colorScheme.errorContainer,
@@ -321,10 +330,6 @@ fun ModScreen(
                                     expanded = abnormalExpanded,
                                     onClick = { abnormalExpanded = !abnormalExpanded },
                                     trailing = {
-                                        // 异常条目本就没法装进游戏（下架/损坏/画质错配），
-                                        // 攒着只是占地方 —— 留一个整批删源文件的入口，
-                                        // 省得几十条一个个点。删除范围=当前区里看得见的
-                                        // 这些（区头计数就是这个数）。
                                         LiquidGlassPill(
                                             onClick = { showDeleteAllAbnormal = true },
                                             enabled = !isDeletingAbnormal,
@@ -333,7 +338,7 @@ fun ModScreen(
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)
                                         ) {
                                             Text(
-                                                if (isDeletingAbnormal) "删除中…" else "全部删除",
+                                                if (isDeletingAbnormal) tr("删除中…", "Deleting…") else tr("全部删除", "Delete All"),
                                                 style = MaterialTheme.typography.labelMedium
                                             )
                                         }
@@ -352,15 +357,11 @@ fun ModScreen(
                                 }
                             }
                         }
-                        // 待更新紧跟异常区后面：两者都是「现在装不进去」的条目，
-                        // 但这一区是能自愈的 —— 每行一个「更新」，区头一键全修。
                         if (outdatedMods.isNotEmpty()) {
                             item(key = "top-outdated") {
                                 CollapsibleSectionHeader(
-                                    label = "待更新",
+                                    label = tr("待更新", "Needs Update"),
                                     count = outdatedMods.size,
-                                    // 用 tertiary 而非 error：这不是坏，是游戏更新后
-                                    // 要顺手点一下的事，不该和真异常一样刺眼
                                     icon = Icons.Default.Update,
                                     iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
                                     iconContent = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -375,7 +376,7 @@ fun ModScreen(
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)
                                         ) {
                                             Text(
-                                                "一键更新",
+                                                tr("一键更新", "Update All"),
                                                 style = MaterialTheme.typography.labelMedium
                                             )
                                         }
@@ -398,7 +399,7 @@ fun ModScreen(
                         if (unknownMods.isNotEmpty()) {
                             item(key = "top-unknown") {
                                 CollapsibleSectionHeader(
-                                    label = "未识别",
+                                    label = tr("未识别", "Unrecognized"),
                                     count = unknownMods.size,
                                     icon = Icons.AutoMirrored.Filled.HelpOutline,
                                     iconContainer = MaterialTheme.colorScheme.secondaryContainer,
@@ -532,7 +533,7 @@ fun ModScreen(
                                 strokeWidth = 2.dp
                             )
                             Text(
-                                "正在扫描：${progress.stage}",
+                                tr("正在扫描：${trRuntime(progress.stage)}", "Scanning: ${trRuntime(progress.stage)}"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -594,13 +595,7 @@ fun ModScreen(
         }
     }
 
-    // —— 删除源文件确认 ——
-    // 异常 / 未识别条目行尾的删除键只负责「提出请求」：必须在这里二次确认后才动文件。
-    // 删除不可恢复，文案写清后果与边界（只删这一条），不留任何免确认的路径。
     pendingDeleteMod?.let { mod ->
-        // 条目恰好是某个源文件夹根本身的场景（把「根级就是一堆 skel/png」的目录选成
-        // 了源文件夹）：删它删的是整棵树，确认框里「只删这一个」就成了谎言。
-        // 这种情况不提供删除，指到文件管理器去处理。
         val isSourceRoot = state.isSourceRoot(mod.uri)
         if (isSourceRoot) {
             GlassAlertDialog(
@@ -608,21 +603,23 @@ fun ModScreen(
                 icon = {
                     Icon(
                         Icons.Default.FolderOff,
-                        contentDescription = "源文件夹",
+                        contentDescription = tr("源文件夹", "Source folder"),
                         tint = MaterialTheme.colorScheme.error
                     )
                 },
-                title = { Text("这个不能在这里删") },
+                title = { Text(tr("这个不能在这里删", "Cannot Delete Root Folder Here")) },
                 text = {
                     Text(
-                        "「${mod.name}」就是 mod 源文件夹本身，删它会连同整个文件夹" +
-                            "（可能还有别的 mod）一起删掉。要处理它请到文件管理器里操作。",
+                        tr(
+                            "「${mod.name}」就是 mod 源文件夹本身，删它会连同整个文件夹（可能还有别的 mod）一起删掉。要处理它请到文件管理器里操作。",
+                            "\"${mod.name}\" is an authorized root Mod folder itself. Deleting it would wipe the entire folder and other mods inside. Please manage it in your file manager."
+                        ),
                         textAlign = TextAlign.Center
                     )
                 },
                 confirmButton = {
                     LiquidGlassPill(onClick = { pendingDeleteMod = null }) {
-                        Text("知道了")
+                        Text(tr("知道了", "Got It"))
                     }
                 }
             )
@@ -633,15 +630,17 @@ fun ModScreen(
             icon = {
                 Icon(
                     Icons.Default.DeleteForever,
-                    contentDescription = "删除",
+                    contentDescription = tr("删除", "Delete"),
                     tint = MaterialTheme.colorScheme.error
                 )
             },
-            title = { Text("删除源文件？") },
+            title = { Text(tr("删除源文件？", "Delete Source Files?")) },
             text = {
                 Text(
-                    "将永久删除「${mod.name}」的源文件，此操作不可恢复。" +
-                        "只删这一个 mod，同一目录里的其他 mod 不受影响。",
+                    tr(
+                        "将永久删除「${mod.name}」的源文件，此操作不可恢复。只删这一个 mod，同一目录里的其他 mod 不受影响。",
+                        "Permanently delete source files of \"${mod.name}\"? This cannot be undone. Other mods in the same folder will not be affected."
+                    ),
                     textAlign = TextAlign.Center
                 )
             },
@@ -650,52 +649,52 @@ fun ModScreen(
                     onClick = {
                         val target = mod
                         pendingDeleteMod = null
-                        // 删除交给 ViewModel：它先把条目摘掉、账本同步销账（乐观更新，
-                        // SAF 删目录要几秒，不能让界面看着像没反应），真删在后台跑，
-                        // 失败会把条目放回来并回报 —— 成功/失败都说一声。
                         events.onDeleteModFolder(target) { _, msg ->
-                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                            scope.launch { snackbarHostState.showSnackbar(I18n.localizeRuntimeNonNull(msg)) }
                         }
                     },
                     tint = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer
                 ) {
-                    Text("删除")
+                    Text(tr("删除", "Delete"))
                 }
             },
             dismissButton = {
                 LiquidGlassPill(onClick = { pendingDeleteMod = null }) {
-                    Text("取消")
+                    Text(tr("取消", "Cancel"))
                 }
             }
         )
     }
 
-    // —— 一键删除异常 mod 确认 ——
-    // 与单条删除同一条底线：动用户文件、不可恢复，必须先确认。这里删的是一批，
-    // 文案要把「删几个、删的是什么、边界在哪」写清楚。
     if (showDeleteAllAbnormal) {
         val targets = abnormalMods
-        // 搜索/状态筛选会把上面的区头计数收窄，此时「全部删除」删的就是这些看得见的
-        // —— 与计数一致；但要明说，免得用户以为删的是「所有异常」。
         val narrowed = searchQuery.isNotEmpty() || stateFilter != null
         GlassAlertDialog(
             onDismissRequest = { showDeleteAllAbnormal = false },
             icon = {
                 Icon(
                     Icons.Default.DeleteSweep,
-                    contentDescription = "全部删除",
+                    contentDescription = tr("全部删除", "Delete All"),
                     tint = MaterialTheme.colorScheme.error
                 )
             },
-            title = { Text("删除 ${targets.size} 个异常 mod？") },
+            title = { Text(tr("删除 ${targets.size} 个异常 mod？", "Delete ${targets.size} Invalid Mod(s)?")) },
             text = {
                 Text(
-                    buildString {
-                        append("将永久删除这 ${targets.size} 个条目的源文件，此操作不可恢复。")
-                        if (narrowed) append("当前列表有搜索或筛选条件，只删看得见的这些。")
-                        append("它们都装不进游戏（资源已下架、文件损坏等），删掉可让列表清爽；")
-                        append("同一目录里的其他 mod 不受影响。")
+                    if (isEnUi()) {
+                        buildString {
+                            append("Permanently delete source files for these ${targets.size} invalid item(s)? This cannot be undone. ")
+                            if (narrowed) append("Only the items matching your current search/filter will be deleted. ")
+                            append("Other mods in the same folder will not be affected.")
+                        }
+                    } else {
+                        buildString {
+                            append("将永久删除这 ${targets.size} 个条目的源文件，此操作不可恢复。")
+                            if (narrowed) append("当前列表有搜索或筛选条件，只删看得见的这些。")
+                            append("它们都装不进游戏（资源已下架、文件损坏等），删掉可让列表清爽；")
+                            append("同一目录里的其他 mod 不受影响。")
+                        }
                     },
                     textAlign = TextAlign.Center
                 )
@@ -709,12 +708,12 @@ fun ModScreen(
                     tint = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer
                 ) {
-                    Text("全部删除")
+                    Text(tr("全部删除", "Delete All"))
                 }
             },
             dismissButton = {
                 LiquidGlassPill(onClick = { showDeleteAllAbnormal = false }) {
-                    Text("取消")
+                    Text(tr("取消", "Cancel"))
                 }
             }
         )
@@ -758,9 +757,9 @@ private fun ModSelectionFab(
             )
             Text(
                 when {
-                    isConversionQueueOpen -> "加入队列 (${chosen.size})"
-                    allConverted -> "直接装入"
-                    else -> "转换所选"
+                    isConversionQueueOpen -> tr("加入队列 (${chosen.size})", "Queue (${chosen.size})")
+                    allConverted -> tr("直接装入", "Install Directly")
+                    else -> tr("转换所选", "Convert & Install")
                 },
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
@@ -791,8 +790,8 @@ private fun StateFilterRow(
         normalAllMods.groupingBy { it.installState }.eachCount()
     }
     val extraFilters = listOf(
-        ModInstallState.STALE to "需重新应用",
-        ModInstallState.MODIFIED_BY_OTHER to "被其他工具修改"
+        ModInstallState.STALE to tr("需重新应用", "Needs Reapply"),
+        ModInstallState.MODIFIED_BY_OTHER to tr("被其他工具修改", "Modified Externally")
     ).filter { (state, _) -> (warningCounts[state] ?: 0) > 0 }
 
     Column(
@@ -812,9 +811,9 @@ private fun StateFilterRow(
                 height = 42.dp
             ) { state, selected ->
                 val (label, count) = when (state) {
-                    ModInstallState.INSTALLED -> "已装" to (counts[state] ?: 0)
-                    ModInstallState.NOT_INSTALLED -> "未装" to (counts[state] ?: 0)
-                    else -> "全部" to allMods.size
+                    ModInstallState.INSTALLED -> tr("已装", "Active") to (counts[state] ?: 0)
+                    ModInstallState.NOT_INSTALLED -> tr("未装", "Inactive") to (counts[state] ?: 0)
+                    else -> tr("全部", "All") to allMods.size
                 }
                 Text(
                     text = "$label $count",
@@ -859,6 +858,7 @@ private fun StateFilterRow(
 @Composable
 private fun SelectAllPill(count: Int, state: ToggleableState, enabled: Boolean, onClick: () -> Unit) {
     val interactionSource = remember { MutableInteractionSource() }
+    val selectAllDesc = tr("全选", "Select All")
     LiquidGlassPill(
         modifier = Modifier.height(36.dp)
             .bouncyPress(interactionSource, enabled = enabled)
@@ -871,7 +871,7 @@ private fun SelectAllPill(count: Int, state: ToggleableState, enabled: Boolean, 
                 indication = null,
                 onClick = onClick
             )
-            .semantics { contentDescription = "全选" },
+            .semantics { contentDescription = selectAllDesc },
         active = state != ToggleableState.Off,
         enabled = enabled,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
@@ -886,7 +886,7 @@ private fun SelectAllPill(count: Int, state: ToggleableState, enabled: Boolean, 
             modifier = Modifier.size(16.dp)
         )
         Text(
-            text = if (count > 0) "已选 $count" else "全选",
+            text = if (count > 0) tr("已选 $count", "$count Selected") else selectAllDesc,
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1
         )
@@ -907,20 +907,32 @@ private fun selectAllState(selectedCount: Int, total: Int): ToggleableState = wh
 
 @Composable
 fun NoFilterResultsScreen() {
-    ModEmptyPane(Icons.Default.FilterAltOff, "该状态下没有 mod", "试试其他状态，或切回「全部」。")
+    ModEmptyPane(
+        Icons.Default.FilterAltOff,
+        tr("该状态下没有 mod", "No Mods Match Filter"),
+        tr("试试其他状态，或切回「全部」。", "Try another status filter or switch back to \"All\".")
+    )
 }
 
 @Composable
 fun NoSearchResultsScreen(query: String) {
-    ModEmptyPane(Icons.Default.SearchOff, "无结果", "没有名称、角色或皮肤包含「$query」的 mod。")
+    ModEmptyPane(
+        Icons.Default.SearchOff,
+        tr("无结果", "No Results"),
+        tr("没有名称、角色或皮肤包含「$query」的 mod。", "No mods found matching \"$query\".")
+    )
 }
 
 @Composable
 fun WelcomeScreen(onSelectFolder: () -> Unit) {
-    ModEmptyPane(Icons.Default.Folder, "欢迎使用！", "选择存放 Brown Dust 2 Mod 的文件夹，子文件夹也会自动扫描。") {
+    ModEmptyPane(
+        Icons.Default.Folder,
+        tr("欢迎使用！", "Welcome!"),
+        tr("选择存放 Brown Dust 2 Mod 的文件夹，子文件夹也会自动扫描。", "Select the folder where your Brown Dust 2 mods are stored. Subfolders and ZIP archives are scanned automatically.")
+    ) {
         LiquidGlassPill(active = true, onClick = onSelectFolder) {
             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text("选择 mod 文件夹")
+            Text(tr("选择 mod 文件夹", "Select Mod Folder"))
         }
     }
 }
@@ -929,16 +941,28 @@ fun WelcomeScreen(onSelectFolder: () -> Unit) {
 fun EmptyModsScreen(kind: ModKind?) {
     when (kind) {
         ModKind.CONVERTED_BUNDLE -> ModEmptyPane(
-            Icons.Default.PhoneAndroid, "还没有已转换的 mod",
-            "把含 Shared/<bundle>/<hash>/__data 的目录放进 Mod 文件夹。已转换的 Mod 可以直接装入游戏。"
+            Icons.Default.PhoneAndroid,
+            tr("还没有已转换的 mod", "No Pre-converted Bundles Yet"),
+            tr(
+                "把含 Shared/<bundle>/<hash>/__data 的目录放进 Mod 文件夹。已转换的 Mod 可以直接装入游戏。",
+                "Place folders containing Shared/<bundle>/<hash>/__data into your Mod folder for direct installation."
+            )
         )
         ModKind.PC_SOURCE -> ModEmptyPane(
-            Icons.Default.Computer, "还没有 PC 版 mod",
-            "添加含 .skel（或 .json）、.atlas、.png 的文件夹或 .zip 包。文件名需全小写，装入前需转换。"
+            Icons.Default.Computer,
+            tr("还没有 PC 版 mod", "No PC Source Mods Yet"),
+            tr(
+                "添加含 .skel（或 .json）、.atlas、.png 的文件夹或 .zip 包。文件名需全小写，装入前需转换。",
+                "Add folders or .zip archives containing .skel/.json, .atlas, and .png files. They convert automatically on install."
+            )
         )
         null -> ModEmptyPane(
-            Icons.Default.FolderOpen, "还没有任何 mod",
-            "PC 源文件（目录或 .zip 包）和 Shared 格式的安卓 Mod 可以放在同一目录，应用会扫描并按角色整理。"
+            Icons.Default.FolderOpen,
+            tr("还没有任何 mod", "No Mods Found"),
+            tr(
+                "PC 源文件（目录或 .zip 包）和 Shared 格式的安卓 Mod 可以放在同一目录，应用会扫描并按角色整理。",
+                "PC source mods (folders or .zip) and pre-converted Android bundles can live in the same folder and will be organized by character."
+            )
         )
     }
 }
@@ -1001,14 +1025,15 @@ private fun CollapsibleSectionHeader(
         tint = iconContainer.copy(alpha = if (expanded) 0.42f else 0.23f),
         elevation = GlassElevation.Subtle
     ) {
+        val stateLabel = if (expanded) tr("已展开", "Expanded") else tr("已收起", "Collapsed")
         Row(
             modifier = Modifier
                 .clickable(
-                    onClickLabel = if (expanded) "收起" else "展开",
+                    onClickLabel = if (expanded) tr("收起", "Collapse") else tr("展开", "Expand"),
                     role = Role.Button,
                     onClick = onClick
                 )
-                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                .semantics { stateDescription = stateLabel }
                 .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1087,10 +1112,8 @@ private fun AbnormalModRow(mod: ModInfo, onDelete: () -> Unit) {
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(2.dp))
-                // defect.label 是给玩家看的判断依据（如「该资源已从当前游戏移除…」）；
-                // errorReason 是更底层的技术细节（截断名的 GBK 解释等），只在有时叠第三行
                 Text(
-                    text = defect.label,
+                    text = defect.localizedLabel(isEnUi()),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     maxLines = 2
@@ -1098,7 +1121,7 @@ private fun AbnormalModRow(mod: ModInfo, onDelete: () -> Unit) {
                 if (!errorReason.isNullOrBlank()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = errorReason,
+                        text = trRuntime(errorReason),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2
@@ -1113,7 +1136,7 @@ private fun AbnormalModRow(mod: ModInfo, onDelete: () -> Unit) {
             ) {
                 Icon(
                     Icons.Default.Delete,
-                    contentDescription = "删除源文件",
+                    contentDescription = tr("删除源文件", "Delete source files"),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -1121,13 +1144,6 @@ private fun AbnormalModRow(mod: ModInfo, onDelete: () -> Unit) {
     }
 }
 
-/**
- * 待更新区条目。与异常行同款（不可勾选、不用 ModCard）：这里只需要「名字 + 为什么
- * 要更新」和行尾的「更新」按钮。
- *
- * 文案必须点明代价为零 —— 用户看到「更新」的第一反应是「又要下一遍？」，而这里其实
- * 只是把产物内层的 hash 目录改个名（见 MainViewModel.updateOutdatedMod）。
- */
 @Composable
 private fun OutdatedModRow(mod: ModInfo, updating: Boolean, onUpdate: () -> Unit) {
     AlertDetailCard {
@@ -1149,7 +1165,10 @@ private fun OutdatedModRow(mod: ModInfo, updating: Boolean, onUpdate: () -> Unit
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "游戏更新换了资源版本号，更新只需改名：不下载、不改内容",
+                    text = tr(
+                        "游戏更新换了资源版本号，更新只需改名：不下载、不改内容",
+                        "Game update rotated bundle hash. Instant rename fix — no download or repack needed."
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2
@@ -1157,7 +1176,7 @@ private fun OutdatedModRow(mod: ModInfo, updating: Boolean, onUpdate: () -> Unit
             }
             Spacer(Modifier.width(8.dp))
             LiquidGlassPill(onClick = onUpdate, enabled = !updating) {
-                Text("更新", style = MaterialTheme.typography.labelMedium)
+                Text(tr("更新", "Update"), style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -1175,11 +1194,22 @@ private fun UnknownModRow(
         mod.outdatedCurrentHash == null
     val detail = if (canDirectInstall) {
         mod.costume.takeIf { it.isNotBlank() && it != mod.name && !isUnknownCharacter(it) }
-            ?.let { "角色代号 $it · 可直接装入游戏，待角色表更新后自动归位" }
-            ?: "已通过 UnityFS 与官方清单校验，可直接装入游戏"
+            ?.let {
+                tr(
+                    "角色代号 $it · 可直接装入游戏，待角色表更新后自动归位",
+                    "Character ID $it · Ready for direct install; will auto-group once character table updates"
+                )
+            }
+            ?: tr(
+                "已通过 UnityFS 与官方清单校验，可直接装入游戏",
+                "Verified against UnityFS header and official catalog; ready for direct install"
+            )
     } else {
-        mod.errorReason?.takeIf { it.isNotBlank() }
-            ?: "文件结构正常，若游戏刚更新请在设置中点「重建资源索引」，或等待新角色收录"
+        mod.errorReason?.takeIf { it.isNotBlank() }?.let { trRuntime(it) }
+            ?: tr(
+                "文件结构正常，若游戏刚更新请在设置中点「重建资源索引」，或等待新角色收录",
+                "Valid file structure. Rebuild Bundle Index in Settings if the game just updated."
+            )
     }
     AlertDetailCard {
         Row(
@@ -1196,8 +1226,11 @@ private fun UnknownModRow(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = if (canDirectInstall) "已校验为有效安卓产物 · 角色表暂未收录名称"
-                        else "结构符合 Mod 规范 · 未匹配到目标资源包",
+                    text = if (canDirectInstall) {
+                        tr("已校验为有效安卓产物 · 角色表暂未收录名称", "Valid Android Bundle · Unlisted Character Name")
+                    } else {
+                        tr("结构符合 Mod 规范 · 未匹配到目标资源包", "Valid Mod Structure · Unmatched Target Bundle")
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (canDirectInstall) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.secondary,
@@ -1216,7 +1249,7 @@ private fun UnknownModRow(
             if (canDirectInstall && onInstallConverted != null) {
                 Spacer(Modifier.width(8.dp))
                 LiquidGlassPill(onClick = onInstallConverted) {
-                    Text("装入", style = MaterialTheme.typography.labelMedium)
+                    Text(tr("装入", "Install"), style = MaterialTheme.typography.labelMedium)
                 }
             }
             if (onDelete != null) {
@@ -1228,7 +1261,7 @@ private fun UnknownModRow(
                 ) {
                     Icon(
                         Icons.Default.Delete,
-                        contentDescription = "删除源文件",
+                        contentDescription = tr("删除源文件", "Delete source files"),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -1281,12 +1314,14 @@ fun ModCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val displayModName = trModName(modInfo.name)
             if (isSelectable) {
+                val selectDesc = tr("选择 $displayModName", "Select $displayModName")
                 Checkbox(
                     checked = isSelected,
                     onCheckedChange = { onToggleSelection() },
                     modifier = Modifier.size(36.dp)
-                        .semantics { contentDescription = "选择 ${modInfo.name}" }
+                        .semantics { contentDescription = selectDesc }
                 )
             }
             when {
@@ -1317,11 +1352,11 @@ fun ModCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = modInfo.name,
+                        text = displayModName,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        overflow = if (displayModName.contains(" · ")) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (!isQueued) InstallStateBadge(modInfo.installState)
@@ -1337,12 +1372,13 @@ fun ModCard(
                             tint = colors.primary.copy(alpha = 0.14f),
                             contentColor = colors.primary
                         ) {
-                            Text("队列中", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text(tr("队列中", "Queued"), style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
                 }
+                val isEn = isEnUi()
                 Text(
-                    text = modSubtitle(modInfo, sharedBundle),
+                    text = modSubtitle(modInfo, sharedBundle, isEn),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
@@ -1350,7 +1386,7 @@ fun ModCard(
                 )
                 if (modInfo.resolutionState == ResolutionState.INVALID && !errorReason.isNullOrBlank()) {
                     Text(
-                        text = errorReason,
+                        text = trRuntime(errorReason),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.error,
                         maxLines = 1,
@@ -1371,7 +1407,7 @@ fun ModCard(
                     ) {
                         Icon(
                             Icons.Default.RestartAlt,
-                            contentDescription = "卸载此 mod",
+                            contentDescription = tr("卸载此 mod", "Uninstall this mod"),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1379,7 +1415,7 @@ fun ModCard(
                 LiquidGlassIconButton(onClick = onPreview, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Default.PlayArrow,
-                        contentDescription = "预览",
+                        contentDescription = tr("预览", "Preview"),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -1387,7 +1423,7 @@ fun ModCard(
                     LiquidGlassIconButton(onClick = { menuOpen = true }, modifier = Modifier.size(34.dp)) {
                         Icon(
                             Icons.Default.MoreVert,
-                            contentDescription = "更多操作",
+                            contentDescription = tr("更多操作", "More actions"),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1407,14 +1443,24 @@ fun ModCard(
     }
 }
 
-private fun modSubtitle(modInfo: ModInfo, sharedBundle: Boolean): String = buildString {
+private fun modSubtitle(modInfo: ModInfo, sharedBundle: Boolean, isEn: Boolean = false): String = buildString {
     val costume = modInfo.costume.trim()
     if (costume.isNotEmpty()) append("$costume · ")
-    append(categoryOf(modInfo.type, modInfo.costume).label)
+    val catLabel = when (val cat = categoryOf(modInfo.type, modInfo.costume)) {
+        com.bd2toolsbox.data.model.ModCategory.ILLUST -> if (isEn) "Idle" else cat.label
+        else -> cat.localizedLabel(isEn)
+    }
+    append(catLabel)
     append(" · ")
-    append(if (modInfo.kind == ModKind.CONVERTED_BUNDLE) "安卓包" else "PC源")
+    append(
+        if (modInfo.kind == ModKind.CONVERTED_BUNDLE) {
+            if (isEn) "Bundle" else "安卓包"
+        } else {
+            if (isEn) "PC" else "PC源"
+        }
+    )
     if (modInfo.convertedDataSize > 0) append(" · ${formatSize(modInfo.convertedDataSize)}")
-    if (sharedBundle) append(" · 共用包")
+    if (sharedBundle) append(if (isEn) " · Shared" else " · 共用包")
 }
 
 /** mod 类型的小图标（中文旧值与新英文值都认）。 */
@@ -1443,22 +1489,20 @@ private fun ModCardMenu(
         onDismissRequest = onDismiss
     ) {
         DropdownMenuItem(
-            text = { Text("预览") },
+            text = { Text(tr("预览", "Preview")) },
             leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
             onClick = { onDismiss(); onPreview() }
         )
         if (onRename != null) {
             DropdownMenuItem(
-                text = { Text("重命名") },
+                text = { Text(tr("重命名", "Rename")) },
                 leadingIcon = { Icon(Icons.Default.Edit, null) },
                 onClick = { onDismiss(); onRename() }
             )
         }
-        // 卸载单个 mod：只有确实生效中的才给这一项，否则没有可还原的东西。
-        // 右侧那个小图标容易点不准，长按菜单是更好落的入口。
         if (onRemove != null) {
             DropdownMenuItem(
-                text = { Text("卸载这个 mod（还原原版）") },
+                text = { Text(tr("卸载这个 mod（还原原版）", "Uninstall Mod (Restore Pristine)")) },
                 leadingIcon = {
                     Icon(Icons.Default.RestartAlt, null, tint = MaterialTheme.colorScheme.error)
                 },
@@ -1466,7 +1510,7 @@ private fun ModCardMenu(
             )
         } else if (onUninstallBundle != null) {
             DropdownMenuItem(
-                text = { Text("还原此槽位原版") },
+                text = { Text(tr("还原此槽位原版", "Restore Pristine Bundle")) },
                 leadingIcon = {
                     Icon(Icons.Default.RestartAlt, null, tint = MaterialTheme.colorScheme.error)
                 },
@@ -1475,7 +1519,7 @@ private fun ModCardMenu(
         }
         if (onHide != null) {
             DropdownMenuItem(
-                text = { Text("从列表隐藏（不删文件）") },
+                text = { Text(tr("从列表隐藏（不删文件）", "Hide from List (Keep Files)")) },
                 leadingIcon = { Icon(Icons.Default.VisibilityOff, null) },
                 onClick = { onDismiss(); onHide() }
             )
@@ -1483,7 +1527,7 @@ private fun ModCardMenu(
         if (onDeleteFolder != null) {
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text("从手机删除文件夹", color = MaterialTheme.colorScheme.error) },
+                text = { Text(tr("从手机删除文件夹", "Delete Files from Device"), color = MaterialTheme.colorScheme.error) },
                 leadingIcon = {
                     Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
                 },
@@ -1500,19 +1544,13 @@ private fun formatSize(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
-/**
- * mod 在游戏里的当前状态（T41）。未装入时不显示，避免上百个条目上全是徽章。
- *
- * 配色与语义都走 [StatusBadge] + [StatusTone]：以前这里是自算的
- * `color.copy(alpha = 0.14f)` 底色 + 硬编码文案，与其它页面的状态标签是两套事实。
- */
 @Composable
 private fun InstallStateBadge(state: ModInstallState) {
     val label = when (state) {
-        ModInstallState.INSTALLED -> "生效中"
-        ModInstallState.STALE -> "需重新应用"
-        ModInstallState.MODIFIED_BY_OTHER -> "被其他工具修改"
-        ModInstallState.UNVERIFIED -> "未校验"
+        ModInstallState.INSTALLED -> tr("生效中", "Active")
+        ModInstallState.STALE -> tr("需重新应用", "Needs Reapply")
+        ModInstallState.MODIFIED_BY_OTHER -> tr("被其他工具修改", "Modified Externally")
+        ModInstallState.UNVERIFIED -> tr("未校验", "Unverified")
         ModInstallState.NOT_INSTALLED -> return
     }
     StatusBadge(text = label, tone = StatusTone.forInstallState(state))
@@ -1619,6 +1657,13 @@ private fun CharacterHeader(
         elevation = GlassElevation.Sheet,
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp)
     ) {
+        val isEn = isEnUi()
+        val displayHeader = when {
+            group.isUnknown -> tr("未识别", "Unrecognized")
+            isEn || nameCn == null -> group.character
+            else -> "$nameCn · ${group.character}"
+        }
+        val selectAllGroupDesc = tr("全选 ${group.character}", "Select all ${group.character}")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1628,7 +1673,7 @@ private fun CharacterHeader(
         ) {
             CharacterAvatar(characterName = group.character, size = 34.dp, cornerRadius = 10.dp)
             Text(
-                text = if (nameCn == null) group.character else "$nameCn · ${group.character}",
+                text = displayHeader,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = if (group.isUnknown) colors.onSurfaceVariant else colors.primary,
@@ -1637,10 +1682,10 @@ private fun CharacterHeader(
                 modifier = Modifier.weight(1f)
             )
             if (installedCount > 0) {
-                StatusBadge(text = "已装 $installedCount", tone = StatusTone.SUCCESS)
+                StatusBadge(text = tr("已装 $installedCount", "$installedCount Active"), tone = StatusTone.SUCCESS)
             }
             Text(
-                text = "${group.total} 项",
+                text = tr("${group.total} 项", "${group.total} item(s)"),
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.onSurfaceVariant,
                 maxLines = 1
@@ -1649,7 +1694,7 @@ private fun CharacterHeader(
                 state = selectAllState(selectedCount, selectableUris.size),
                 enabled = selectableUris.isNotEmpty(),
                 onClick = { onToggleAll(selectableUris) },
-                modifier = Modifier.size(36.dp).semantics { contentDescription = "全选 ${group.character}" }
+                modifier = Modifier.size(36.dp).semantics { contentDescription = selectAllGroupDesc }
             )
         }
     }

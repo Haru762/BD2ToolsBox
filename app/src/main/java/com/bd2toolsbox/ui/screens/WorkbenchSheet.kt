@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
@@ -106,10 +107,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bd2toolsbox.core.i18n.AppLanguage
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.CachePurge
 import com.bd2toolsbox.core.model.ThemeMode
 import com.bd2toolsbox.feature.settings.LicensesScreen
 import com.bd2toolsbox.feature.update.UpdateViewModel
+import com.bd2toolsbox.ui.i18n.isEnUi
+import com.bd2toolsbox.ui.i18n.tr
 import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
 import com.bd2toolsbox.ui.components.GlassElevation
 import com.bd2toolsbox.ui.components.GlassSubSceneHost
@@ -157,6 +162,7 @@ fun WorkbenchSheet(
     val dynamicColor by viewModel.dynamicColor.collectAsStateWithLifecycle()
     val appTheme by viewModel.appTheme.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val appLanguage by viewModel.appLanguage.collectAsStateWithLifecycle()
     val wallpaperUri by viewModel.wallpaperUri.collectAsStateWithLifecycle()
     val wallpaperScrim by viewModel.wallpaperScrim.collectAsStateWithLifecycle()
     val hiddenCount by viewModel.hiddenCount.collectAsStateWithLifecycle()
@@ -192,13 +198,14 @@ fun WorkbenchSheet(
         animationSpec = tween(180),
         label = "clarityPeekAlpha",
     )
-    val (versionName, versionText) = remember(context) {
+    val unknownLabel = tr("未知", "Unknown")
+    val (versionName, versionText) = remember(context, unknownLabel) {
         try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
             val name = info.versionName?.takeIf { it.isNotBlank() }
-            name to "${name ?: "未知"}（${info.longVersionCode}）"
+            name to "${name ?: unknownLabel} (${info.longVersionCode})"
         } catch (_: Exception) {
-            null to "未知"
+            null to unknownLabel
         }
     }
     val baseContainer = glassPopupContainerColor()
@@ -230,10 +237,17 @@ fun WorkbenchSheet(
                 .weight(1f, fill = false),
             headerAlpha = chromeAlpha,
         ) {
-            SettingsSection("外观与壁纸", surfaceAlpha = chromeAlpha) {
+            SettingsSection(tr("外观与壁纸", "Appearance & Language"), surfaceAlpha = chromeAlpha) {
                 Column(Modifier.graphicsLayer { alpha = chromeAlpha }) {
                     SettingsIconRow(
-                        title = "明暗模式",
+                        title = tr("界面语言", "Language"),
+                        icon = Icons.Default.Language,
+                        accent = SettingsAccent.BLUE,
+                        trailing = { AppLanguagePill(appLanguage, viewModel::setAppLanguage) },
+                    )
+                    SettingsDivider()
+                    SettingsIconRow(
+                        title = tr("明暗模式", "Theme Mode"),
                         icon = Icons.Default.Brightness6,
                         accent = SettingsAccent.VIOLET,
                         trailing = { ThemeModePill(themeMode, viewModel::setThemeMode) },
@@ -241,7 +255,7 @@ fun WorkbenchSheet(
                     if (dynamicSupported) {
                         SettingsDivider()
                         SettingsSwitchRow(
-                            title = "跟随系统取色",
+                            title = tr("跟随系统取色", "Dynamic Color"),
                             icon = Icons.Default.Colorize,
                             accent = SettingsAccent.TEAL,
                             checked = dynamicColor,
@@ -250,8 +264,9 @@ fun WorkbenchSheet(
                     }
                     if (!(dynamicColor && dynamicSupported)) {
                         SettingsDivider()
+                        val themeLabel = if (isEnUi()) appTheme.labelEn else appTheme.label
                         Text(
-                            "主题配色 · ${appTheme.label}",
+                            tr("主题配色 · $themeLabel", "Accent Color · $themeLabel"),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = SettingsRowPadding).padding(top = 6.dp),
@@ -260,21 +275,21 @@ fun WorkbenchSheet(
                     }
                     SettingsDivider()
                     SettingsIconRow(
-                        title = "背景壁纸",
+                        title = tr("背景壁纸", "Wallpaper"),
                         icon = Icons.Default.Wallpaper,
                         accent = SettingsAccent.ROSE,
                         trailing = {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SettingsActionPill(
-                                    label = if (wallpaperUri == null) "选择" else "更换",
+                                    label = if (wallpaperUri == null) tr("选择", "Pick") else tr("更换", "Change"),
                                     onClick = onPickWallpaper,
-                                    onClickLabel = "选择背景壁纸",
+                                    onClickLabel = tr("选择背景壁纸", "Select wallpaper"),
                                 )
                                 if (wallpaperUri != null) {
                                     SettingsActionPill(
-                                        label = "移除",
+                                        label = tr("移除", "Remove"),
                                         onClick = { viewModel.setWallpaper(null) },
-                                        onClickLabel = "移除背景壁纸",
+                                        onClickLabel = tr("移除背景壁纸", "Remove wallpaper"),
                                     )
                                 }
                             }
@@ -285,6 +300,7 @@ fun WorkbenchSheet(
                     var sliderClarity by remember(wallpaperScrim) {
                         mutableFloatStateOf((1f - wallpaperScrim).coerceIn(WallpaperClarityRange))
                     }
+                    val clarityDesc = tr("壁纸清晰度", "Wallpaper clarity")
                     Row(
                         modifier = Modifier.fillMaxWidth()
                             .heightIn(min = 40.dp)
@@ -297,7 +313,7 @@ fun WorkbenchSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "清晰度 ${(sliderClarity * 100).roundToInt()}%",
+                            tr("清晰度 ${(sliderClarity * 100).roundToInt()}%", "Clarity ${(sliderClarity * 100).roundToInt()}%"),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -316,18 +332,22 @@ fun WorkbenchSheet(
                             valueRange = WallpaperClarityRange,
                             modifier = Modifier.weight(1f)
                                 .height(40.dp)
-                                .semantics { contentDescription = "壁纸清晰度" },
+                                .semantics { contentDescription = clarityDesc },
                         )
                     }
                 }
             }
 
-            SettingsSection("Mod 与存储", modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
+            SettingsSection(tr("Mod 与存储", "Mods & Storage"), modifier = Modifier.graphicsLayer { alpha = chromeAlpha }) {
                 SettingsIconRow(
-                    title = "游戏资源画质",
+                    title = tr("游戏资源画质", "Game Asset Quality"),
                     icon = Icons.Default.HighQuality,
                     accent = SettingsAccent.BLUE,
-                    subtitle = if (selectedQuality == "SD") "当前：标清 SD（自动识别）" else "当前：高清 HD / FHD（自动识别）",
+                    subtitle = if (selectedQuality == "SD") {
+                        tr("当前：标清 SD（自动识别）", "Current: SD (Auto-detected)")
+                    } else {
+                        tr("当前：高清 HD / FHD（自动识别）", "Current: HD / FHD (Auto-detected)")
+                    },
                     trailing = {
                         LiquidSegmentedSwitch(
                             items = listOf("HD", "SD"),
@@ -348,19 +368,23 @@ fun WorkbenchSheet(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
-                    title = "ASTC 贴图压缩",
+                    title = tr("ASTC 贴图压缩", "ASTC Texture Compression"),
                     icon = Icons.Default.GridOn,
                     accent = SettingsAccent.TEAL,
-                    subtitle = "减小产物体积",
+                    subtitle = tr("减小产物体积", "Reduces repacked bundle size"),
                     checked = useAstc,
                     onCheckedChange = viewModel::setUseAstc,
                 )
                 SettingsDivider()
+                val autoBackupDesc = tr("原版自动备份", "Auto-backup Pristine Bundles")
                 SettingsIconRow(
-                    title = "原版自动备份",
+                    title = autoBackupDesc,
                     icon = Icons.Default.Backup,
                     accent = SettingsAccent.BLUE,
-                    subtitle = "已备份 ${backupUsage.second} 项 · ${formatBytes(backupUsage.first)}",
+                    subtitle = tr(
+                        "已备份 ${backupUsage.second} 项 · ${formatBytes(backupUsage.first)}",
+                        "${backupUsage.second} backed up · ${formatBytes(backupUsage.first)}"
+                    ),
                     trailing = {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -368,15 +392,15 @@ fun WorkbenchSheet(
                         ) {
                             if (backupUsage.second > 0) {
                                 SettingsActionPill(
-                                    label = "管理",
+                                    label = tr("管理", "Manage"),
                                     onClick = onManageBackups,
-                                    onClickLabel = "管理原版备份",
+                                    onClickLabel = tr("管理原版备份", "Manage original backups"),
                                 )
                             }
                             Switch(
                                 checked = backupOn,
                                 onCheckedChange = viewModel::setBackupOriginals,
-                                modifier = Modifier.semantics { contentDescription = "原版自动备份" },
+                                modifier = Modifier.semantics { contentDescription = autoBackupDesc },
                             )
                         }
                     },
@@ -385,22 +409,25 @@ fun WorkbenchSheet(
                 val progress = prepackProgress
                 val hasPreviewCache = previewCache.second > 0 || previewCache.first > 0L
                 SettingsIconRow(
-                    title = "预览缓存",
+                    title = tr("预览缓存", "Preview Cache"),
                     icon = Icons.Default.Layers,
                     accent = SettingsAccent.AMBER,
-                    subtitle = "已缓存 ${previewCache.second} 项 · ${formatBytes(previewCache.first)}",
+                    subtitle = tr(
+                        "已缓存 ${previewCache.second} 项 · ${formatBytes(previewCache.first)}",
+                        "${previewCache.second} cached · ${formatBytes(previewCache.first)}"
+                    ),
                     trailing = {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             SettingsActionPill(
-                                label = if (progress == null) "预解包" else "${progress.done}/${progress.total}",
+                                label = if (progress == null) tr("预解包", "Pre-unpack") else "${progress.done}/${progress.total}",
                                 onClick = onPrepack,
                                 enabled = progress == null,
                             )
                             if (hasPreviewCache) {
                                 SettingsActionPill(
-                                    label = "清空",
+                                    label = tr("清空", "Clear"),
                                     onClick = viewModel::clearPreviewCache,
-                                    onClickLabel = "清空预览缓存",
+                                    onClickLabel = tr("清空预览缓存", "Clear preview cache"),
                                     warning = true,
                                 )
                             }
@@ -419,13 +446,13 @@ fun WorkbenchSheet(
                                 CachePurge.resultText(
                                     outcome,
                                     formatBytes(outcome.remainingBytes),
-                                    "预览缓存"
+                                    tr("预览缓存", "preview cache")
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.weight(1f),
                             )
-                            SettingsActionPill("知道了", viewModel::clearPreviewPurgeResult)
+                            SettingsActionPill(tr("知道了", "Got It"), viewModel::clearPreviewPurgeResult)
                         }
                     }
                 }
@@ -450,7 +477,7 @@ fun WorkbenchSheet(
                 if (hiddenCount > 0) {
                     SettingsDivider()
                     SettingsIconRow(
-                        title = "恢复已隐藏项 ($hiddenCount)",
+                        title = tr("恢复已隐藏项 ($hiddenCount)", "Restore Hidden Items ($hiddenCount)"),
                         icon = Icons.Default.Visibility,
                         accent = SettingsAccent.VIOLET,
                         onClick = viewModel::clearHidden,
@@ -458,7 +485,7 @@ fun WorkbenchSheet(
                 }
                 SettingsDivider()
                 SettingsIconRow(
-                    title = "一键还原全部原版",
+                    title = tr("一键还原全部原版", "Restore All Pristine Bundles"),
                     icon = Icons.Default.DeleteSweep,
                     accent = SettingsAccent.WARNING,
                     onClick = onUninstallAll,
@@ -466,18 +493,18 @@ fun WorkbenchSheet(
             }
 
             SettingsSection(
-                "更新与关于",
+                tr("更新与关于", "Updates & About"),
                 showDivider = false,
                 modifier = Modifier.graphicsLayer { alpha = chromeAlpha },
             ) {
                 SettingsIconRow(
-                    title = "应用更新",
+                    title = tr("应用更新", "App Updates"),
                     icon = Icons.Default.Refresh,
                     accent = SettingsAccent.GREEN,
                     subtitle = when {
-                        updateChecking -> "正在检查更新…"
-                        betaChannel -> "Beta 测试通道"
-                        else -> "稳定版通道"
+                        updateChecking -> tr("正在检查更新…", "Checking for updates…")
+                        betaChannel -> tr("Beta 测试通道", "Beta Channel")
+                        else -> tr("稳定版通道", "Stable Channel")
                     },
                     trailing = {
                         Row(
@@ -490,9 +517,9 @@ fun WorkbenchSheet(
                                 checked = betaChannel,
                             )
                             SettingsActionPill(
-                                label = "检查",
+                                label = tr("检查", "Check"),
                                 onClick = { updateViewModel.checkForUpdates() },
-                                onClickLabel = "检查应用更新",
+                                onClickLabel = tr("检查应用更新", "Check for updates"),
                                 enabled = !updateChecking,
                                 busy = updateChecking,
                             )
@@ -501,7 +528,7 @@ fun WorkbenchSheet(
                 )
                 SettingsDivider()
                 SettingsIconRow(
-                    title = "关于与开源许可",
+                    title = tr("关于与开源许可", "About & Open Source Licenses"),
                     icon = Icons.Default.Info,
                     accent = SettingsAccent.BLUE,
                     subtitle = "BD2 ToolsBox · $versionText",
@@ -513,7 +540,7 @@ fun WorkbenchSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             SettingsActionPill(
-                                label = "导出日志",
+                                label = tr("导出日志", "Export Logs"),
                                 onClick = {
                                     onDismiss()
                                     viewModel.exportLogs()
@@ -594,15 +621,15 @@ private fun WorkbenchSettingsLayout(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "设置",
+                        tr("设置", "Settings"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f).semantics { heading() },
                     )
                     SettingsActionPill(
-                        label = versionName?.let { "v$it" } ?: "版本未知",
+                        label = versionName?.let { "v$it" } ?: tr("版本未知", "Unknown Version"),
                         onClick = onOpenAbout,
-                        onClickLabel = "打开关于",
+                        onClickLabel = tr("打开关于", "Open About"),
                         modifier = Modifier.widthIn(max = 176.dp),
                     )
                 }
@@ -802,19 +829,42 @@ private fun SettingsActionPill(
 }
 
 @Composable
+private fun AppLanguagePill(selectedLanguage: AppLanguage, onSelect: (AppLanguage) -> Unit) {
+    LiquidSegmentedSwitch(
+        items = AppLanguage.entries,
+        selected = selectedLanguage,
+        onSelect = onSelect,
+        modifier = Modifier.width(196.dp),
+        elevation = GlassElevation.Subtle,
+    ) { lang, selected ->
+        Text(
+            text = when (lang) {
+                AppLanguage.ZH -> "中文"
+                AppLanguage.EN -> "English"
+                AppLanguage.SYSTEM -> tr("系统", "System")
+            },
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun ThemeModePill(selectedMode: ThemeMode, onSelect: (ThemeMode) -> Unit) {
     LiquidSegmentedSwitch(
         items = ThemeMode.entries,
         selected = selectedMode,
         onSelect = onSelect,
-        modifier = Modifier.width(150.dp),
+        modifier = Modifier.width(196.dp),
         elevation = GlassElevation.Subtle,
     ) { mode, selected ->
         Text(
             text = when (mode) {
-                ThemeMode.LIGHT -> "浅色"
-                ThemeMode.DARK -> "深色"
-                ThemeMode.SYSTEM -> "系统"
+                ThemeMode.LIGHT -> tr("浅色", "Light")
+                ThemeMode.DARK -> tr("深色", "Dark")
+                ThemeMode.SYSTEM -> tr("系统", "System")
             },
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -827,6 +877,7 @@ private fun ThemeModePill(selectedMode: ThemeMode, onSelect: (ThemeMode) -> Unit
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThemeSwatches(selectedTheme: AppTheme, onSelect: (AppTheme) -> Unit) {
+    val isEn = isEnUi()
     FlowRow(
         modifier = Modifier.fillMaxWidth()
             .padding(horizontal = 8.dp)
@@ -834,6 +885,7 @@ private fun ThemeSwatches(selectedTheme: AppTheme, onSelect: (AppTheme) -> Unit)
     ) {
         AppTheme.entries.forEach { theme ->
             val selected = theme == selectedTheme
+            val swatchLabel = if (isEn) theme.labelEn else theme.label
             Box(
                 modifier = Modifier.size(40.dp)
                     .clip(CircleShape)
@@ -842,7 +894,7 @@ private fun ThemeSwatches(selectedTheme: AppTheme, onSelect: (AppTheme) -> Unit)
                         role = Role.RadioButton,
                         onClick = { onSelect(theme) },
                     )
-                    .semantics { contentDescription = theme.label },
+                    .semantics { contentDescription = swatchLabel },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -881,17 +933,17 @@ private fun MaintenanceGrid(
     ) {
         Row(horizontalArrangement = spacing) {
             MaintenanceTile(
-                if (shizukuReady) "Shizuku 已就绪" else "连接 Shizuku",
+                if (shizukuReady) tr("Shizuku 已就绪", "Shizuku Ready") else tr("连接 Shizuku", "Connect Shizuku"),
                 if (shizukuReady) Icons.Default.Check else Icons.Default.Sync,
                 onConnectShizuku,
                 Modifier.weight(1f)
             )
-            MaintenanceTile("重建资源索引", Icons.Default.FindInPage, onRebuildIndex, Modifier.weight(1f))
+            MaintenanceTile(tr("重建资源索引", "Rebuild Bundle Index"), Icons.Default.FindInPage, onRebuildIndex, Modifier.weight(1f))
         }
         Row(horizontalArrangement = spacing) {
-            MaintenanceTile("解包工具", Icons.Default.FolderOpen, onUnpackTool, Modifier.weight(1f))
+            MaintenanceTile(tr("解包工具", "Unpack Tool"), Icons.Default.FolderOpen, onUnpackTool, Modifier.weight(1f))
             if (onClearWikiCache != null) {
-                MaintenanceTile("清 Wiki 缓存", Icons.AutoMirrored.Filled.MenuBook, onClearWikiCache, Modifier.weight(1f))
+                MaintenanceTile(tr("清 Wiki 缓存", "Clear Wiki Cache"), Icons.AutoMirrored.Filled.MenuBook, onClearWikiCache, Modifier.weight(1f))
             } else {
                 Spacer(Modifier.weight(1f))
             }
@@ -936,24 +988,21 @@ private fun AboutDialog(
     GlassAlertDialog(
         onDismissRequest = onDismiss,
         icon = { WorkbenchIconBadge(icon = Icons.Default.Info, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("关于") },
+        title = { Text(tr("关于", "About")) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    "BD2 ToolsBox · 版本 $versionText",
+                    tr("BD2 ToolsBox · 版本 $versionText", "BD2 ToolsBox · Version $versionText"),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    "BD2 ToolsBox 是一款免费开源软件，如果你在任何渠道付费购买了 BD2 ToolsBox，请退款。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "BD2 ToolsBox is a free and open source software. If you paid for it " +
-                            "through any channel, please request a refund.",
+                    tr(
+                        "BD2 ToolsBox 是一款免费开源软件，如果你在任何渠道付费购买了 BD2 ToolsBox，请退款。",
+                        "BD2 ToolsBox is free and open-source software. If you paid for it through any channel, please request a refund."
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -967,30 +1016,28 @@ private fun AboutDialog(
                     // 复制与打开分开：只想复制的人不该被拉去浏览器。
                     IconButton(onClick = {
                         clipboard.setText(AnnotatedString(PROJECT_URL))
-                        // Android 13+ 系统自己会弹「已复制」，再 toast 一次是双重提示；
-                        // 老系统没有这层，保留自己的。
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                            Toast.makeText(context, "地址已复制", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, I18n.tr("地址已复制", "URL copied"), Toast.LENGTH_SHORT).show()
                         }
-                    }) { Icon(Icons.Default.ContentCopy, contentDescription = "复制地址", modifier = Modifier.size(18.dp)) }
+                    }) { Icon(Icons.Default.ContentCopy, contentDescription = tr("复制地址", "Copy URL"), modifier = Modifier.size(18.dp)) }
                     IconButton(onClick = { openUrl(context, PROJECT_URL) }) {
                         Icon(
                             Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = "在浏览器中打开",
+                            contentDescription = tr("在浏览器中打开", "Open in browser"),
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
                 TextButton(onClick = onReplayOnboarding) {
-                    Text("重看引导", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("重看引导", "Replay Onboarding Guide"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         },
         confirmButton = {
-            GlassPrimaryButton(onClick = onOpenLicenses) { Text("开源许可") }
+            GlassPrimaryButton(onClick = onOpenLicenses) { Text(tr("开源许可", "Open Source Licenses")) }
         },
         dismissButton = {
-            GlassSecondaryButton(onClick = onDismiss) { Text("关闭") }
+            GlassSecondaryButton(onClick = onDismiss) { Text(tr("关闭", "Close")) }
         }
     )
 }
@@ -1003,6 +1050,6 @@ private fun openUrl(context: Context, url: String) {
     try {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (e: Exception) {
-        Toast.makeText(context, "没有能打开这个地址的应用", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, I18n.tr("没有能打开这个地址的应用", "No app available to open this URL"), Toast.LENGTH_SHORT).show()
     }
 }

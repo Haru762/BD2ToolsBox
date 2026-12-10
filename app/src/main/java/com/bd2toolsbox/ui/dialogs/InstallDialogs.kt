@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.ConvertedOverwritePlan
 import com.bd2toolsbox.core.model.PrepackPlan
 import com.bd2toolsbox.data.model.*
@@ -46,6 +47,9 @@ import com.bd2toolsbox.ui.components.SelectionRow
 import com.bd2toolsbox.ui.components.ShizukuStepState
 import com.bd2toolsbox.ui.components.ShizukuWizardSheet
 import com.bd2toolsbox.ui.components.rememberShizukuStepState
+import com.bd2toolsbox.ui.i18n.isEnUi
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
 import java.util.Locale
 
 private val InstallPanelShape = RoundedCornerShape(18.dp)
@@ -129,9 +133,9 @@ fun PrepackPlanDialog(
         title = {
             Text(
                 when {
-                    nothingToDo -> "已经全部解包过了"
-                    !plan.enoughSpace -> "空间可能不足"
-                    else -> "批量预解包"
+                    nothingToDo -> tr("已经全部解包过了", "All Bundles Already Cached")
+                    !plan.enoughSpace -> tr("空间可能不足", "Low Storage Space")
+                    else -> tr("批量预解包", "Batch Pre-unpack")
                 }
             )
         },
@@ -150,26 +154,35 @@ fun PrepackPlanDialog(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            "全部 ${plan.total} 个产物都已缓存，预览会直接秒开。",
+                            tr(
+                                "全部 ${plan.total} 个产物都已缓存，预览会直接秒开。",
+                                "All ${plan.total} bundle(s) are already cached. Previews open instantly."
+                            ),
                             textAlign = TextAlign.Center
                         )
                     }
                 } else {
                     Text(
-                        "共 ${plan.total} 个产物，其中 ${plan.alreadyCached} 个已缓存，" +
-                            "本次需解包 ${plan.todo} 个。",
+                        tr(
+                            "共 ${plan.total} 个产物，其中 ${plan.alreadyCached} 个已缓存，本次需解包 ${plan.todo} 个。",
+                            "${plan.total} total bundle(s): ${plan.alreadyCached} cached, ${plan.todo} to unpack."
+                        ),
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodyMedium
                     )
                     InstallPanel {
                         Text(
-                            "· 预计占用 ${formatBytes(plan.estimatedBytes)}" +
-                                if (plan.ratioFromSamples) "（按已有缓存实测比例）" else "（估算）",
+                            tr(
+                                "· 预计占用 ${formatBytes(plan.estimatedBytes)}" +
+                                    if (plan.ratioFromSamples) "（按已有缓存实测比例）" else "（估算）",
+                                "· Estimated size: ${formatBytes(plan.estimatedBytes)}" +
+                                    if (plan.ratioFromSamples) " (sampled from cache)" else " (estimated)"
+                            ),
                             style = MaterialTheme.typography.bodySmall
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "· 当前可用 ${formatBytes(plan.freeBytes)}",
+                            tr("· 当前可用 ${formatBytes(plan.freeBytes)}", "· Free storage: ${formatBytes(plan.freeBytes)}"),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (warnAboutSpace) colors.error else colors.onSurfaceVariant
                         )
@@ -180,13 +193,19 @@ fun PrepackPlanDialog(
                             contentColor = colors.onErrorContainer
                         ) {
                             Text(
-                                "预计占用已接近或超过可用空间，建议先清理存储。",
+                                tr(
+                                    "预计占用已接近或超过可用空间，建议先清理存储。",
+                                    "Estimated cache size approaches or exceeds available storage. Free up space first."
+                                ),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
                     } else {
                         Text(
-                            "已完成的部分会保留，中断后再点会接着做。",
+                            tr(
+                                "已完成的部分会保留，中断后再点会接着做。",
+                                "Completed items are kept; resuming later continues from where it stopped."
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -197,13 +216,13 @@ fun PrepackPlanDialog(
         },
         confirmButton = {
             when {
-                nothingToDo -> GlassPrimaryButton(onClick = onDismiss) { Text("好") }
-                warnAboutSpace -> InstallWarningButton(onClick = onConfirm, label = "仍要继续")
-                else -> GlassPrimaryButton(onClick = onConfirm) { Text("开始") }
+                nothingToDo -> GlassPrimaryButton(onClick = onDismiss) { Text(tr("好", "OK")) }
+                warnAboutSpace -> InstallWarningButton(onClick = onConfirm, label = tr("仍要继续", "Continue Anyway"))
+                else -> GlassPrimaryButton(onClick = onConfirm) { Text(tr("开始", "Start")) }
             }
         },
         dismissButton = {
-            if (!nothingToDo) GlassSecondaryButton(onClick = onDismiss) { Text("取消") }
+            if (!nothingToDo) GlassSecondaryButton(onClick = onDismiss) { Text(tr("取消", "Cancel")) }
         }
     )
 }
@@ -217,11 +236,9 @@ fun PrepackProgressDialog(
     val (done, total, current, detail) = progress
 
     GlassAlertDialog(
-        // 点框外与按返回键都走「后台运行」，而不是什么都不做。
-        // 进度在通知栏和设置里都看得到，关掉不会让人失去线索。
         onDismissRequest = onHide,
         icon = { InstallDialogIcon(Icons.Default.Unarchive) },
-        title = { Text("正在预解包 $done / $total") },
+        title = { Text(tr("正在预解包 $done / $total", "Pre-unpacking $done / $total")) },
         text = {
             InstallPanel(horizontalAlignment = Alignment.CenterHorizontally) {
                 GlassProgressIndicator(
@@ -229,13 +246,11 @@ fun PrepackProgressDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(12.dp))
-                Text(current, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                Text(trRuntime(current), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
                 if (detail.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
-                    // 单个 bundle 要花几秒到几十秒，整体进度条那阵子一动不动。
-                    // 这一行 + 下面那条不定长进度条就是为了让「还在干活」看得出来。
                     Text(
-                        detail,
+                        trRuntime(detail),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center
@@ -249,14 +264,12 @@ fun PrepackProgressDialog(
                 }
             }
         },
-        // 「后台运行」放 confirm 位：它才是这个框的常规出路，
-        // 「停止」是破坏性的，放 dismiss 位并染成错误色。
         confirmButton = {
-            GlassPrimaryButton(onClick = onHide) { Text("后台运行") }
+            GlassPrimaryButton(onClick = onHide) { Text(tr("后台运行", "Run in Background")) }
         },
         dismissButton = {
             GlassSecondaryButton(onClick = onCancel) {
-                Text("停止", color = MaterialTheme.colorScheme.error)
+                Text(tr("停止", "Stop"), color = MaterialTheme.colorScheme.error)
             }
         }
     )
@@ -277,8 +290,8 @@ fun UnpackDialog(
 
     GlassAlertDialog(
         onDismissRequest = { if (unpackState !is UnpackState.Unpacking) resetAndDismiss(onResetState, onDismiss) },
-        icon = { InstallDialogIcon(Icons.Default.Unarchive, contentDescription = "解包工具") },
-        title = { Text("解包工具") },
+        icon = { InstallDialogIcon(Icons.Default.Unarchive, contentDescription = tr("解包工具", "Unpack Tool")) },
+        title = { Text(tr("解包工具", "Unpack Bundle")) },
         text = {
             Column(
                 modifier = Modifier
@@ -288,13 +301,13 @@ fun UnpackDialog(
                 when (val state = unpackState) {
                     is UnpackState.Idle -> InstallPanel {
                         SelectionRow(
-                            label = "输入文件：",
-                            value = inputFile?.lastPathSegment ?: "未选择",
+                            label = tr("输入文件：", "Input File:"),
+                            value = inputFile?.lastPathSegment ?: tr("未选择", "Not selected"),
                             onClick = { filePicker.launch(arrayOf("*/*")) }
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "输出将保存到 Download/outputs/",
+                            tr("输出将保存到 Download/outputs/", "Output saved to Download/outputs/"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -302,25 +315,25 @@ fun UnpackDialog(
                     is UnpackState.Unpacking -> InstallPanel(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("正在解包...", style = MaterialTheme.typography.titleMedium)
+                        Text(tr("正在解包...", "Unpacking..."), style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(12.dp))
                         GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            state.progressMessage,
+                            trRuntime(state.progressMessage),
                             textAlign = TextAlign.Center,
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
                     is UnpackState.Finished -> ResultBlock(
                         icon = Icons.Default.CheckCircle,
-                        title = "成功！",
-                        message = state.message
+                        title = tr("成功！", "Completed"),
+                        message = trRuntime(state.message)
                     )
                     is UnpackState.Failed -> ResultBlock(
                         icon = Icons.Default.Error,
-                        title = "操作失败",
-                        message = state.error,
+                        title = tr("操作失败", "Unpack Failed"),
+                        message = trRuntime(state.error),
                         isError = true
                     )
                 }
@@ -329,15 +342,15 @@ fun UnpackDialog(
         confirmButton = {
             when (unpackState) {
                 is UnpackState.Idle ->
-                    GlassPrimaryButton(onClick = onInitiateUnpack, enabled = inputFile != null) { Text("解包") }
+                    GlassPrimaryButton(onClick = onInitiateUnpack, enabled = inputFile != null) { Text(tr("解包", "Unpack")) }
                 is UnpackState.Finished, is UnpackState.Failed ->
-                    GlassPrimaryButton(onClick = { resetAndDismiss(onResetState, onDismiss) }) { Text("关闭") }
+                    GlassPrimaryButton(onClick = { resetAndDismiss(onResetState, onDismiss) }) { Text(tr("关闭", "Close")) }
                 is UnpackState.Unpacking -> {}
             }
         },
         dismissButton = {
             if (unpackState is UnpackState.Idle) {
-                GlassSecondaryButton(onClick = { resetAndDismiss(onResetState, onDismiss) }) { Text("关闭") }
+                GlassSecondaryButton(onClick = { resetAndDismiss(onResetState, onDismiss) }) { Text(tr("关闭", "Close")) }
             }
         }
     )
@@ -391,12 +404,15 @@ internal fun InGameResultSection(
 
     InstallDialogIcon(
         if (failure != null) Icons.Default.Error else Icons.Default.CheckCircle,
-        contentDescription = if (failure != null) "未全部装入" else "成功",
+        contentDescription = if (failure != null) tr("未全部装入", "Partially failed") else tr("成功", "Succeeded"),
         isError = failure != null
     )
     Spacer(Modifier.height(8.dp))
+    val displayText = failure?.error?.let { trRuntime(it) }
+        ?: (moveState as? MoveState.Success)?.message?.let { trRuntime(it) }
+        ?: successFallback
     Text(
-        failure?.error ?: (moveState as? MoveState.Success)?.message ?: successFallback,
+        displayText,
         style = MaterialTheme.typography.bodyMedium,
         color = tint,
         textAlign = TextAlign.Center
@@ -410,7 +426,7 @@ internal fun InGameResultSection(
         GlassPrimaryButton(onClick = { context.startActivity(gameIntent) }) {
             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("启动游戏")
+            Text(tr("启动游戏", "Launch Game"))
         }
     }
 }
@@ -427,22 +443,17 @@ fun ParallelInstallDialog(
     GlassAlertDialog(
         onDismissRequest = { if (finalResult != null) onDismiss() else onHideToBackground() },
         modifier = Modifier
-            // 处理中固定 80% 屏高：任务行是一条条冒出来的，高度不固定的话
-            // 对话框会随之上下跳。出结果后只剩几行字，再撑到 80% 就是一大片空白，
-            // 所以改成「最多 80%」，让框贴着内容收。
             .then(
                 if (finalResult == null) Modifier.fillMaxHeight(0.8f)
                 else Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.8f).dp)
             )
             .fillMaxWidth(0.95f),
         title = {
-            // 按角色装单个时也走这个对话框，那时说「批量转换」既不批量也没转换
-            // （产物是直接拷进去的），所以按实际条数取措辞。
             Text(
                 when {
-                    finalResult == null -> "正在处理"
-                    installJobs.size <= 1 -> "装入完成"
-                    else -> "批量转换完成"
+                    finalResult == null -> tr("正在处理", "Processing")
+                    installJobs.size <= 1 -> tr("装入完成", "Install Complete")
+                    else -> tr("批量转换完成", "Batch Conversion Complete")
                 },
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = TextAlign.Center
@@ -452,6 +463,7 @@ fun ParallelInstallDialog(
             if (finalResult == null) {
                 val successfulJobs = installJobs.count { it.status is JobStatus.Finished }
                 val failedJobs = installJobs.count { it.status is JobStatus.Failed }
+                val remaining = installJobs.size - successfulJobs - failedJobs
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -459,7 +471,7 @@ fun ParallelInstallDialog(
                     InstallOutcomeChips(
                         successfulJobs = successfulJobs,
                         failedJobs = failedJobs,
-                        extraLabel = "待完成 ${installJobs.size - successfulJobs - failedJobs} 个"
+                        extraLabel = tr("待完成 $remaining 个", "$remaining Pending")
                     )
                     LazyColumn(
                         modifier = Modifier
@@ -481,13 +493,17 @@ fun ParallelInstallDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val isEn = isEnUi()
                     val elapsedLabel = if (finalResult.elapsedTimeMs > 0) {
-                        String.format(Locale.US, "总耗时 %.1f 秒", finalResult.elapsedTimeMs / 1000.0)
+                        if (isEn) String.format(Locale.US, "%.1f s", finalResult.elapsedTimeMs / 1000.0)
+                        else String.format(Locale.US, "总耗时 %.1f 秒", finalResult.elapsedTimeMs / 1000.0)
                     } else {
                         null
                     }
-                    val resultSummary =
-                        "结果：成功 ${finalResult.successfulJobs} 个，失败 ${finalResult.failedJobs} 个。"
+                    val resultSummary = tr(
+                        "结果：成功 ${finalResult.successfulJobs} 个，失败 ${finalResult.failedJobs} 个。",
+                        "Result: ${finalResult.successfulJobs} succeeded, ${finalResult.failedJobs} failed."
+                    )
                     InstallOutcomeChips(
                         successfulJobs = finalResult.successfulJobs,
                         failedJobs = finalResult.failedJobs,
@@ -500,11 +516,10 @@ fun ParallelInstallDialog(
                     )
 
                     if (finalResult.alreadyInGame) {
-                        // 产物直拷进游戏目录这条路没有「装入游戏」这一步。
                         InstallPanel(horizontalAlignment = Alignment.CenterHorizontally) {
                             InGameResultSection(
                                 moveState = moveState,
-                                successFallback = "已装入游戏目录，重启游戏后生效。",
+                                successFallback = tr("已装入游戏目录，重启游戏后生效。", "Installed into game directory. Restart the game to take effect."),
                                 anyInstalled = finalResult.successfulJobs > 0
                             )
                         }
@@ -527,7 +542,6 @@ fun ParallelInstallDialog(
                         FailedJobList(finalResult.failedJobDetails)
                     }
 
-                    // 与失败的分组分开：这些 mod 装上了，只是卸载时没法本地还原。
                     if (finalResult.unfinishedBackups.isNotEmpty()) {
                         UnfinishedBackupList(finalResult.unfinishedBackups)
                     }
@@ -536,9 +550,9 @@ fun ParallelInstallDialog(
         },
         confirmButton = {
             if (finalResult != null) {
-                GlassPrimaryButton(onClick = onDismiss) { Text("确定") }
+                GlassPrimaryButton(onClick = onDismiss) { Text(tr("确定", "OK")) }
             } else {
-                GlassSecondaryButton(onClick = onHideToBackground) { Text("后台运行") }
+                GlassSecondaryButton(onClick = onHideToBackground) { Text(tr("后台运行", "Run in Background")) }
             }
         }
     )
@@ -559,12 +573,12 @@ internal fun InstallOutcomeChips(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         InstallStatChip(
-            label = "成功 $successfulJobs 个",
+            label = tr("成功 $successfulJobs 个", "$successfulJobs Succeeded"),
             tint = colors.tertiaryContainer,
             contentColor = colors.onTertiaryContainer
         )
         InstallStatChip(
-            label = "失败 $failedJobs 个",
+            label = tr("失败 $failedJobs 个", "$failedJobs Failed"),
             tint = if (failedJobs > 0) colors.errorContainer else Color.Unspecified,
             contentColor = if (failedJobs > 0) colors.onErrorContainer else colors.onSurfaceVariant
         )
@@ -593,12 +607,12 @@ private fun InstallStatChip(label: String, tint: Color = Color.Unspecified, cont
 internal fun FailedJobList(details: List<FailedJobInfo>) {
     val colors = MaterialTheme.colorScheme
     InstallDetailGroup(
-        title = "失败的分组：",
+        title = tr("失败的分组：", "Failed Bundles:"),
         details = details,
         accent = colors.error,
         rowColor = colors.errorContainer,
         rowContentColor = colors.onErrorContainer,
-        copyMessage = "错误日志已复制！"
+        copyMessage = I18n.tr("错误日志已复制！", "Error log copied!")
     )
 }
 
@@ -606,13 +620,16 @@ internal fun FailedJobList(details: List<FailedJobInfo>) {
 internal fun UnfinishedBackupList(details: List<FailedJobInfo>) {
     val colors = MaterialTheme.colorScheme
     InstallDetailGroup(
-        title = "未完成的备份：",
-        notice = "这些分组没能存下原版备份，装入本身不受影响；卸载时需重新下载原版。",
+        title = tr("未完成的备份：", "Unfinished Backups:"),
+        notice = tr(
+            "这些分组没能存下原版备份，装入本身不受影响；卸载时需重新下载原版。",
+            "Pristine backups could not be saved for these bundles. Installation succeeded; uninstalling later will download from official CDN."
+        ),
         details = details,
         accent = colors.tertiary,
         rowColor = colors.tertiaryContainer,
         rowContentColor = colors.onTertiaryContainer,
-        copyMessage = "信息已复制！"
+        copyMessage = I18n.tr("信息已复制！", "Info copied!")
     )
 }
 
@@ -641,6 +658,7 @@ private fun InstallDetailGroup(
         }
         details.forEach { detail ->
             Spacer(Modifier.height(8.dp))
+            val localizedError = trRuntime(detail.error)
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -650,8 +668,8 @@ private fun InstallDetailGroup(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClickLabel = "复制详情") {
-                            clipboardManager.setText(AnnotatedString(detail.error))
+                        .clickable(onClickLabel = tr("复制详情", "Copy details")) {
+                            clipboardManager.setText(AnnotatedString(localizedError))
                             Toast.makeText(context, copyMessage, Toast.LENGTH_SHORT).show()
                         }
                         .padding(12.dp)
@@ -659,9 +677,9 @@ private fun InstallDetailGroup(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = if (!detail.displayLabel.isNullOrBlank()) {
-                                "${detail.displayLabel}（${detail.hashedName.take(10)}…）"
+                                "${detail.displayLabel} (${detail.hashedName.take(10)}…)"
                             } else {
-                                "资源包：${detail.hashedName.take(16)}…"
+                                tr("资源包：${detail.hashedName.take(16)}…", "Bundle: ${detail.hashedName.take(16)}…")
                             },
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.labelLarge,
@@ -674,7 +692,7 @@ private fun InstallDetailGroup(
                     Spacer(Modifier.height(4.dp))
                     SelectionContainer {
                         Text(
-                            text = detail.error,
+                            text = localizedError,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         )
@@ -695,7 +713,7 @@ fun ConvertedOverwriteDialog(
     GlassAlertDialog(
         onDismissRequest = onDismiss,
         icon = { InstallDialogIcon(Icons.Default.Warning, isError = true) },
-        title = { Text("会覆盖同一资源包里的 ${plan.total} 个 mod") },
+        title = { Text(tr("会覆盖同一资源包里的 ${plan.total} 个 mod", "Overwrites ${plan.total} Mod(s) in Shared Bundle")) },
         text = {
             Column(
                 modifier = Modifier
@@ -704,8 +722,10 @@ fun ConvertedOverwriteDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    "游戏把多个角色的资源打包在一起，而「直接装入」是整包覆盖，" +
-                        "没法把已装的合并进去。继续的话这些会被还原成原版：",
+                    tr(
+                        "游戏把多个角色的资源打包在一起，而「直接装入」是整包覆盖，没法把已装的合并进去。继续的话这些会被还原成原版：",
+                        "Multiple character assets share this bundle. Direct bundle installation replaces the entire bundle and resets these active mods to pristine:"
+                    ),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 plan.casualties.forEach { (hash, names) ->
@@ -714,12 +734,15 @@ fun ConvertedOverwriteDialog(
                             Text("· $it", style = MaterialTheme.typography.bodySmall)
                         }
                         if (names.size > 6) {
-                            Text("· 还有 ${names.size - 6} 个…", style = MaterialTheme.typography.bodySmall)
+                            Text(tr("· 还有 ${names.size - 6} 个…", "· +${names.size - 6} more…"), style = MaterialTheme.typography.bodySmall)
                         }
                         if (hash in plan.recoverable) {
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "这些 mod 的源文件都还在 —— 改用「转换所选」可以把它们一起重新打包、都保住。",
+                                tr(
+                                    "这些 mod 的源文件都还在 —— 改用「转换所选」可以把它们一起重新打包、都保住。",
+                                    "Source files for these mods are available — use \"Convert & Install\" instead to repack and keep all of them."
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.primary
                             )
@@ -728,8 +751,8 @@ fun ConvertedOverwriteDialog(
                 }
             }
         },
-        confirmButton = { InstallWarningButton(onClick = onConfirm, label = "仍要装入") },
-        dismissButton = { GlassSecondaryButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = { InstallWarningButton(onClick = onConfirm, label = tr("仍要装入", "Overwrite Anyway")) },
+        dismissButton = { GlassSecondaryButton(onClick = onDismiss) { Text(tr("取消", "Cancel")) } }
     )
 }
 @Composable
@@ -737,8 +760,8 @@ fun VersionMismatchWarningDialog(onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     GlassAlertDialog(
         onDismissRequest = onDismiss,
-        icon = { InstallDialogIcon(Icons.Default.Warning, contentDescription = "警告", isError = true) },
-        title = { Text("游戏资源需要更新") },
+        icon = { InstallDialogIcon(Icons.Default.Warning, contentDescription = tr("警告", "Warning"), isError = true) },
+        title = { Text(tr("游戏资源需要更新", "Game Assets Out of Date")) },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -747,7 +770,10 @@ fun VersionMismatchWarningDialog(onDismiss: () -> Unit) {
                     .verticalScroll(rememberScrollState())
             ) {
                 Text(
-                    "检测到游戏出了新版本，但手机上的游戏资源还没更新。",
+                    tr(
+                        "检测到游戏出了新版本，但手机上的游戏资源还没更新。",
+                        "A new game update was detected, but local game assets on this device have not been updated yet."
+                    ),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 InstallPanel(
@@ -755,13 +781,16 @@ fun VersionMismatchWarningDialog(onDismiss: () -> Unit) {
                     contentColor = colors.onErrorContainer
                 ) {
                     Text(
-                        "请先去更新游戏并启动一次（让它下载好最新资源），然后重新打开本应用。",
+                        tr(
+                            "请先去更新游戏并启动一次（让它下载好最新资源），然后重新打开本应用。",
+                            "Update Brown Dust 2 and launch it once to download the latest assets, then reopen this app."
+                        ),
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
             }
         },
-        confirmButton = { GlassPrimaryButton(onClick = onDismiss) { Text("确定") } }
+        confirmButton = { GlassPrimaryButton(onClick = onDismiss) { Text(tr("确定", "OK")) } }
     )
 }
 
@@ -789,22 +818,22 @@ fun BundleScanDialog(
         icon = {
             when (state) {
                 is BundleScanState.Confirmation ->
-                    InstallDialogIcon(Icons.Default.FindInPage, contentDescription = "待扫描")
+                    InstallDialogIcon(Icons.Default.FindInPage, contentDescription = tr("待扫描", "Pending scan"))
                 is BundleScanState.Scanning ->
-                    InstallDialogIcon(Icons.Default.Search, contentDescription = "扫描中")
+                    InstallDialogIcon(Icons.Default.Search, contentDescription = tr("扫描中", "Scanning"))
                 is BundleScanState.Finished ->
-                    InstallDialogIcon(Icons.Default.CheckCircle, contentDescription = "完成")
+                    InstallDialogIcon(Icons.Default.CheckCircle, contentDescription = tr("完成", "Completed"))
                 is BundleScanState.Failed ->
-                    InstallDialogIcon(Icons.Default.Error, contentDescription = "错误", isError = true)
+                    InstallDialogIcon(Icons.Default.Error, contentDescription = tr("错误", "Error"), isError = true)
                 else -> {}
             }
         },
         title = {
             val text = when (state) {
-                is BundleScanState.Confirmation -> "需要建立文件索引"
-                is BundleScanState.Scanning -> "正在建立文件索引..."
-                is BundleScanState.Finished -> "扫描完成"
-                is BundleScanState.Failed -> "扫描失败"
+                is BundleScanState.Confirmation -> tr("需要建立文件索引", "Bundle Index Required")
+                is BundleScanState.Scanning -> tr("正在建立文件索引...", "Building Bundle Index...")
+                is BundleScanState.Finished -> tr("扫描完成", "Index Built")
+                is BundleScanState.Failed -> tr("扫描失败", "Indexing Failed")
                 else -> ""
             }
             Text(text)
@@ -820,13 +849,19 @@ fun BundleScanDialog(
                 when (val s = state) {
                     is BundleScanState.Confirmation -> {
                         Text(
-                            "检测到 ${s.bundleCount} 个新增或已更新的游戏资源，需要扫描建立索引。",
+                            tr(
+                                "检测到 ${s.bundleCount} 个新增或已更新的游戏资源，需要扫描建立索引。",
+                                "Detected ${s.bundleCount} new or updated game bundle(s) that need indexing."
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             textAlign = TextAlign.Center
                         )
                         InstallPanel(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                "扫描耗时取决于资源数量。也可以跳过并使用上次的缓存索引。",
+                                tr(
+                                    "扫描耗时取决于资源数量。也可以跳过并使用上次的缓存索引。",
+                                    "Indexing time depends on bundle count. You may skip and reuse the cached index."
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -835,11 +870,10 @@ fun BundleScanDialog(
                     }
                     is BundleScanState.Scanning -> {
                         InstallPanel(horizontalAlignment = Alignment.CenterHorizontally) {
-                            // -1/-1 是「界面重建恢复」的不确定态：扫描在途但总进度未知
                             val hasProgress = s.currentIndex >= 0 && s.totalCount > 0
                             Text(
-                                if (hasProgress) "正在扫描 ${s.currentIndex + 1} / ${s.totalCount}"
-                                else "正在扫描",
+                                if (hasProgress) tr("正在扫描 ${s.currentIndex + 1} / ${s.totalCount}", "Indexing ${s.currentIndex + 1} / ${s.totalCount}")
+                                else tr("正在扫描", "Indexing"),
                                 style = MaterialTheme.typography.titleMedium,
                                 textAlign = TextAlign.Center
                             )
@@ -853,7 +887,7 @@ fun BundleScanDialog(
                             if (s.currentBundle.isNotEmpty()) {
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    "正在扫描：${s.currentBundle}",
+                                    tr("正在扫描：${s.currentBundle}", "Scanning: ${s.currentBundle}"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -862,7 +896,10 @@ fun BundleScanDialog(
                             }
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "索引将在后台继续建立，收起后可在顶部进度条随时查看",
+                                tr(
+                                    "索引将在后台继续建立，收起后可在顶部进度条随时查看",
+                                    "Indexing continues in the background. You can check progress from the top bar."
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -872,7 +909,7 @@ fun BundleScanDialog(
                     is BundleScanState.Finished -> {
                         ResultBlock(
                             icon = Icons.Default.CheckCircle,
-                            title = s.message
+                            title = trRuntime(s.message)
                         )
                         if (s.failedCount > 0) {
                             InstallPanel(
@@ -881,7 +918,10 @@ fun BundleScanDialog(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    "有 ${s.failedCount} 个文件索引失败（不影响其余的）。",
+                                    tr(
+                                        "有 ${s.failedCount} 个文件索引失败（不影响其余的）。",
+                                        "${s.failedCount} bundle(s) failed to index (other bundles unaffected)."
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     textAlign = TextAlign.Center
                                 )
@@ -891,13 +931,13 @@ fun BundleScanDialog(
                     is BundleScanState.Failed -> {
                         ResultBlock(
                             icon = Icons.Default.Error,
-                            title = s.error,
-                            message = "没有对游戏目录做任何改动。",
+                            title = trRuntime(s.error),
+                            message = tr("没有对游戏目录做任何改动。", "No changes were made to the game directory."),
                             isError = true
                         )
                         if (showConnectionHelp) {
                             GlassSecondaryButton(onClick = { showShizukuWizard = true }) {
-                                Text("打开 Shizuku 连接向导", textAlign = TextAlign.Center)
+                                Text(tr("打开 Shizuku 连接向导", "Open Shizuku Setup Wizard"), textAlign = TextAlign.Center)
                             }
                         }
                     }
@@ -908,17 +948,17 @@ fun BundleScanDialog(
         confirmButton = {
             when (state) {
                 is BundleScanState.Confirmation ->
-                    GlassPrimaryButton(onClick = onConfirm) { Text("开始扫描") }
+                    GlassPrimaryButton(onClick = onConfirm) { Text(tr("开始扫描", "Start Indexing")) }
                 is BundleScanState.Scanning ->
-                    GlassPrimaryButton(onClick = onHide) { Text("后台运行") }
+                    GlassPrimaryButton(onClick = onHide) { Text(tr("后台运行", "Run in Background")) }
                 is BundleScanState.Finished, is BundleScanState.Failed ->
-                    GlassPrimaryButton(onClick = onDismiss) { Text("确定") }
+                    GlassPrimaryButton(onClick = onDismiss) { Text(tr("确定", "OK")) }
                 else -> {}
             }
         },
         dismissButton = {
             if (state is BundleScanState.Confirmation) {
-                GlassSecondaryButton(onClick = onDismiss) { Text("跳过") }
+                GlassSecondaryButton(onClick = onDismiss) { Text(tr("跳过", "Skip")) }
             }
         }
     )

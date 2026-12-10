@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
+import com.bd2toolsbox.core.i18n.I18n
 import java.io.File
 import java.io.OutputStream
 import java.text.SimpleDateFormat
@@ -60,7 +61,8 @@ object LogExporter {
      * 传统路径）。返回写入的 Uri，失败返回 null。
      */
     fun exportToDownloads(context: Context, content: File): Uri? {
-        val name = "BD2ToolsBox日志_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.txt"
+        val prefix = I18n.tr("BD2ToolsBox日志_", "BD2ToolsBox_Log_")
+        val name = "$prefix${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.txt"
         var uri: Uri? = null
         return try {
             val values = android.content.ContentValues().apply {
@@ -101,8 +103,10 @@ object LogExporter {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            context.startActivity(Intent.createChooser(intent, "分享诊断日志")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(
+                Intent.createChooser(intent, I18n.tr("分享诊断日志", "Share Diagnostic Log"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
         } catch (e: Exception) {
             Log.w(TAG, "分享面板拉起失败", e)
         }

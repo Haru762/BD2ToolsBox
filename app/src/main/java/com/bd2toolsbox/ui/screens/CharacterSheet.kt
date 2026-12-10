@@ -81,6 +81,10 @@ import com.bd2toolsbox.ui.dialogs.GlassBadge
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSheetDragHandle
+import com.bd2toolsbox.ui.i18n.isEnUi
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
+import com.bd2toolsbox.ui.i18n.trVariant
 
 /**
  * 同一皮肤槽位下的一个候选形态（单 ZIP 子目录形态、Base+差分形态，或同服装不同版本变体）。
@@ -272,13 +276,16 @@ fun CharacterSheet(
                                 modifier = Modifier.padding(horizontal = 16.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                             ) {
-                                Text("全选 ${selectable.size} 项未装入", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    tr("全选 ${selectable.size} 项未装入", "Select all ${selectable.size} uninstalled"),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
                             }
                         }
 
                         if (entries.isEmpty()) {
                             Text(
-                                "当前角色暂无可用 Mod。",
+                                tr("当前角色暂无可用 Mod。", "No mods available for this character."),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -452,6 +459,7 @@ private fun CharacterSheetHeader(
                 ) {
                     CharacterAvatar(characterName = characterName, size = 60.dp, cornerRadius = 16.dp)
                 }
+                val isEn = isEnUi()
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -459,13 +467,13 @@ private fun CharacterSheetHeader(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        nameCn.ifBlank { characterName },
+                        if (isEn) characterName else nameCn.ifBlank { characterName },
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (nameCn.isNotBlank() && nameCn != characterName) {
+                    if (!isEn && nameCn.isNotBlank() && nameCn != characterName) {
                         Text(
                             characterName,
                             style = MaterialTheme.typography.bodyMedium,
@@ -488,9 +496,10 @@ private fun CharacterSheetHeader(
                 CharacterCountPillRow(total, totalVariants, installed)
             }
             if (activeTaskLabel != null && onOpenTaskCenter != null) {
+                val localizedTaskLabel = trRuntime(activeTaskLabel)
                 LiquidGlassPill(active = true, onClick = onOpenTaskCenter, contentColor = colors.primary) {
                     Text(
-                        "⏳ $activeTaskLabel · 任务中心",
+                        tr("⏳ $localizedTaskLabel · 任务中心", "⏳ $localizedTaskLabel · Task Center"),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -517,8 +526,12 @@ private fun CharacterCountPillRow(total: Int, totalVariants: Int, installed: Int
 @Composable
 private fun CharacterCountPills(total: Int, totalVariants: Int, installed: Int) {
     val colors = MaterialTheme.colorScheme
-    SheetPill("已生效 $installed", colors.primary, luminous = installed > 0)
-    val totalLabel = if (totalVariants > total) "共 $total 套 ($totalVariants 形态)" else "共 $total 套"
+    SheetPill(tr("已生效 $installed", "$installed Active"), colors.primary, luminous = installed > 0)
+    val totalLabel = if (totalVariants > total) {
+        tr("共 $total 套 ($totalVariants 形态)", "$total Costumes ($totalVariants Variants)")
+    } else {
+        tr("共 $total 套", if (total == 1) "1 Costume" else "$total Costumes")
+    }
     SheetPill(totalLabel, colors.secondary)
 }
 
@@ -554,11 +567,11 @@ private fun CharacterSelectionBar(
                     tint = colors.primary,
                     modifier = Modifier.size(18.dp)
                 )
-                Text("已选 $count 项", style = MaterialTheme.typography.labelLarge)
+                Text(tr("已选 $count 项", "$count Selected"), style = MaterialTheme.typography.labelLarge)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onClear) { Text("取消") }
-                GlassPrimaryButton(onClick = onInstall) { Text("装入 $count 项") }
+                TextButton(onClick = onClear) { Text(tr("取消", "Cancel")) }
+                GlassPrimaryButton(onClick = onInstall) { Text(tr("装入 $count 项", "Install ($count)")) }
             }
         }
     }
@@ -567,6 +580,7 @@ private fun CharacterSelectionBar(
 @Composable
 private fun SkinCategoryTitle(category: ModCategory, count: Int) {
     val colors = MaterialTheme.colorScheme
+    val isEn = isEnUi()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -581,7 +595,7 @@ private fun SkinCategoryTitle(category: ModCategory, count: Int) {
                 .background(colors.primary, CircleShape)
         )
         Text(
-            category.label,
+            category.localizedLabel(isEn),
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold
         )
@@ -728,6 +742,7 @@ private fun SkinEntryDetails(
     val costumeCn = remember(meta, fileId) {
         (meta.forFileId(fileId) ?: meta.forDatingId(fileId))?.costumeCn.orEmpty()
     }
+    val isEn = isEnUi()
     val linkedBitmap = rememberVariantThumbnail(
         mod = activeVariant?.source ?: activeVariant?.primary,
         enabled = entry.hasMultipleVariants
@@ -748,9 +763,10 @@ private fun SkinEntryDetails(
 
         if (entry.hasMultipleVariants && linkedBitmap != null) {
             val thumbShape = RoundedCornerShape(12.dp)
+            val activeVarDisplay = activeVariant?.let { trVariant(it.label) }
             val zoomTitle = buildString {
-                append(if (costumeCn.isNotBlank()) costumeCn else entry.costume)
-                activeVariant?.let { append(" · ").append(it.label) }
+                append(if (isEn) entry.costume else costumeCn.ifBlank { entry.costume })
+                activeVarDisplay?.let { append(" · ").append(it) }
             }
             Box(
                 modifier = Modifier
@@ -788,8 +804,13 @@ private fun SkinEntryDetails(
         }
 
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val costumeDisplay = when {
+                isEn -> entry.costume
+                costumeCn.isNotBlank() -> "$costumeCn · ${entry.costume}"
+                else -> entry.costume
+            }
             Text(
-                if (costumeCn.isNotBlank()) "$costumeCn · ${entry.costume}" else entry.costume,
+                costumeDisplay,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
@@ -797,7 +818,7 @@ private fun SkinEntryDetails(
             )
             val subtitle = if (entry.hasMultipleVariants) {
                 val baseTitle = entry.groupSourceTitle ?: currentPrimary.name
-                "$baseTitle · 共 ${entry.variants.size} 个形态"
+                tr("$baseTitle · 共 ${entry.variants.size} 个形态", "$baseTitle · ${entry.variants.size} Variants")
             } else {
                 entry.primary.name
             }
@@ -809,7 +830,7 @@ private fun SkinEntryDetails(
                 overflow = TextOverflow.Ellipsis
             )
             if (isQueued) {
-                SheetPill("队列中", colors.primary, luminous = true)
+                SheetPill(tr("队列中", "Queued"), colors.primary, luminous = true)
             } else if (entry.hasMultipleVariants) {
                 val installedVar = entry.variants.firstOrNull { it.installed }
                 val cachedCount = entry.variants.count { v ->
@@ -820,12 +841,20 @@ private fun SkinEntryDetails(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (installedVar != null) {
-                        SheetPill("● 生效：${installedVar.label}", colors.primary, luminous = true)
+                        val installedLabel = trVariant(installedVar.label)
+                        SheetPill(
+                            tr("● 生效：$installedLabel", "● Active: $installedLabel"),
+                            colors.primary,
+                            luminous = true
+                        )
                     } else {
-                        SheetPill("未装入", colors.outline)
+                        SheetPill(tr("未装入", "Not Installed"), colors.outline)
                     }
                     if (cachedCount > 0) {
-                        SheetPill("已缓存 $cachedCount/${entry.variants.size}", colors.tertiary)
+                        SheetPill(
+                            tr("已缓存 $cachedCount/${entry.variants.size}", "Cached $cachedCount/${entry.variants.size}"),
+                            colors.tertiary
+                        )
                     }
                 }
             } else {
@@ -862,7 +891,7 @@ private fun VariantSelectorPanel(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                "形态",
+                tr("形态", "Variants"),
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurfaceVariant
@@ -877,7 +906,7 @@ private fun VariantSelectorPanel(
                 ) {
                     Icon(
                         Icons.Default.Edit,
-                        contentDescription = "编辑形态名称",
+                        contentDescription = tr("编辑形态名称", "Edit Variant Name"),
                         tint = colors.onSurfaceVariant,
                         modifier = Modifier.size(13.dp)
                     )
@@ -947,12 +976,17 @@ private fun VariantCapsule(
         else -> colors.onSurfaceVariant
     }
 
+    val displayLabel = trVariant(variant.label)
     val originClean = variant.originHint?.trim()?.takeIf {
-        it.isNotEmpty() && it != "/" && !it.removeSuffix("/").equals(variant.label, ignoreCase = true)
+        it.isNotEmpty() && it != "/" &&
+            !it.removeSuffix("/").equals(variant.label, ignoreCase = true) &&
+            !it.removeSuffix("/").equals(displayLabel, ignoreCase = true)
     }
+    val installedTag = tr("已生效", "Active")
+    val cachedTag = tr("已缓存", "Cached")
     val subtitleText = buildString {
-        if (isInstalled) append("已生效")
-        else if (isFastCached) append("已缓存")
+        if (isInstalled) append(installedTag)
+        else if (isFastCached) append(cachedTag)
         if (originClean != null) {
             if (isNotEmpty()) append(" · ")
             append(originClean)
@@ -983,7 +1017,7 @@ private fun VariantCapsule(
         if (thumb != null) {
             Image(
                 bitmap = thumb,
-                contentDescription = variant.label,
+                contentDescription = displayLabel,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(28.dp)
@@ -1007,7 +1041,7 @@ private fun VariantCapsule(
                     Box(Modifier.size(6.dp).background(emerald, CircleShape))
                 }
                 Text(
-                    text = if (!isInstalled && isFastCached) "${variant.label} ⚡" else variant.label,
+                    text = if (!isInstalled && isFastCached) "$displayLabel ⚡" else displayLabel,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = if (isSelected || isInstalled) FontWeight.Bold else FontWeight.SemiBold,
                     color = titleColor,
@@ -1087,13 +1121,13 @@ private fun VariantRenameDialog(
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
-                            text = "编辑形态名称",
+                            text = tr("编辑形态名称", "Edit Variant Name"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = colors.onSurface
                         )
                         Text(
-                            text = "源路径：$sourcePack / $originSuffix",
+                            text = tr("源路径：$sourcePack / $originSuffix", "Source: $sourcePack / $originSuffix"),
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
                             color = colors.onSurfaceVariant,
@@ -1107,11 +1141,17 @@ private fun VariantRenameDialog(
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(3.dp))
-                        Text("动态预览", style = MaterialTheme.typography.labelSmall)
+                        Text(tr("动态预览", "Live Preview"), style = MaterialTheme.typography.labelSmall)
                     }
                 }
 
                 if (targetThumb != null || refThumb != null) {
+                    val refDisplay = referenceVariant?.let { trVariant(it.label) }
+                    val targetDefaultDisplay = trVariant(targetVariant.defaultLabel)
+                    val targetCurrentDisplay = trVariant(targetVariant.label)
+                    val refPaneTag = if (refDisplay != null) tr("基准形态 · $refDisplay", "Reference · $refDisplay") else ""
+                    val targetPaneTag = tr("当前形态 · $targetDefaultDisplay", "Current · $targetDefaultDisplay")
+                    val targetZoomTitle = tr("当前形态 · $targetCurrentDisplay", "Current · $targetCurrentDisplay")
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1123,20 +1163,20 @@ private fun VariantRenameDialog(
                     ) {
                         if (referenceVariant != null && refThumb != null) {
                             VariantCompareImagePane(
-                                tag = "基准形态 · ${referenceVariant.label}",
+                                tag = refPaneTag,
                                 bitmap = refThumb,
                                 highlighted = false,
                                 modifier = Modifier.weight(1f),
-                                onClick = { onZoomImage("基准形态 · ${referenceVariant.label}", refThumb) }
+                                onClick = { onZoomImage(refPaneTag, refThumb) }
                             )
                         }
                         if (targetThumb != null) {
                             VariantCompareImagePane(
-                                tag = "当前形态 · ${targetVariant.defaultLabel}",
+                                tag = targetPaneTag,
                                 bitmap = targetThumb,
                                 highlighted = true,
                                 modifier = Modifier.weight(1.18f),
-                                onClick = { onZoomImage("当前形态 · ${targetVariant.label}", targetThumb) }
+                                onClick = { onZoomImage(targetZoomTitle, targetThumb) }
                             )
                         }
                     }
@@ -1149,7 +1189,7 @@ private fun VariantRenameDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "显示名称",
+                            text = tr("显示名称", "Display Name"),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.onSurface
@@ -1175,7 +1215,7 @@ private fun VariantRenameDialog(
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (draftText.isEmpty()) {
                                 Text(
-                                    text = targetVariant.defaultLabel,
+                                    text = trVariant(targetVariant.defaultLabel),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.onSurfaceVariant.copy(alpha = 0.60f),
                                     maxLines = 1,
@@ -1208,7 +1248,7 @@ private fun VariantRenameDialog(
                             ) {
                                 Icon(
                                     Icons.Default.Close,
-                                    contentDescription = "清除名称",
+                                    contentDescription = tr("清除名称", "Clear Name"),
                                     tint = colors.onSurfaceVariant,
                                     modifier = Modifier.size(14.dp)
                                 )
@@ -1219,7 +1259,7 @@ private fun VariantRenameDialog(
 
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text(
-                        text = "自定义标签",
+                        text = tr("自定义标签", "Custom Tags"),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurfaceVariant
@@ -1267,7 +1307,7 @@ private fun VariantRenameDialog(
                                     ) {
                                         Icon(
                                             Icons.Default.Close,
-                                            contentDescription = "删除标签",
+                                            contentDescription = tr("删除标签", "Delete Tag"),
                                             tint = colors.onSurfaceVariant.copy(alpha = 0.78f),
                                             modifier = Modifier.size(11.dp)
                                         )
@@ -1291,7 +1331,7 @@ private fun VariantRenameDialog(
                                     Box(modifier = Modifier.widthIn(min = 64.dp, max = 128.dp), contentAlignment = Alignment.CenterStart) {
                                         if (newCapsuleText.isEmpty()) {
                                             Text(
-                                                text = "输入标签",
+                                                text = tr("输入标签", "New tag"),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.onSurfaceVariant.copy(alpha = 0.6f)
                                             )
@@ -1328,7 +1368,7 @@ private fun VariantRenameDialog(
                                     ) {
                                         Icon(
                                             Icons.Default.Check,
-                                            contentDescription = "确认添加",
+                                            contentDescription = tr("确认添加", "Confirm Tag"),
                                             tint = colors.primary,
                                             modifier = Modifier.size(12.dp)
                                         )
@@ -1361,7 +1401,7 @@ private fun VariantRenameDialog(
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Text(
-                                        text = "自定义",
+                                        text = tr("自定义", "New Tag"),
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = colors.primary
@@ -1382,17 +1422,17 @@ private fun VariantRenameDialog(
                             onClick = { onSaveAlias(null) },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) {
-                            Text("重置", style = MaterialTheme.typography.labelMedium)
+                            Text(tr("重置", "Reset"), style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     TextButton(onClick = onDismiss) {
-                        Text("取消", style = MaterialTheme.typography.labelMedium)
+                        Text(tr("取消", "Cancel"), style = MaterialTheme.typography.labelMedium)
                     }
                     GlassPrimaryButton(
                         onClick = { onSaveAlias(draftText.trim().ifEmpty { null }) },
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
                     ) {
-                        Text("保存", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text(tr("保存", "Save"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1498,7 +1538,7 @@ private fun VariantImageZoomDialog(
                         onClick = onDismiss,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
                     ) {
-                        Text("关闭", style = MaterialTheme.typography.labelSmall)
+                        Text(tr("关闭", "Close"), style = MaterialTheme.typography.labelSmall)
                     }
                 }
                 Image(
@@ -1537,19 +1577,19 @@ private fun SkinEntryActions(
         ) {
             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(2.dp))
-            Text("预览", style = MaterialTheme.typography.labelMedium)
+            Text(tr("预览", "Preview"), style = MaterialTheme.typography.labelMedium)
         }
         val actionPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
         if (isQueued) {
             GlassPrimaryButton(onClick = onInstall, enabled = false, contentPadding = actionPadding) {
-                Text("处理中…", style = MaterialTheme.typography.labelMedium)
+                Text(tr("处理中…", "Working…"), style = MaterialTheme.typography.labelMedium)
             }
         } else {
             when (actionMode) {
                 PrimaryActionMode.UNINSTALL -> {
                     GlassSecondaryButton(onClick = onRemove, contentPadding = actionPadding) {
                         Text(
-                            "卸载",
+                            tr("卸载", "Uninstall"),
                             style = MaterialTheme.typography.labelMedium,
                             color = lerp(colors.onSurface, colors.error, 0.72f)
                         )
@@ -1557,22 +1597,22 @@ private fun SkinEntryActions(
                 }
                 PrimaryActionMode.FAST_SWITCH_VARIANT -> {
                     GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
-                        Text("⚡ 快速切换", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text(tr("⚡ 快速切换", "⚡ Instant Switch"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
                 PrimaryActionMode.SWITCH_VARIANT -> {
                     GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
-                        Text("切换形态", style = MaterialTheme.typography.labelMedium)
+                        Text(tr("切换形态", "Switch Variant"), style = MaterialTheme.typography.labelMedium)
                     }
                 }
                 PrimaryActionMode.FAST_INSTALL -> {
                     GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
-                        Text("⚡ 快速装入", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text(tr("⚡ 快速装入", "⚡ Instant Install"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
                 PrimaryActionMode.INSTALL -> {
                     GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
-                        Text("装入", style = MaterialTheme.typography.labelMedium)
+                        Text(tr("装入", "Install"), style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -1588,11 +1628,11 @@ private fun SkinEntry.isQueued(queuedModUris: Set<String>, queuedTargetHashes: S
 private fun StatusTag(entry: SkinEntry, isFastCached: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val (label, accent) = when {
-        entry.installed -> "已生效" to colors.primary
-        entry.onlyConverted -> "仅产物" to colors.tertiary
-        entry.hasConverted -> "已转换" to colors.secondary
-        isFastCached -> "已缓存 ⚡" to colors.tertiary
-        else -> "未转换" to colors.outline
+        entry.installed -> tr("已生效", "Active") to colors.primary
+        entry.onlyConverted -> tr("仅产物", "Bundle Only") to colors.tertiary
+        entry.hasConverted -> tr("已转换", "Converted") to colors.secondary
+        isFastCached -> tr("已缓存 ⚡", "Cached ⚡") to colors.tertiary
+        else -> tr("未转换", "Unconverted") to colors.outline
     }
     SheetPill(label, accent, luminous = entry.installed)
 }

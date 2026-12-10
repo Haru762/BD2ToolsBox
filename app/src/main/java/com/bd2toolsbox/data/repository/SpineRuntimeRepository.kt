@@ -2,6 +2,7 @@ package com.bd2toolsbox.data.repository
 
 import android.content.Context
 import android.util.Log
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.PurgeOutcome
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -158,9 +159,14 @@ class SpineRuntimeRepository @Inject constructor(@ApplicationContext private val
                 part.delete()
             }
         }
-        return "所有 Spine 运行时镜像均下载失败。\n" +
-            "请检查网络和存储空间，或从上游取得对应的 JavaScript 文件并放到：\n" +
-            dest.absolutePath
+        return I18n.tr(
+            "所有 Spine 运行时镜像均下载失败。\n" +
+                "请检查网络和存储空间，或从上游取得对应的 JavaScript 文件并放到：\n" +
+                dest.absolutePath,
+            "Failed to download Spine runtime from all mirrors.\n" +
+                "Check your network and storage, or manually place the upstream JavaScript file at:\n" +
+                dest.absolutePath
+        )
     }
 
     /** 占用字节数，给设置页显示。没下过就是 0。 */

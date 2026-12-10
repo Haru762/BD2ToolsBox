@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.data.model.PreviewState
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
 
 private val previewDetailShape = RoundedCornerShape(18.dp)
 
@@ -37,26 +39,26 @@ fun PreviewProgressDialog(
         is PreviewState.Preparing -> GlassAlertDialog(
             onDismissRequest = onHide,
             icon = { PreviewDialogIcon(Icons.Default.ImageSearch) },
-            title = { Text("正在准备预览") },
+            title = { Text(tr("正在准备预览", "Preparing Preview")) },
             text = {
-                PreviewDetailCard(message = state.message) {
+                PreviewDetailCard(message = trRuntime(state.message)) {
                     GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             },
-            confirmButton = { GlassPrimaryButton(onClick = onHide) { Text("收起，继续处理") } }
+            confirmButton = { GlassPrimaryButton(onClick = onHide) { Text(tr("收起，继续处理", "Run in Background")) } }
         )
         is PreviewState.Failed -> GlassAlertDialog(
             onDismissRequest = onDismiss,
             icon = { PreviewDialogIcon(Icons.Default.Error, isError = true) },
-            title = { Text("无法预览") },
+            title = { Text(tr("无法预览", "Preview Failed")) },
             text = {
                 PreviewDetailCard(
-                    message = state.error,
+                    message = trRuntime(state.error),
                     tint = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer
                 )
             },
-            confirmButton = { GlassPrimaryButton(onClick = onDismiss) { Text("好") } }
+            confirmButton = { GlassPrimaryButton(onClick = onDismiss) { Text(tr("好", "OK")) } }
         )
     }
 }
@@ -73,17 +75,20 @@ fun LedgerResetDialog(
         onDismissRequest = onDismiss,
         icon = { PreviewDialogIcon(Icons.Default.History) },
         title = {
-            Text(if (onReconcile != null) "上次装入未完整收尾" else "装入记录提示")
+            Text(
+                if (onReconcile != null) tr("上次装入未完整收尾", "Incomplete Previous Install")
+                else tr("装入记录提示", "Install Ledger Notice")
+            )
         },
-        text = { PreviewDetailCard(message = notice) },
+        text = { PreviewDetailCard(message = trRuntime(notice)) },
         confirmButton = {
             if (onReconcile != null) {
                 GlassPrimaryButton(onClick = {
                     onDismiss()
                     onReconcile()
-                }) { Text("核对并修复记录") }
+                }) { Text(tr("核对并修复记录", "Verify & Reconcile")) }
             } else {
-                GlassPrimaryButton(onClick = onDismiss) { Text("知道了") }
+                GlassPrimaryButton(onClick = onDismiss) { Text(tr("知道了", "Got It")) }
             }
         },
         dismissButton = {
@@ -94,10 +99,10 @@ fun LedgerResetDialog(
                         onDismiss()
                         onDiscard()
                     }) {
-                        Text("忽略并清除记录", color = MaterialTheme.colorScheme.error)
+                        Text(tr("忽略并清除记录", "Discard Record"), color = MaterialTheme.colorScheme.error)
                     }
                 }
-                GlassSecondaryButton(onClick = onDismiss) { Text("稍后") }
+                GlassSecondaryButton(onClick = onDismiss) { Text(tr("稍后", "Later")) }
             }
         }
     )

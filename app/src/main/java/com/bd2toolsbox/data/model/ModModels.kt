@@ -1,6 +1,7 @@
 package com.bd2toolsbox.data.model
 
 import android.net.Uri
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.RepackPlanJob
 import kotlinx.serialization.Serializable
 
@@ -120,44 +121,56 @@ enum class ModKind {
  * 只有确定无效才标。带缺陷的条目进 Mods 列表顶部的「异常mod」折叠区，不进正常
  * 分组，也不可选中 —— 这种 mod 装进游戏要么不被加载、要么在特定界面崩。
  */
-enum class ModDefect(val label: String) {
+enum class ModDefect(val label: String, val labelEn: String) {
     /** bundle 目录名残缺（拷贝路径编码被截断）—— 路径对不上，装入不会生效 */
-    TRUNCATED("文件名损坏：拷贝时被截断，请重新拷贝"),
-
-    /**
-     * 目标 bundle 的 **hex 目录名**压根不在当前画质的 catalog 里 —— 资源被下架/移除，
-     * 或这一代 catalog 里就没有它。这类无从更新（连目标都没了），只能删源文件。
-     *
-     * 注意与另两种「hash 对不上」区分：
-     *  · hex 名还在、只是内层 hash 目录名落后于当前版本 → **不是异常**，进「待更新」
-     *    区，改名即治愈（见 [ModInfo.outdatedCurrentHash]）；
-     *  · hash 目录名对得上**另一档**画质 → 那是 [QUALITY_MISMATCH]，不是这里。
-     */
-    STALE("该资源已从当前游戏移除，无法更新或装入"),
-
-    /**
-     * 产物的内层 hash 目录名与**另一档**画质（HD ↔ SD）的 catalog 对得上 —— 它是按
-     * 另一档转换的，被装进了当前档。
-     *
-     * 必须与「待更新」分开：实测同代 HD/SD 两档 catalog 有 1412 个 hex 同名不同哈希
-     * （尺寸中位缩放 0.616），只看当前档的「hash 不符」根本分不出是版本轮换还是画质错配。
-     * 若按待更新去改名，等于把另一档画质的产物（贴图尺寸都不对）塞进当前档的哈希位，
-     * 游戏照读不误 —— 静默装错画质，比装不上更糟。
-     */
-    QUALITY_MISMATCH("画质不匹配"),
-
+    TRUNCATED(
+        "文件名损坏：拷贝时被截断，请重新拷贝",
+        "Corrupted folder name: truncated during copy, please re-copy"
+    ),
+    STALE(
+        "该资源已从当前游戏移除，无法更新或装入",
+        "Asset removed from current game build; cannot update or install"
+    ),
+    QUALITY_MISMATCH(
+        "画质不匹配",
+        "Asset quality mismatch (HD vs SD)"
+    ),
     /** 产物 __data 文件头对不上（不是 UnityFS / 声明的总长度与实际不符）—— 半截文件 */
-    CORRUPT("文件损坏（截断或不完整），装入会导致游戏崩溃"),
-
+    CORRUPT(
+        "文件损坏（截断或不完整），装入会导致游戏崩溃",
+        "Corrupted bundle (truncated or incomplete); installing would crash the game"
+    ),
     /** 一个文件夹混入了多个 bundle 的文件，resolver 判定需要拆分 */
-    INVALID("此文件夹混入了多个角色的文件，请拆分后再导入"),
+    INVALID(
+        "此文件夹混入了多个角色的文件，请拆分后再导入",
+        "Folder mixes assets from multiple characters; split into separate folders"
+    ),
+    UNSUPPORTED_ARCHIVE(
+        "压缩包格式不支持（实为 RAR/7z，请解压为文件夹或转成标准 ZIP）",
+        "Unsupported archive format (RAR/7z detected; extract to a folder or repack as ZIP)"
+    ),
+    CORRUPT_ARCHIVE(
+        "压缩包损坏、为空或已加密，无法读取内部文件",
+        "Archive is corrupted, empty, or password-protected"
+    ),
+    NESTED_ARCHIVE(
+        "套娃压缩包（内含子压缩包），请先解压出一层",
+        "Nested archive detected (contains inner archives); extract one level first"
+    ),
+    PACKED_BUNDLE_ARCHIVE(
+        "已转换的安卓产物被装在 ZIP 内，请解压成文件夹放入",
+        "Pre-converted Android bundle is inside a ZIP; extract it as a folder first"
+    ),
+    INCOMPLETE_SPINE(
+        "Mod 源文件残缺（Spine 动画需同时包含骨骼、图集与贴图）",
+        "Incomplete Spine mod (requires skeleton .skel/.json, .atlas, and .png texture)"
+    ),
+    NOT_MOD_CONTENT(
+        "非有效 Mod 文件（仅含预览图、说明文档或无关杂物）",
+        "Not a valid Mod package (contains only preview images, readme, or unrelated files)"
+    );
 
-    UNSUPPORTED_ARCHIVE("压缩包格式不支持（实为 RAR/7z，请解压为文件夹或转成标准 ZIP）"),
-    CORRUPT_ARCHIVE("压缩包损坏、为空或已加密，无法读取内部文件"),
-    NESTED_ARCHIVE("套娃压缩包（内含子压缩包），请先解压出一层"),
-    PACKED_BUNDLE_ARCHIVE("已转换的安卓产物被装在 ZIP 内，请解压成文件夹放入"),
-    INCOMPLETE_SPINE("Mod 源文件残缺（Spine 动画需同时包含骨骼、图集与贴图）"),
-    NOT_MOD_CONTENT("非有效 Mod 文件（仅含预览图、说明文档或无关杂物）");
+    fun localizedLabel(isEn: Boolean = I18n.isEn()): String = if (isEn) labelEn else label
 
     val isSourceContentDefect: Boolean
         get() = this == UNSUPPORTED_ARCHIVE ||
@@ -173,11 +186,13 @@ enum class ModDefect(val label: String) {
  *
  * 顺序即列表里的展示顺序：过场动画最常被替换，放最前；「其他」兜底垫底。
  */
-enum class ModCategory(val label: String) {
-    CUTSCENE("过场动画"),
-    ILLUST("立绘"),
-    DATING("心契之约"),
-    OTHER("其他"),
+enum class ModCategory(val label: String, val labelEn: String) {
+    CUTSCENE("过场动画", "Cutscene"),
+    ILLUST("立绘", "Idle / Illustration"),
+    DATING("心契之约", "Fated Guest"),
+    OTHER("其他", "Other");
+
+    fun localizedLabel(isEn: Boolean = I18n.isEn()): String = if (isEn) labelEn else label
 }
 
 /**
@@ -417,16 +432,23 @@ data class InstallJob(
 )
 
 fun InstallJob.readableTitle(): String {
-    if (!pcExclusiveLabel.isNullOrBlank()) return pcExclusiveLabel
+    if (!pcExclusiveLabel.isNullOrBlank()) return I18n.localizeRuntimeNonNull(pcExclusiveLabel)
     val mods = job.modsToInstall
     val mod = mods.firstOrNull()
-        ?: return "原版还原 · ${job.hashedName.take(12)}…"
+        ?: return I18n.tr(
+            "原版还原 · ${job.hashedName.take(12)}…",
+            "Restore Pristine · ${job.hashedName.take(12)}…"
+        )
     val firstLabel = when {
         mod.character.isNotBlank() && mod.costume.isNotBlank() -> "${mod.character} · ${mod.costume}"
         mod.character.isNotBlank() -> "${mod.character} · ${mod.name}"
         else -> mod.name
     }
-    return if (mods.size > 1) "$firstLabel 等 ${mods.size} 项" else firstLabel
+    return if (mods.size > 1) {
+        I18n.tr("$firstLabel 等 ${mods.size} 项", "$firstLabel + ${mods.size - 1} more")
+    } else {
+        firstLabel
+    }
 }
 
 data class FailedJobInfo(

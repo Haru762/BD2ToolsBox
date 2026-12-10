@@ -33,6 +33,8 @@ import com.bd2toolsbox.data.model.MergeState
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.MoveState
 import com.bd2toolsbox.data.model.UninstallState
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
 
 @Composable
 fun UninstallAllDialog(
@@ -48,11 +50,11 @@ fun UninstallAllDialog(
 
     GlassDetailDialog(
         title = when {
-            error != null -> "卸载失败"
-            canUninstall -> "一键卸载全部 mod"
-            else -> "没有需要卸载的 mod"
+            error != null -> tr("卸载失败", "Uninstall Failed")
+            canUninstall -> tr("一键卸载全部 mod", "Uninstall All Mods")
+            else -> tr("没有需要卸载的 mod", "No Active Mods to Uninstall")
         },
-        subtitle = "游戏资源",
+        subtitle = tr("游戏资源", "Game Assets"),
         icon = when {
             error != null -> Icons.Default.Error
             canUninstall -> Icons.Default.RestartAlt
@@ -66,24 +68,23 @@ fun UninstallAllDialog(
         onDismissRequest = onDismiss,
         actions = {
             if (canUninstall) {
-                GlassDetailAction("取消", onDismiss, prominent = false)
-                GlassDetailAction("开始卸载", onConfirm, tone = GlassDetailTone.Danger)
+                GlassDetailAction(tr("取消", "Cancel"), onDismiss, prominent = false)
+                GlassDetailAction(tr("开始卸载", "Uninstall All"), onConfirm, tone = GlassDetailTone.Danger)
             } else {
-                GlassDetailAction("好", onDismiss)
+                GlassDetailAction(tr("好", "OK"), onDismiss)
             }
         },
         body = {
             when {
                 error != null -> {
-                    // 检测失败不代表游戏目录已经是原版。
                     GlassDetailPanel(tone = GlassDetailTone.Danger) {
-                        Text(error, style = MaterialTheme.typography.bodyMedium)
-                        Text("没有对游戏目录做任何改动。", style = MaterialTheme.typography.bodySmall)
+                        Text(trRuntime(error), style = MaterialTheme.typography.bodyMedium)
+                        Text(tr("没有对游戏目录做任何改动。", "No changes were made to the game directory."), style = MaterialTheme.typography.bodySmall)
                     }
                     if (detail != null) {
                         var expanded by remember(detail) { mutableStateOf(false) }
                         GlassDetailAction(
-                            if (expanded) "收起详细原因" else "详细原因",
+                            if (expanded) tr("收起详细原因", "Hide Details") else tr("详细原因", "Details"),
                             onClick = { expanded = !expanded },
                             prominent = false,
                             icon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -91,7 +92,7 @@ fun UninstallAllDialog(
                         if (expanded) {
                             GlassDetailPanel {
                                 SelectionContainer {
-                                    Text(detail, style = MaterialTheme.typography.bodySmall)
+                                    Text(trRuntime(detail), style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
@@ -99,30 +100,46 @@ fun UninstallAllDialog(
                 }
                 !canUninstall -> GlassDetailPanel {
                     Text(
-                        "游戏目录里所有资源都是官方原版，没有检测到被修改的 bundle。",
+                        tr(
+                            "游戏目录里所有资源都是官方原版，没有检测到被修改的 bundle。",
+                            "All game bundles match official pristine files. No modified assets detected."
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
                 else -> {
                     GlassDetailPanel(tone = GlassDetailTone.Accent) {
-                        GlassDetailPill("${plan.bundles.size} 个已修改资源", tone = GlassDetailTone.Accent)
-                        Text("将全部还原成官方原版。", style = MaterialTheme.typography.bodyMedium)
+                        GlassDetailPill(
+                            tr("${plan.bundles.size} 个已修改资源", "${plan.bundles.size} Modified Bundle(s)"),
+                            tone = GlassDetailTone.Accent
+                        )
+                        Text(tr("将全部还原成官方原版。", "All modified bundles will be restored to pristine official files."), style = MaterialTheme.typography.bodyMedium)
                         if (plan.fromBackup > 0) {
                             Text(
-                                "${plan.fromBackup} 个可用本地备份直接还原（无需下载）",
+                                tr(
+                                    "${plan.fromBackup} 个可用本地备份直接还原（无需下载）",
+                                    "${plan.fromBackup} restorable directly from local backup (no download needed)"
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
                         if (plan.needDownload > 0) {
                             Text(
-                                "${plan.needDownload} 个没有备份，需从官方 CDN 下载" +
-                                    if (plan.downloadBytes > 0) "（约 ${formatBytes(plan.downloadBytes)}）" else "",
+                                tr(
+                                    "${plan.needDownload} 个没有备份，需从官方 CDN 下载" +
+                                        if (plan.downloadBytes > 0) "（约 ${formatBytes(plan.downloadBytes)}）" else "",
+                                    "${plan.needDownload} without local backup, will download from official CDN" +
+                                        if (plan.downloadBytes > 0) " (~${formatBytes(plan.downloadBytes)})" else ""
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
                     }
                     Text(
-                        "还原完成后需要再点一次「装入游戏」，并重启游戏才生效。",
+                        tr(
+                            "还原完成后需要再点一次「装入游戏」，并重启游戏才生效。",
+                            "Tap \"Install to Game\" after preparation completes, then restart the game."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
@@ -144,20 +161,20 @@ fun RenameModDialog(
     val colors = MaterialTheme.colorScheme
 
     GlassDetailDialog(
-        title = "重命名",
-        subtitle = "编辑 mod",
+        title = tr("重命名", "Rename"),
+        subtitle = tr("编辑 mod", "Edit Mod"),
         icon = Icons.Default.Edit,
         onDismissRequest = onDismiss,
         actions = {
-            GlassDetailAction("取消", onDismiss, prominent = false)
-            GlassDetailAction("保存", onClick = { onConfirm(mod, text) })
+            GlassDetailAction(tr("取消", "Cancel"), onDismiss, prominent = false)
+            GlassDetailAction(tr("保存", "Save"), onClick = { onConfirm(mod, text) })
         },
         body = {
             GlassDetailPanel {
-                Text("自动识别的名字", style = MaterialTheme.typography.labelMedium)
+                Text(tr("自动识别的名字", "Auto-detected Name"), style = MaterialTheme.typography.labelMedium)
                 Text("${mod.character} - ${mod.costume}", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "目标：${mod.targetHash}",
+                    tr("目标：${mod.targetHash}", "Target: ${mod.targetHash}"),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -166,8 +183,8 @@ fun RenameModDialog(
                 value = text,
                 onValueChange = { text = it },
                 singleLine = true,
-                label = { Text("自定义名称") },
-                supportingText = { Text("留空则用自动识别的名字") },
+                label = { Text(tr("自定义名称", "Custom Name")) },
+                supportingText = { Text(tr("留空则用自动识别的名字", "Leave empty to use auto-detected name")) },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = dialogPanelContainerColor(colors.primaryContainer).copy(alpha = 0.48f),
@@ -188,21 +205,24 @@ fun DeleteFolderConfirmationDialog(
     if (mod == null) return
 
     GlassDetailDialog(
-        title = "从手机删除？",
-        subtitle = "删除文件",
+        title = tr("从手机删除？", "Delete from Device?"),
+        subtitle = tr("删除文件", "Delete Files"),
         icon = Icons.Default.DeleteForever,
         tone = GlassDetailTone.Danger,
         onDismissRequest = onDismiss,
         actions = {
-            GlassDetailAction("取消", onDismiss, prominent = false)
-            GlassDetailAction("永久删除", onClick = { onConfirm(mod) }, tone = GlassDetailTone.Danger)
+            GlassDetailAction(tr("取消", "Cancel"), onDismiss, prominent = false)
+            GlassDetailAction(tr("永久删除", "Delete Permanently"), onClick = { onConfirm(mod) }, tone = GlassDetailTone.Danger)
         },
         body = {
             GlassDetailPanel(tone = GlassDetailTone.Danger) {
-                Text("将永久删除「${mod.name}」在手机上的文件，无法恢复。")
+                Text(tr("将永久删除「${mod.name}」在手机上的文件，无法恢复。", "Permanently delete \"${mod.name}\" from your device? This cannot be undone."))
             }
             Text(
-                "如果只是不想在列表里看到它，请改用「从列表隐藏」，那不会删任何文件。",
+                tr(
+                    "如果只是不想在列表里看到它，请改用「从列表隐藏」，那不会删任何文件。",
+                    "To remove it from the list without deleting files, use \"Hide from List\" instead."
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -219,26 +239,31 @@ fun RemoveModConfirmationDialog(
     if (mod == null) return
 
     GlassDetailDialog(
-        title = "移除这个 mod？",
-        subtitle = "游戏资源",
+        title = tr("移除这个 mod？", "Uninstall This Mod?"),
+        subtitle = tr("游戏资源", "Game Assets"),
         icon = Icons.Default.RemoveCircleOutline,
         tone = GlassDetailTone.Danger,
         onDismissRequest = onDismiss,
         actions = {
-            GlassDetailAction("取消", onDismiss, prominent = false)
-            GlassDetailAction("移除", onClick = { onConfirm(mod) }, tone = GlassDetailTone.Danger)
+            GlassDetailAction(tr("取消", "Cancel"), onDismiss, prominent = false)
+            GlassDetailAction(tr("移除", "Uninstall"), onClick = { onConfirm(mod) }, tone = GlassDetailTone.Danger)
         },
         body = {
             GlassDetailPanel {
-                Text("将把「${mod.name}」从游戏里移除。", style = MaterialTheme.typography.titleSmall)
+                Text(tr("将把「${mod.name}」从游戏里移除。", "Remove \"${mod.name}\" from the game."), style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "如果同一个目标还装着其他 mod，会重新打包一次只保留它们；" +
-                        "否则会取回官方原版盖回去。",
+                    tr(
+                        "如果同一个目标还装着其他 mod，会重新打包一次只保留它们；否则会取回官方原版盖回去。",
+                        "If other mods share this bundle, it will be repacked keeping only the remaining mods; otherwise the pristine official bundle will be restored."
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
             Text(
-                "完成后需再点一次「装入游戏」，并重启游戏才生效。",
+                tr(
+                    "完成后需再点一次「装入游戏」，并重启游戏才生效。",
+                    "Tap \"Install to Game\" once ready, then restart the game."
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -255,19 +280,19 @@ fun UninstallConfirmationDialog(
     if (targetHash == null) return
 
     GlassDetailDialog(
-        title = "确认还原",
-        subtitle = "原版文件",
+        title = tr("确认还原", "Restore Pristine Bundle"),
+        subtitle = tr("原版文件", "Pristine Assets"),
         icon = Icons.Default.Warning,
         tone = GlassDetailTone.Danger,
         onDismissRequest = onDismiss,
         actions = {
-            GlassDetailAction("取消", onDismiss, prominent = false)
-            GlassDetailAction("确认", onClick = { onConfirm(targetHash) }, tone = GlassDetailTone.Danger)
+            GlassDetailAction(tr("取消", "Cancel"), onDismiss, prominent = false)
+            GlassDetailAction(tr("确认", "Confirm"), onClick = { onConfirm(targetHash) }, tone = GlassDetailTone.Danger)
         },
         body = {
-            Text("确定要还原这一组文件的原版内容吗？", style = MaterialTheme.typography.bodyMedium)
+            Text(tr("确定要还原这一组文件的原版内容吗？", "Restore this bundle to its official pristine state?"), style = MaterialTheme.typography.bodyMedium)
             GlassDetailPanel {
-                Text("目标", style = MaterialTheme.typography.labelMedium)
+                Text(tr("目标", "Target"), style = MaterialTheme.typography.labelMedium)
                 Text(targetHash, style = MaterialTheme.typography.bodyMedium)
             }
         },
@@ -283,41 +308,41 @@ fun UninstallDialog(
     onDismiss: () -> Unit,
 ) {
     val (title, icon, tone) = when (state) {
-        is UninstallState.Downloading -> Triple("正在还原原版文件", Icons.Default.Download, GlassDetailTone.Accent)
+        is UninstallState.Downloading -> Triple(tr("正在还原原版文件", "Restoring Pristine Files"), Icons.Default.Download, GlassDetailTone.Accent)
         is UninstallState.Finished -> Triple(
-            if (state.command == null) "还原成功" else "原版文件已就绪",
+            if (state.command == null) tr("还原成功", "Restored Successfully") else tr("原版文件已就绪", "Pristine Files Ready"),
             Icons.Default.CheckCircle,
             GlassDetailTone.Success,
         )
-        is UninstallState.Failed -> Triple("还原失败", Icons.Default.Error, GlassDetailTone.Danger)
+        is UninstallState.Failed -> Triple(tr("还原失败", "Restore Failed"), Icons.Default.Error, GlassDetailTone.Danger)
         else -> return
     }
     val busy = state is UninstallState.Downloading
     GlassDetailDialog(
         title = title,
-        subtitle = "游戏资源",
+        subtitle = tr("游戏资源", "Game Assets"),
         icon = icon,
         tone = tone,
         onDismissRequest = onDismiss,
         dismissible = !busy,
         actions = if (busy) null else {
-            { GlassDetailAction("确定", onDismiss) }
+            { GlassDetailAction(tr("确定", "OK"), onDismiss) }
         },
         body = {
             when (state) {
                 is UninstallState.Downloading -> GlassDetailPanel(tone = GlassDetailTone.Accent) {
-                    Text("正在下载原版文件", style = MaterialTheme.typography.labelMedium)
+                    Text(tr("正在下载原版文件", "Downloading Pristine Bundle"), style = MaterialTheme.typography.labelMedium)
                     Text(state.hashedName, style = MaterialTheme.typography.bodyMedium)
                     GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
                     if (state.progressMessage.isNotBlank()) {
-                        Text(state.progressMessage, style = MaterialTheme.typography.bodySmall)
+                        Text(trRuntime(state.progressMessage), style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 is UninstallState.Finished -> {
                     GlassDetailPanel(tone = GlassDetailTone.Success) {
                         Text(
-                            if (state.command == null) "原版资源已装回游戏目录。"
-                            else "原版文件已保存到下载（Download）目录。",
+                            if (state.command == null) tr("原版资源已装回游戏目录。", "Pristine bundle restored to game directory.")
+                            else tr("原版文件已保存到下载（Download）目录。", "Pristine bundle saved to Download directory."),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -332,7 +357,7 @@ fun UninstallDialog(
                     }
                 }
                 is UninstallState.Failed -> GlassDetailPanel(tone = GlassDetailTone.Danger) {
-                    Text(state.error, style = MaterialTheme.typography.bodyMedium)
+                    Text(trRuntime(state.error), style = MaterialTheme.typography.bodyMedium)
                 }
                 else -> Unit
             }
@@ -343,21 +368,21 @@ fun UninstallDialog(
 @Composable
 fun MergeSpineDialog(state: MergeState, onDismiss: () -> Unit) {
     val (title, icon, tone) = when (state) {
-        is MergeState.Merging -> Triple("正在合并 Spine 资源", Icons.Default.Merge, GlassDetailTone.Accent)
-        is MergeState.Finished -> Triple("合并成功", Icons.Default.CheckCircle, GlassDetailTone.Success)
-        is MergeState.Failed -> Triple("合并失败", Icons.Default.Error, GlassDetailTone.Danger)
+        is MergeState.Merging -> Triple(tr("正在合并 Spine 资源", "Merging Spine Assets"), Icons.Default.Merge, GlassDetailTone.Accent)
+        is MergeState.Finished -> Triple(tr("合并成功", "Merge Completed"), Icons.Default.CheckCircle, GlassDetailTone.Success)
+        is MergeState.Failed -> Triple(tr("合并失败", "Merge Failed"), Icons.Default.Error, GlassDetailTone.Danger)
         else -> return
     }
     val busy = state is MergeState.Merging
     GlassDetailDialog(
         title = title,
-        subtitle = "Spine 资源",
+        subtitle = tr("Spine 资源", "Spine Assets"),
         icon = icon,
         tone = tone,
         onDismissRequest = onDismiss,
         dismissible = !busy,
         actions = if (busy) null else {
-            { GlassDetailAction("确定", onDismiss) }
+            { GlassDetailAction(tr("确定", "OK"), onDismiss) }
         },
         body = {
             GlassDetailPanel(tone = tone) {
@@ -365,12 +390,12 @@ fun MergeSpineDialog(state: MergeState, onDismiss: () -> Unit) {
                     is MergeState.Merging -> {
                         GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Text(
-                            state.progressMessage.ifBlank { "正在读取并合并资源。" },
+                            trRuntime(state.progressMessage.ifBlank { "正在读取并合并资源。" }),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    is MergeState.Finished -> Text(state.message, style = MaterialTheme.typography.bodyMedium)
-                    is MergeState.Failed -> Text(state.error, style = MaterialTheme.typography.bodyMedium)
+                    is MergeState.Finished -> Text(trRuntime(state.message), style = MaterialTheme.typography.bodyMedium)
+                    is MergeState.Failed -> Text(trRuntime(state.error), style = MaterialTheme.typography.bodyMedium)
                     else -> Unit
                 }
             }

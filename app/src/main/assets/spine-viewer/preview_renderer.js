@@ -6,7 +6,54 @@
     const status = element('status');
     const params = new URLSearchParams(window.location.search);
     const theme = params.get('theme') === 'light' ? 'light' : 'dark';
+    const isEn = params.get('lang') === 'en';
     document.documentElement.dataset.theme = theme;
+
+    function applyStaticI18n() {
+        if (!isEn) return;
+        document.documentElement.lang = 'en';
+        document.title = 'Spine Preview';
+        const quickBar = element('quick-bar');
+        if (quickBar) quickBar.setAttribute('aria-label', 'Quick actions');
+        const setText = (id, text) => {
+            const el = element(id);
+            if (el) el.textContent = text;
+        };
+        setText('close-preview', 'Back');
+        setText('framing-mode', 'View: Subject');
+        setText('rotate-screen', 'Rotate');
+        setText('status', 'Loading Spine preview…');
+        const toggle = element('toggle-button');
+        if (toggle) toggle.setAttribute('aria-label', 'Toggle control panel');
+
+        const titles = document.querySelectorAll('.control-group-title');
+        const enTitles = ['Camera & Speed', 'Display & Controls', 'Skins', 'Animations'];
+        titles.forEach((node, idx) => {
+            if (enTitles[idx]) node.textContent = enTitles[idx];
+        });
+        const labelMap = {
+            'zoom': 'Zoom',
+            'speed': 'Speed',
+            'default-mix': 'Mix Transition',
+            'colorInput': 'Background',
+            'pma': 'Premultiplied Alpha',
+        };
+        Object.entries(labelMap).forEach(([forId, text]) => {
+            const lbl = document.querySelector('label[for="' + forId + '"]');
+            if (lbl) lbl.textContent = text;
+        });
+        const pmaSelect = element('pma');
+        if (pmaSelect) {
+            const optMap = { auto: 'Auto (Atlas Default)', on: 'On', off: 'Off' };
+            Array.from(pmaSelect.options).forEach(opt => {
+                if (optMap[opt.value]) opt.textContent = optMap[opt.value];
+            });
+        }
+        setText('reset-position', 'Reset Pos');
+        setText('pause-animation', 'Pause / Play');
+        setText('reset-zoom', 'Reset Zoom');
+    }
+    applyStaticI18n();
 
     function fileUrl(path) {
         if (!path || !path.startsWith('/') || path.split('/').some(part => part === '..')) {
@@ -249,7 +296,11 @@
         let framingMode = 'subject';
         const framingButton = element('framing-mode');
         const updateFramingLabel = () => {
-            framingButton.textContent = framingMode === 'subject' ? '视角：角色' : '视角：全景';
+            if (isEn) {
+                framingButton.textContent = framingMode === 'subject' ? 'View: Subject' : 'View: Full Scene';
+            } else {
+                framingButton.textContent = framingMode === 'subject' ? '视角：角色' : '视角：全景';
+            }
         };
         framingButton.addEventListener('click', () => {
             framingMode = framingMode === 'subject' ? 'scene' : 'subject';
@@ -618,7 +669,8 @@
 
     function fail(error) {
         status.hidden = false;
-        status.textContent = 'Spine preview could not start.\n' + error.message;
+        const prefix = isEn ? 'Spine preview could not start.\n' : '无法启动 Spine 预览：\n';
+        status.textContent = prefix + error.message;
         console.error(error);
     }
 

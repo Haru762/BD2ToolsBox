@@ -1,5 +1,6 @@
 package com.bd2toolsbox.feature.preview
 
+import com.bd2toolsbox.core.i18n.I18n
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -61,7 +62,11 @@ object PreviewVariantBridge {
     suspend fun prepareVariant(sessionId: String, uriString: String): PreparedPreviewPaths {
         val current = _session.value
         if (current == null || current.sessionId != sessionId) {
-            return PreparedPreviewPaths(null, null, "预览会话已过期，请返回列表重新打开")
+            return PreparedPreviewPaths(
+                null,
+                null,
+                I18n.tr("预览会话已过期，请返回列表重新打开", "Preview session expired. Please reopen from the mod list.")
+            )
         }
         val result = current.loader(uriString)
         if (result.skelPath != null && result.atlasPath != null && _session.value?.sessionId == sessionId) {

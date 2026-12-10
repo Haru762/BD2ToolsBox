@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.repository.UpdateRepository
 import android.Manifest
 import android.content.Intent
@@ -269,13 +270,20 @@ class MainActivity : ComponentActivity() {
      */
     private fun installUpdateApk() {
         val file = updateRepository.downloadedApkFile() ?: run {
-            Toast.makeText(this, "安装包不存在，请重新检查更新", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                I18n.tr("安装包不存在，请重新检查更新", "Update APK not found. Check for updates again."),
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
         if (!packageManager.canRequestPackageInstalls()) {
             Toast.makeText(
                 this,
-                "请先允许 BD2 ToolsBox 安装应用，回来后再点一次安装",
+                I18n.tr(
+                    "请先允许 BD2 ToolsBox 安装应用，回来后再点一次安装",
+                    "Allow BD2 ToolsBox to install unknown apps, then return and tap Install again."
+                ),
                 Toast.LENGTH_LONG
             ).show()
             runCatching {
@@ -297,21 +305,31 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }.onFailure {
-            Toast.makeText(this, "无法启动安装器：${it.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                I18n.tr("无法启动安装器：${it.message}", "Failed to launch package installer: ${it.message}"),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
     private fun recheckShizukuWithFeedback(viewModel: MainViewModel) {
         val message = when (queryShizukuStepState(this)) {
-            ShizukuStepState.NOT_INSTALLED -> "尚未安装 Shizuku，请先按引导下载安装"
-            ShizukuStepState.NOT_RUNNING -> "Shizuku 服务尚未启动，请先按引导开启无线调试并启动"
+            ShizukuStepState.NOT_INSTALLED -> I18n.tr(
+                "尚未安装 Shizuku，请先按引导下载安装",
+                "Shizuku is not installed. Follow the guide to install it first."
+            )
+            ShizukuStepState.NOT_RUNNING -> I18n.tr(
+                "Shizuku 服务尚未启动，请先按引导开启无线调试并启动",
+                "Shizuku service is not running. Enable Wireless Debugging and start Shizuku."
+            )
             ShizukuStepState.PERMISSION_NEEDED -> {
                 requestShizukuPermissionSafely(this, SHIZUKU_PERMISSION_REQUEST_CODE)
                 return
             }
             ShizukuStepState.READY -> {
                 viewModel.recheckShizuku()
-                "Shizuku 已连接就绪，可以装入游戏了"
+                I18n.tr("Shizuku 已连接就绪，可以装入游戏了", "Shizuku connected and ready.")
             }
         }
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()

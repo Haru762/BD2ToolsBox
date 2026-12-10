@@ -1,5 +1,7 @@
 package com.bd2toolsbox.core.model
 
+import com.bd2toolsbox.core.i18n.I18n
+
 /** 官方 PC 独占资源在安装账本中的专用 URI 前缀（与 SAF content:// 条目严格隔离）。 */
 const val PC_EXCLUSIVE_URI_PREFIX = "pc_exclusive://"
 
@@ -7,13 +9,15 @@ fun isPcExclusiveModUri(modUri: String): Boolean = modUri.startsWith(PC_EXCLUSIV
 
 fun pcExclusiveUriFor(bundleName: String): String = "$PC_EXCLUSIVE_URI_PREFIX$bundleName"
 
-enum class PcExclusiveCategory(val wireName: String, val label: String) {
-    STANDING("standing", "角色立绘动画"),
-    CUTSCENE("cutscene", "技能过场演出"),
-    BATTLE("battle", "战斗技能演出"),
-    DATING("dating", "心契之约与特别插画"),
-    GACHA("gacha", "抽卡横幅立绘"),
-    CENSOR_CLOUD("censor_cloud", "全局去圣光/迷雾");
+enum class PcExclusiveCategory(val wireName: String, val label: String, val labelEn: String) {
+    STANDING("standing", "角色立绘动画", "Standing Animation"),
+    CUTSCENE("cutscene", "技能过场演出", "Skill Cutscene"),
+    BATTLE("battle", "战斗技能演出", "Battle Animation"),
+    DATING("dating", "心契之约与特别插画", "Fated Guest & Special"),
+    GACHA("gacha", "抽卡横幅立绘", "Gacha Banner"),
+    CENSOR_CLOUD("censor_cloud", "全局去圣光/迷雾", "Global Decensor Fog");
+
+    fun localizedLabel(isEn: Boolean = I18n.isEn()): String = if (isEn) labelEn else label
 
     companion object {
         fun fromWire(value: String): PcExclusiveCategory =

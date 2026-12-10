@@ -2,6 +2,7 @@ package com.bd2toolsbox.feature.cdk
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.model.CdkItem
 import com.bd2toolsbox.data.model.RedeemCodeSettlement
 import com.bd2toolsbox.data.model.RedeemRecord
@@ -55,7 +56,12 @@ class CdkViewModel @Inject constructor(
                     val result = repo.autoRedeem(items)
                     val successfulCodes = result.asSequence().map { it.second }
                         .filter { it.success }.map { it.code }.distinct().count()
-                    if (successfulCodes > 0) _startupRedeemNotice.value = "已自动兑换 $successfulCodes 个新兑换码"
+                    if (successfulCodes > 0) {
+                        _startupRedeemNotice.value = I18n.tr(
+                            "已自动兑换 $successfulCodes 个新兑换码",
+                            "Auto-redeemed $successfulCodes new coupon code(s)"
+                        )
+                    }
                     refreshLocalState()
                 }
             } catch (e: CancellationException) {
@@ -109,7 +115,7 @@ class CdkViewModel @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _ui.update { it.copy(error = e.message ?: "加载失败") }
+            _ui.update { it.copy(error = e.message ?: I18n.tr("加载失败", "Load failed")) }
             Result.failure(e)
         } finally {
             _ui.update { it.copy(loading = false) }
@@ -144,7 +150,7 @@ class CdkViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _ui.update { it.copy(error = e.message ?: "兑换失败") }
+                _ui.update { it.copy(error = e.message ?: I18n.tr("兑换失败", "Redemption failed")) }
                 throw e
             } finally {
                 _ui.update { it.copy(batchRedeeming = false, redeemingCode = null) }

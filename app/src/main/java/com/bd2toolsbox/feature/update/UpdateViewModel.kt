@@ -5,6 +5,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.repository.UpdateRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -114,9 +115,9 @@ class UpdateViewModel @Inject constructor(
                 if (generation != checkGeneration) return@launch
                 when {
                     release == null ->
-                        if (!auto) toast("检查更新失败：连不上 GitHub，请检查网络或代理")
+                        if (!auto) toast(I18n.tr("检查更新失败：连不上 GitHub，请检查网络或代理", "Update check failed: cannot reach GitHub. Check network or proxy."))
                     !repository.isNewerThanInstalled(release.version) ->
-                        if (!auto) toast("已是最新版本（当前 ${repository.installedVersion()}）")
+                        if (!auto) toast(I18n.tr("已是最新版本（当前 ${repository.installedVersion()}）", "Already up to date (${repository.installedVersion()})"))
                     auto && (_updateApkReady.value != null || release.version == ignoredUpdateVersion()) -> Unit
                     else -> _latestRelease.value = release
                 }
@@ -125,7 +126,8 @@ class UpdateViewModel @Inject constructor(
             } catch (e: Exception) {
                 if (generation == checkGeneration) {
                     Log.w(TAG, "检查更新失败", e)
-                    if (!auto) toast("检查更新失败：${e.message ?: "未知原因"}")
+                    val err = e.message ?: I18n.tr("未知原因", "Unknown error")
+                    if (!auto) toast(I18n.tr("检查更新失败：$err", "Update check failed: $err"))
                 }
             } finally {
                 if (generation == checkGeneration) _updateChecking.value = false
@@ -183,23 +185,24 @@ class UpdateViewModel @Inject constructor(
                 when {
                     started != null -> {
                         if (_updateApkReady.value == null) {
-                            toast("已开始下载 ${started.name}，进度见通知栏")
+                            toast(I18n.tr("已开始下载 ${started.name}，进度见通知栏", "Downloading ${started.name}. Check notifications for progress."))
                             monitorDownload()
                         }
                     }
                     withContext(io) { repository.hasActiveDownload() } -> {
                         if (generation != downloadGeneration) return@launch
-                        toast("已有下载在进行中")
+                        toast(I18n.tr("已有下载在进行中", "A download is already in progress"))
                         monitorDownload()
                     }
-                    generation == downloadGeneration -> toast("这个版本没有可下载的安装包，请到发布页手动下载")
+                    generation == downloadGeneration -> toast(I18n.tr("这个版本没有可下载的安装包，请到发布页手动下载", "No downloadable APK asset found for this release. Open GitHub Releases manually."))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (generation == downloadGeneration) {
                     Log.w(TAG, "下载更新失败", e)
-                    toast("下载更新失败：${e.message ?: "未知原因"}")
+                    val err = e.message ?: I18n.tr("未知原因", "Unknown error")
+                    toast(I18n.tr("下载更新失败：$err", "Update download failed: $err"))
                 }
             }
         }
@@ -245,7 +248,7 @@ class UpdateViewModel @Inject constructor(
                 }
                 if (!current || generation != downloadGeneration || _updateApkReady.value != null) return@launch
                 if (ready != null) showReady(ready)
-                else toast("更新包下载失败，请检查网络或代理后重试")
+                else toast(I18n.tr("更新包下载失败，请检查网络或代理后重试", "Update download failed. Check network or proxy and retry."))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

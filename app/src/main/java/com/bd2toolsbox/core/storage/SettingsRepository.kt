@@ -1,5 +1,6 @@
 package com.bd2toolsbox.core.storage
 
+import com.bd2toolsbox.core.i18n.AppLanguage
 import com.bd2toolsbox.core.model.AppearanceSettings
 import com.bd2toolsbox.core.model.ThemeMode
 
@@ -27,6 +28,7 @@ class SettingsRepository(
         const val KEY_SELECTED_QUALITY = "selected_quality"
         const val KEY_APP_THEME = "app_theme"
         const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_APP_LANGUAGE = "app_language"
         const val KEY_ONBOARDING_DONE = "onboarding_done"
         const val KEY_WALLPAPER_SCRIM = "wallpaper_scrim"
         const val KEY_WALLPAPER_URI = "wallpaper_uri"
@@ -74,6 +76,12 @@ class SettingsRepository(
 
     fun onboardingDone(): Boolean = store.all()[KEY_ONBOARDING_DONE] as? Boolean ?: false
     fun setOnboardingDone(done: Boolean): Boolean = store.put(mapOf(KEY_ONBOARDING_DONE to done))
+
+    fun appLanguage(): AppLanguage =
+        AppLanguage.fromName(store.all()[KEY_APP_LANGUAGE] as? String)
+
+    fun setAppLanguage(language: AppLanguage): Boolean =
+        store.put(mapOf(KEY_APP_LANGUAGE to language.name))
 
     fun clearWallpaperUri(): Boolean = store.put(mapOf(KEY_WALLPAPER_URI to null))
 

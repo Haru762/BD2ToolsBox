@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
+import com.bd2toolsbox.core.i18n.I18n
 import com.mikepenz.aboutlibraries.entity.Library
 import com.mikepenz.aboutlibraries.ui.compose.m3.LibrariesContainer
 
@@ -90,7 +91,7 @@ fun LicensesScreen(onBack: () -> Unit) {
         contentColor = colors.onSurface,
         topBar = {
             TopAppBar(
-                title = { Text("开源许可", modifier = Modifier.semantics { heading() }) },
+                title = { Text(I18n.tr("开源许可", "Open Source Licenses"), modifier = Modifier.semantics { heading() }) },
                 modifier = Modifier.licenseGlass(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
@@ -100,7 +101,7 @@ fun LicensesScreen(onBack: () -> Unit) {
                     IconButton(onClick = onBack) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "返回"
+                            contentDescription = I18n.tr("返回", "Back")
                         )
                     }
                 }
@@ -155,14 +156,14 @@ private fun LicenseDetailsDialog(library: Library, containerColor: Color, rim: B
                         }
                         license.url?.takeIf { it.startsWith("https://") || it.startsWith("http://") }?.let { url ->
                             TextButton(onClick = { runCatching { uriHandler.openUri(url) } }) {
-                                Text("查看许可原文")
+                                Text(I18n.tr("查看许可原文", "View Full License"))
                             }
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(I18n.tr("关闭", "Close")) } },
     )
 }
 

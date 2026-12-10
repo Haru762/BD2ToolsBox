@@ -12,6 +12,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.bd2toolsbox.MainActivity
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.data.repository.ConvertedSubmitResult
@@ -252,7 +253,10 @@ class InstallService : Service() {
     private fun startRun(pending: PendingRun) {
         val request = pending.request
         if (activeRun != null) {
-            val error = OperationError(OperationErrorKind.BUSY, "已有装入提交正在进行，请稍后重试")
+            val error = OperationError(
+                OperationErrorKind.BUSY,
+                I18n.tr("已有装入提交正在进行，请稍后重试", "Another installation commit is already running. Try again shortly.")
+            )
             val rejected = ConvertedSubmitResult(false, error, error.message, requiresReconciliation = false)
             publish(pending, MoveCommitResult(request.id, rejected, emptyList(), null))
             return
@@ -260,7 +264,7 @@ class InstallService : Service() {
         activeRun = pending
         total = request.targets.size
         lastDone = 0
-        lastText = "正在装入…"
+        lastText = I18n.tr("正在装入…", "Installing…")
         getSystemService(NotificationManager::class.java)
             ?.notify(NOTIFICATION_ID, buildNotification(lastDone, total, lastText))
         scope.launch {
@@ -276,7 +280,12 @@ class InstallService : Service() {
                 }
                 MoveCommitResult(request.id, executed.submission, executed.ledgerNotices, null)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                MoveCommitResult(request.id, null, emptyList(), "装入被中断：服务已停止")
+                MoveCommitResult(
+                    request.id,
+                    null,
+                    emptyList(),
+                    I18n.tr("装入被中断：服务已停止", "Installation interrupted: service stopped")
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "提交执行失败", e)
                 MoveCommitResult(request.id, null, emptyList(), e.message ?: e.javaClass.simpleName)
@@ -308,7 +317,10 @@ class InstallService : Service() {
         activeRun = null
         scope.cancel()
         if (interrupted != null) publish(interrupted, MoveCommitResult(
-            interrupted.request.id, null, emptyList(), "装入被中断：服务已停止"
+            interrupted.request.id,
+            null,
+            emptyList(),
+            I18n.tr("装入被中断：服务已停止", "Installation interrupted: service stopped")
         ))
         stopForegroundCompat()
         super.onDestroy()
@@ -316,29 +328,33 @@ class InstallService : Service() {
 
     private fun createChannel() {
         val mgr = getSystemService(NotificationManager::class.java) ?: return
-        if (mgr.getNotificationChannel(CHANNEL_ID) != null) return
         mgr.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "转换与装入",
-                // LOW：常驻进度条不该出声也不该弹横幅，它只是让你知道还在跑
+                I18n.tr("转换与装入", "Mod Conversion & Install"),
                 NotificationManager.IMPORTANCE_LOW
-            ).apply { description = "转换 mod 并装入游戏时显示进度" }
+            ).apply {
+                description = I18n.tr("转换 mod 并装入游戏时显示进度", "Shows progress while converting and installing mods")
+            }
         )
     }
 
     private fun buildNotification(done: Int, total: Int, text: String): Notification {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE or Intent.FLAG_ACTIVITY_NEW_TASK
-        // SINGLE_TOP 不能加：它的位值(0x20000000)落在 PendingIntent 保留位区间，
-        // 与 UPDATE_CURRENT 组合后 getActivity 静默返回 null —— 通知点不动
-        // （模拟器探针实测：base ✓ +NEW_TASK ✓ +both null）。NEW_TASK 本身
-        // 已让已有实例置顶，足够。
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), flags
         )
+        val localizedText = I18n.localizeRuntimeNonNull(text).ifBlank {
+            I18n.tr("处理中…", "Processing…")
+        }
+        val titleText = if (total > 0) {
+            I18n.tr("正在转换并装入 $done/$total", "Converting & Installing $done/$total")
+        } else {
+            I18n.tr("正在转换并装入", "Converting & Installing")
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(if (total > 0) "正在转换并装入 $done/$total" else "正在转换并装入")
-            .setContentText(text.ifBlank { "处理中…" })
+            .setContentTitle(titleText)
+            .setContentText(localizedText)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setProgress(total, done, total <= 0)
             .setOngoing(true)

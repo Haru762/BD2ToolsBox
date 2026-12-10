@@ -55,6 +55,10 @@ import com.bd2toolsbox.ui.components.LiquidGlassPill
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.components.glassSheetRim
 import com.bd2toolsbox.ui.components.workbenchGlassSurface
+import com.bd2toolsbox.ui.i18n.LocalEffectiveLanguage
+import com.bd2toolsbox.ui.i18n.isEnUi
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
 import java.util.Locale
 
 @Immutable
@@ -91,63 +95,67 @@ fun rememberTaskCenterSummary(
     prepackProgress: PrepackService.Progress?,
     modScanProgress: ModScanProgress?,
     previewState: PreviewState
-): TaskCenterSummary = remember(
-    installJobs, finalResult, moveState, uninstallState, bundleScanState,
-    prepackProgress, modScanProgress, previewState
-) {
-    val installTotal = installJobs.size
-    val installDone = installJobs.count { it.status is JobStatus.Finished || it.status is JobStatus.Failed }
-    val installRunning = installJobs.count { it.status is JobStatus.Downloading || it.status is JobStatus.Installing }
-    val installPending = installJobs.count { it.status is JobStatus.Pending }
-    val installFailed = installJobs.count { it.status is JobStatus.Failed }
-    val isMoving = moveState is MoveState.Moving
-    val installActive = (installTotal > 0 && finalResult == null) || isMoving
-    val awaitingManualMove = finalResult != null && !finalResult.alreadyInGame &&
-        finalResult.successfulJobs > 0 && finalResult.command != null &&
-        moveState !is MoveState.Success && !isMoving
-    val uninstallActive = uninstallState is UninstallState.Downloading
-    val uninstallPendingMove = (uninstallState as? UninstallState.Finished)?.command != null &&
-        moveState !is MoveState.Success
-    val scan = bundleScanState as? BundleScanState.Scanning
-    val scanActive = scan != null
-    val scanConfirm = bundleScanState is BundleScanState.Confirmation
-    val prepackActive = prepackProgress != null
-    val modScanActive = modScanProgress != null
-    val previewActive = previewState is PreviewState.Preparing
-    val isRunning = installActive || uninstallActive || scanActive || prepackActive ||
-        modScanActive || previewActive
-    val needsAttention = awaitingManualMove || uninstallPendingMove || scanConfirm ||
-        installFailed > 0 || moveState is MoveState.Failed ||
-        uninstallState is UninstallState.Failed || bundleScanState is BundleScanState.Failed
-    val hasCompletedHistory = !isRunning && (installJobs.isNotEmpty() ||
-        uninstallState !is UninstallState.Idle || bundleScanState is BundleScanState.Finished)
-    val badgeText = when {
-        installActive && installTotal > 0 -> "$installDone/$installTotal"
-        prepackProgress != null -> "${prepackProgress.done}/${prepackProgress.total}"
-        scan != null && scan.totalCount > 0 && scan.currentIndex >= 0 -> "${scan.currentIndex + 1}/${scan.totalCount}"
-        needsAttention -> "!"
-        else -> null
+): TaskCenterSummary {
+    val lang = LocalEffectiveLanguage.current
+    val isEn = isEnUi()
+    return remember(
+        installJobs, finalResult, moveState, uninstallState, bundleScanState,
+        prepackProgress, modScanProgress, previewState, lang
+    ) {
+        val installTotal = installJobs.size
+        val installDone = installJobs.count { it.status is JobStatus.Finished || it.status is JobStatus.Failed }
+        val installRunning = installJobs.count { it.status is JobStatus.Downloading || it.status is JobStatus.Installing }
+        val installPending = installJobs.count { it.status is JobStatus.Pending }
+        val installFailed = installJobs.count { it.status is JobStatus.Failed }
+        val isMoving = moveState is MoveState.Moving
+        val installActive = (installTotal > 0 && finalResult == null) || isMoving
+        val awaitingManualMove = finalResult != null && !finalResult.alreadyInGame &&
+            finalResult.successfulJobs > 0 && finalResult.command != null &&
+            moveState !is MoveState.Success && !isMoving
+        val uninstallActive = uninstallState is UninstallState.Downloading
+        val uninstallPendingMove = (uninstallState as? UninstallState.Finished)?.command != null &&
+            moveState !is MoveState.Success
+        val scan = bundleScanState as? BundleScanState.Scanning
+        val scanActive = scan != null
+        val scanConfirm = bundleScanState is BundleScanState.Confirmation
+        val prepackActive = prepackProgress != null
+        val modScanActive = modScanProgress != null
+        val previewActive = previewState is PreviewState.Preparing
+        val isRunning = installActive || uninstallActive || scanActive || prepackActive ||
+            modScanActive || previewActive
+        val needsAttention = awaitingManualMove || uninstallPendingMove || scanConfirm ||
+            installFailed > 0 || moveState is MoveState.Failed ||
+            uninstallState is UninstallState.Failed || bundleScanState is BundleScanState.Failed
+        val hasCompletedHistory = !isRunning && (installJobs.isNotEmpty() ||
+            uninstallState !is UninstallState.Idle || bundleScanState is BundleScanState.Finished)
+        val badgeText = when {
+            installActive && installTotal > 0 -> "$installDone/$installTotal"
+            prepackProgress != null -> "${prepackProgress.done}/${prepackProgress.total}"
+            scan != null && scan.totalCount > 0 && scan.currentIndex >= 0 -> "${scan.currentIndex + 1}/${scan.totalCount}"
+            needsAttention -> "!"
+            else -> null
+        }
+        val shortStatus = when {
+            isMoving -> if (isEn) "Installing…" else "正在装入…"
+            installActive -> if (isEn) "Convert $installDone/$installTotal" else "转换 $installDone/$installTotal"
+            uninstallActive -> if (isEn) "Restoring…" else "还原原版中"
+            prepackProgress != null -> if (isEn) "Pre-unpack ${prepackProgress.done}/${prepackProgress.total}" else "预解包 ${prepackProgress.done}/${prepackProgress.total}"
+            scanActive -> if (isEn) "Indexing…" else "建立索引中"
+            modScanActive -> if (isEn) "Scanning…" else "扫描目录中"
+            previewActive -> if (isEn) "Preview…" else "准备预览中"
+            awaitingManualMove || uninstallPendingMove -> if (isEn) "Ready to Install" else "待装入游戏"
+            scanConfirm -> if (isEn) "Index Required" else "索引待确认"
+            needsAttention -> if (isEn) "Needs Attention" else "有任务待处理"
+            hasCompletedHistory -> if (isEn) "Tasks Completed" else "任务已完成"
+            else -> if (isEn) "Task Center" else "后台任务"
+        }
+        TaskCenterSummary(
+            installTotal, installDone, installRunning, installPending, installFailed,
+            isMoving, installActive, awaitingManualMove, uninstallActive, uninstallPendingMove,
+            scanActive, scanConfirm, prepackActive, modScanActive, previewActive,
+            isRunning, needsAttention, hasCompletedHistory, badgeText, shortStatus
+        )
     }
-    val shortStatus = when {
-        isMoving -> "正在装入…"
-        installActive -> "转换 $installDone/$installTotal"
-        uninstallActive -> "还原原版中"
-        prepackProgress != null -> "预解包 ${prepackProgress.done}/${prepackProgress.total}"
-        scanActive -> "建立索引中"
-        modScanActive -> "扫描目录中"
-        previewActive -> "准备预览中"
-        awaitingManualMove || uninstallPendingMove -> "待装入游戏"
-        scanConfirm -> "索引待确认"
-        needsAttention -> "有任务待处理"
-        hasCompletedHistory -> "任务已完成"
-        else -> "后台任务"
-    }
-    TaskCenterSummary(
-        installTotal, installDone, installRunning, installPending, installFailed,
-        isMoving, installActive, awaitingManualMove, uninstallActive, uninstallPendingMove,
-        scanActive, scanConfirm, prepackActive, modScanActive, previewActive,
-        isRunning, needsAttention, hasCompletedHistory, badgeText, shortStatus
-    )
 }
 
 @Composable
@@ -164,8 +172,9 @@ fun TaskCenterTopButton(
         summary.hasCompletedHistory -> colors.tertiary
         else -> colors.onSurfaceVariant
     }
+    val desc = tr("后台任务中心", "Background Task Center")
     val semantics = Modifier.semantics {
-        contentDescription = "后台任务中心"
+        contentDescription = desc
         stateDescription = summary.shortStatus
     }
     if (showLabel && (summary.isRunning || summary.needsAttention)) {
@@ -320,22 +329,28 @@ fun TaskCenterSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "后台任务中心",
+                                tr("后台任务中心", "Background Task Center"),
                                 modifier = Modifier.semantics { heading() },
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold
                             )
                             if (summary.hasCompletedHistory) {
                                 LiquidGlassPill(onClick = onClearCompleted) {
-                                    Text("清空记录", style = MaterialTheme.typography.labelSmall)
+                                    Text(tr("清空记录", "Clear History"), style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
                         Text(
                             if (isConversionQueueOpen) {
-                                "转换进行中：现在可直接关掉面板去「按角色」或「全部」继续点装入，新选的 Mod 会实时排入当前队列。"
+                                tr(
+                                    "转换进行中：现在可直接关掉面板去「按角色」或「全部」继续点装入，新选的 Mod 会实时排入当前队列。",
+                                    "Conversion in progress: you can close this sheet and continue selecting mods to append to the active queue."
+                                )
                             } else {
-                                "集中查看转换、装入、索引建立与预解包进度，无需下拉系统通知栏。"
+                                tr(
+                                    "集中查看转换、装入、索引建立与预解包进度，无需下拉系统通知栏。",
+                                    "Monitor conversion, installation, indexing, and pre-unpack tasks in one place."
+                                )
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
@@ -343,14 +358,16 @@ fun TaskCenterSheet(
                     }
 
                     if (showInstall) {
-                        TaskCenterSection("Mod 转换与装入队列", Icons.AutoMirrored.Filled.PlaylistAddCheck) {
+                        val isEn = isEnUi()
+                        TaskCenterSection(tr("Mod 转换与装入队列", "Conversion & Install Queue"), Icons.AutoMirrored.Filled.PlaylistAddCheck) {
                             InstallOutcomeChips(
                                 successfulJobs = finalResult?.successfulJobs ?: (summary.installDone - summary.installFailed),
                                 failedJobs = finalResult?.failedJobs ?: summary.installFailed,
                                 extraLabel = if (finalResult != null && finalResult.elapsedTimeMs > 0) {
-                                    String.format(Locale.US, "耗时 %.1f 秒", finalResult.elapsedTimeMs / 1000.0)
+                                    if (isEn) String.format(Locale.US, "%.1f s", finalResult.elapsedTimeMs / 1000.0)
+                                    else String.format(Locale.US, "耗时 %.1f 秒", finalResult.elapsedTimeMs / 1000.0)
                                 } else if (finalResult == null) {
-                                    "进行中 ${summary.installRunning} · 排队中 ${summary.installPending}"
+                                    tr("进行中 ${summary.installRunning} · 排队中 ${summary.installPending}", "${summary.installRunning} Running · ${summary.installPending} Queued")
                                 } else null
                             )
                             if (finalResult != null) {
@@ -358,7 +375,7 @@ fun TaskCenterSheet(
                                     InstallPanel(horizontalAlignment = Alignment.CenterHorizontally) {
                                         InGameResultSection(
                                             moveState = moveState,
-                                            successFallback = "已装入游戏目录，重启游戏后生效。",
+                                            successFallback = tr("已装入游戏目录，重启游戏后生效。", "Installed into game directory. Restart the game to take effect."),
                                             anyInstalled = finalResult.successfulJobs > 0
                                         )
                                     }
@@ -377,11 +394,11 @@ fun TaskCenterSheet(
                             } else {
                                 when (moveState) {
                                     is MoveState.Moving -> {
-                                        Text("正在装入游戏目录…", style = MaterialTheme.typography.bodySmall)
+                                        Text(tr("正在装入游戏目录…", "Installing into game directory…"), style = MaterialTheme.typography.bodySmall)
                                         GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
                                     }
-                                    is MoveState.Failed -> Text(moveState.error, color = colors.error)
-                                    is MoveState.Success -> Text(moveState.message, style = MaterialTheme.typography.bodySmall)
+                                    is MoveState.Failed -> Text(trRuntime(moveState.error), color = colors.error)
+                                    is MoveState.Success -> Text(trRuntime(moveState.message), style = MaterialTheme.typography.bodySmall)
                                     is MoveState.Idle -> Unit
                                 }
                             }
@@ -395,8 +412,8 @@ fun TaskCenterSheet(
                                                     onClick = { onRemovePendingJob(installJob.jobId) },
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                                 ) {
-                                                    Icon(Icons.Default.Close, "移出队列", Modifier.size(14.dp))
-                                                    Text("移除", style = MaterialTheme.typography.labelSmall)
+                                                    Icon(Icons.Default.Close, tr("移出队列", "Remove from queue"), Modifier.size(14.dp))
+                                                    Text(tr("移除", "Remove"), style = MaterialTheme.typography.labelSmall)
                                                 }
                                             }
                                         } else null
@@ -407,12 +424,12 @@ fun TaskCenterSheet(
                     }
 
                     if (showUninstall) {
-                        TaskCenterSection("原版还原任务", Icons.Default.RestartAlt) {
+                        TaskCenterSection(tr("原版还原任务", "Pristine Restore Task"), Icons.Default.RestartAlt) {
                             when (uninstallState) {
                                 is UninstallState.Downloading -> {
-                                    TaskCenterDetail("包 ${uninstallState.hashedName.take(12)}…")
+                                    TaskCenterDetail(tr("包 ${uninstallState.hashedName.take(12)}…", "Bundle ${uninstallState.hashedName.take(12)}…"))
                                     GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                    TaskCenterDetail(uninstallState.progressMessage)
+                                    TaskCenterDetail(trRuntime(uninstallState.progressMessage))
                                 }
                                 is UninstallState.Finished -> {
                                     MoveToGameSection(
@@ -424,12 +441,12 @@ fun TaskCenterSheet(
                                         showLaunchGameOnSuccess = true
                                     )
                                     if (uninstallState.command == null || moveState is MoveState.Success) {
-                                        GlassSecondaryButton(onClick = onResetUninstall) { Text("关闭") }
+                                        GlassSecondaryButton(onClick = onResetUninstall) { Text(tr("关闭", "Close")) }
                                     }
                                 }
                                 is UninstallState.Failed -> {
-                                    Text(uninstallState.error, style = MaterialTheme.typography.bodySmall, color = colors.error)
-                                    GlassSecondaryButton(onClick = onResetUninstall) { Text("清除") }
+                                    Text(trRuntime(uninstallState.error), style = MaterialTheme.typography.bodySmall, color = colors.error)
+                                    GlassSecondaryButton(onClick = onResetUninstall) { Text(tr("清除", "Clear")) }
                                 }
                                 is UninstallState.Idle -> Unit
                             }
@@ -437,36 +454,45 @@ fun TaskCenterSheet(
                     }
 
                     if (showScan) {
-                        TaskCenterSection("游戏资源索引", Icons.Default.Search) {
+                        TaskCenterSection(tr("游戏资源索引", "Game Bundle Index"), Icons.Default.Search) {
                             when (bundleScanState) {
                                 is BundleScanState.Confirmation -> {
-                                    TaskCenterDetail("检测到 ${bundleScanState.bundleCount} 个新增或已更新的资源，建立索引后即可使用。")
+                                    TaskCenterDetail(
+                                        tr(
+                                            "检测到 ${bundleScanState.bundleCount} 个新增或已更新的资源，建立索引后即可使用。",
+                                            "Detected ${bundleScanState.bundleCount} new or updated bundle(s) ready for indexing."
+                                        )
+                                    )
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        GlassPrimaryButton(onClick = onConfirmBundleScan) { Text("开始扫描") }
-                                        GlassSecondaryButton(onClick = onDismissBundleScan) { Text("跳过") }
+                                        GlassPrimaryButton(onClick = onConfirmBundleScan) { Text(tr("开始扫描", "Start Indexing")) }
+                                        GlassSecondaryButton(onClick = onDismissBundleScan) { Text(tr("跳过", "Skip")) }
                                     }
                                 }
                                 is BundleScanState.Scanning -> {
                                     val known = bundleScanState.totalCount > 0 && bundleScanState.currentIndex >= 0
                                     Text(
                                         if (known) "${bundleScanState.currentIndex + 1} / ${bundleScanState.totalCount}"
-                                        else "正在建立索引…",
+                                        else tr("正在建立索引…", "Building index…"),
                                         style = MaterialTheme.typography.labelLarge
                                     )
                                     TaskCenterProgress(if (known) bundleScanState.currentIndex + 1 else 0, if (known) bundleScanState.totalCount else 0)
                                     TaskCenterDetail(bundleScanState.currentBundle)
-                                    TaskCenterDetail(bundleScanState.progressMessage)
+                                    TaskCenterDetail(trRuntime(bundleScanState.progressMessage))
                                 }
                                 is BundleScanState.Finished -> {
-                                    TaskCenterDetail(bundleScanState.message)
+                                    TaskCenterDetail(trRuntime(bundleScanState.message))
                                     if (bundleScanState.failedCount > 0) {
-                                        Text("${bundleScanState.failedCount} 个资源索引失败", color = colors.error, style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            tr("${bundleScanState.failedCount} 个资源索引失败", "${bundleScanState.failedCount} bundle(s) failed to index"),
+                                            color = colors.error,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
                                     }
-                                    GlassSecondaryButton(onClick = onDismissBundleScan) { Text("关闭") }
+                                    GlassSecondaryButton(onClick = onDismissBundleScan) { Text(tr("关闭", "Close")) }
                                 }
                                 is BundleScanState.Failed -> {
-                                    Text(bundleScanState.error, color = colors.error, style = MaterialTheme.typography.bodySmall)
-                                    GlassSecondaryButton(onClick = onDismissBundleScan) { Text("关闭") }
+                                    Text(trRuntime(bundleScanState.error), color = colors.error, style = MaterialTheme.typography.bodySmall)
+                                    GlassSecondaryButton(onClick = onDismissBundleScan) { Text(tr("关闭", "Close")) }
                                 }
                                 is BundleScanState.Idle -> Unit
                             }
@@ -474,32 +500,35 @@ fun TaskCenterSheet(
                     }
 
                     if (prepackProgress != null) {
-                        TaskCenterSection("批量预解包", Icons.Default.Unarchive) {
+                        TaskCenterSection(tr("批量预解包", "Batch Pre-unpack"), Icons.Default.Unarchive) {
                             Text("${prepackProgress.done} / ${prepackProgress.total}", style = MaterialTheme.typography.labelLarge)
                             TaskCenterProgress(prepackProgress.done, prepackProgress.total)
-                            TaskCenterDetail(prepackProgress.current)
-                            TaskCenterDetail(prepackProgress.detail)
+                            TaskCenterDetail(trRuntime(prepackProgress.current))
+                            TaskCenterDetail(trRuntime(prepackProgress.detail))
                             GlassSecondaryButton(onClick = onCancelPrepack) {
-                                Text("停止预解包", color = colors.error)
+                                Text(tr("停止预解包", "Stop Pre-unpack"), color = colors.error)
                             }
                         }
                     }
 
                     if (showPreview) {
-                        TaskCenterSection("目录扫描与预览准备", Icons.Default.FolderOpen) {
+                        TaskCenterSection(tr("目录扫描与预览准备", "Folder Scan & Preview"), Icons.Default.FolderOpen) {
                             if (modScanProgress != null) {
-                                Text("目录 ${modScanProgress.doneDirs} / ${modScanProgress.totalDirs}", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    tr("目录 ${modScanProgress.doneDirs} / ${modScanProgress.totalDirs}", "Folders ${modScanProgress.doneDirs} / ${modScanProgress.totalDirs}"),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
                                 TaskCenterProgress(modScanProgress.doneDirs, modScanProgress.totalDirs)
-                                TaskCenterDetail(modScanProgress.stage)
+                                TaskCenterDetail(trRuntime(modScanProgress.stage))
                             }
                             when (previewState) {
                                 is PreviewState.Preparing -> {
-                                    TaskCenterDetail(previewState.message)
+                                    TaskCenterDetail(trRuntime(previewState.message))
                                     GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
                                 }
                                 is PreviewState.Failed -> {
-                                    Text(previewState.error, color = colors.error, style = MaterialTheme.typography.bodySmall)
-                                    GlassSecondaryButton(onClick = onDismissPreview) { Text("清除") }
+                                    Text(trRuntime(previewState.error), color = colors.error, style = MaterialTheme.typography.bodySmall)
+                                    GlassSecondaryButton(onClick = onDismissPreview) { Text(tr("清除", "Clear")) }
                                 }
                                 is PreviewState.Idle -> Unit
                             }
@@ -507,9 +536,12 @@ fun TaskCenterSheet(
                     }
 
                     if (!showInstall && !showUninstall && !showScan && prepackProgress == null && !showPreview) {
-                        TaskCenterSection("当前没有运行中的后台任务", Icons.AutoMirrored.Filled.PlaylistAddCheck) {
+                        TaskCenterSection(tr("当前没有运行中的后台任务", "No Active Background Tasks"), Icons.AutoMirrored.Filled.PlaylistAddCheck) {
                             TaskCenterDetail(
-                                "在角色卡片或全部列表点「装入 / 转换所选」后，任务会自动在后台执行并实时汇总到这里；转换途中还可以继续点选其他 Mod 实时追加。"
+                                tr(
+                                    "在角色卡片或全部列表点「装入 / 转换所选」后，任务会自动在后台执行并实时汇总到这里；转换途中还可以继续点选其他 Mod 实时追加。",
+                                    "Conversion, installation, and indexing tasks run in the background and appear here. You can append more mods while conversion is active."
+                                )
                             )
                         }
                     }

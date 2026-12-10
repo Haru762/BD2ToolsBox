@@ -1,6 +1,11 @@
 package com.bd2toolsbox
 
 import android.app.Application
+import android.content.Context
+import android.content.res.Configuration
+import com.bd2toolsbox.core.i18n.AppLanguage
+import com.bd2toolsbox.core.i18n.I18n
+import com.bd2toolsbox.core.storage.SettingsRepository
 import dagger.hilt.android.HiltAndroidApp
 
 /**
@@ -16,4 +21,21 @@ import dagger.hilt.android.HiltAndroidApp
  * 外部 shell 进程里的 Binder Stub，**不**接 Hilt、也不依赖本进程的对象图。
  */
 @HiltAndroidApp
-class Bd2Application : Application()
+class Bd2Application : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        syncLanguageFromSystemAndPrefs(resources.configuration)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        I18n.updateSystemLocale(newConfig.locales[0])
+    }
+
+    private fun syncLanguageFromSystemAndPrefs(config: Configuration) {
+        I18n.updateSystemLocale(config.locales[0])
+        val saved = getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+            .getString(SettingsRepository.KEY_APP_LANGUAGE, null)
+        I18n.setUserLanguage(AppLanguage.fromName(saved))
+    }
+}

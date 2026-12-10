@@ -8,6 +8,8 @@ import androidx.compose.ui.text.font.FontWeight
 import com.bd2toolsbox.ui.dialogs.GlassAlertDialog
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntime
 
 /**
  * 统一结果/确认弹窗（T41）。
@@ -34,31 +36,34 @@ fun AppDialog(
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val effectiveConfirm = if (confirmLabel == "确定") tr("确定", "OK") else confirmLabel
+    val effectiveDismiss = if (dismissLabel == "关闭") tr("关闭", "Close") else dismissLabel
+    val effectiveRetry = if (retryLabel == "重试") tr("重试", "Retry") else retryLabel
     GlassAlertDialog(
         onDismissRequest = onDismiss,
         modifier = modifier,
         title = {
             Text(
-                title,
+                trRuntime(title),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
         },
-        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+        text = { Text(trRuntime(message), style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
             if (onRetry != null) {
                 if (onConfirm == null) {
-                    GlassPrimaryButton(onClick = onRetry) { Text(retryLabel) }
+                    GlassPrimaryButton(onClick = onRetry) { Text(effectiveRetry) }
                 } else {
-                    GlassSecondaryButton(onClick = onRetry) { Text(retryLabel) }
+                    GlassSecondaryButton(onClick = onRetry) { Text(effectiveRetry) }
                 }
             }
             if (onConfirm != null) {
-                GlassPrimaryButton(onClick = onConfirm) { Text(confirmLabel) }
+                GlassPrimaryButton(onClick = onConfirm) { Text(effectiveConfirm) }
             }
         },
         dismissButton = {
-            GlassSecondaryButton(onClick = onDismiss) { Text(dismissLabel) }
+            GlassSecondaryButton(onClick = onDismiss) { Text(effectiveDismiss) }
         }
     )
 }

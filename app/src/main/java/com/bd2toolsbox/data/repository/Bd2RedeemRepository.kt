@@ -2,6 +2,7 @@ package com.bd2toolsbox.data.repository
 
 import android.util.Log
 import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.model.AccountRedeemResult
 import com.bd2toolsbox.data.model.BatchRedeemSummary
 import com.bd2toolsbox.data.model.CdkItem
@@ -253,10 +254,10 @@ class Bd2RedeemRepository @Inject constructor(@param:ApplicationContext private 
             batchMutex.withLock {
                 val account = userId.trim()
                 val typedCode = code.trim().uppercase()
-                if (typedCode.isEmpty()) return@withLock RedeemOutcome(typedCode, false, "请输入兑换码")
+                if (typedCode.isEmpty()) return@withLock RedeemOutcome(typedCode, false, I18n.tr("请输入兑换码", "Enter a coupon code"))
                 when (codeSettlements(loadHistory())[account]?.get(typedCode)) {
                     RedeemCodeSettlement.REDEEMED -> RedeemOutcome(typedCode, false, errorText("AlreadyUsed"), false, errorCode = "AlreadyUsed")
-                    RedeemCodeSettlement.TERMINAL_FAILURE -> RedeemOutcome(typedCode, false, "此兑换码已失效", false)
+                    RedeemCodeSettlement.TERMINAL_FAILURE -> RedeemOutcome(typedCode, false, I18n.tr("此兑换码已失效", "Coupon code is no longer valid"), false)
                     null -> submitAndSettle(account, CdkItem(typedCode, reward, 0L, false))
                 }
             }
@@ -318,9 +319,9 @@ class Bd2RedeemRepository @Inject constructor(@param:ApplicationContext private 
         }.toString()
         val resp = postCoupon(body)
         val outcome = when {
-            resp == null -> RedeemOutcome(item.code, false, "网络错误，请检查网络后重试")
-            resp.status == 429 -> RedeemOutcome(item.code, false, "被官方限流了，请稍后重试", rateLimited = true)
-            resp.body == null -> RedeemOutcome(item.code, false, "官方服务异常（HTTP ${resp.status}），稍后再试")
+            resp == null -> RedeemOutcome(item.code, false, I18n.tr("网络错误，请检查网络后重试", "Network error. Check your connection and retry."))
+            resp.status == 429 -> RedeemOutcome(item.code, false, I18n.tr("被官方限流了，请稍后重试", "Rate-limited by official server. Retry later."), rateLimited = true)
+            resp.body == null -> RedeemOutcome(item.code, false, I18n.tr("官方服务异常（HTTP ${resp.status}），稍后再试", "Official server error (HTTP ${resp.status}). Retry later."))
             else -> parseOutcome(item.code, resp.body)
         }
         if (outcome.success) {
@@ -341,20 +342,23 @@ class Bd2RedeemRepository @Inject constructor(@param:ApplicationContext private 
      * 只有带具体 message 的才是真业务拒绝。
      */
     private fun errorText(error: String, message: String = ""): String = when (error) {
-        "ValidationFailed" -> "输入格式不对，请检查昵称与兑换码"
-        "InvalidCode" -> "兑换码无效，请检查有没有输错"
-        "ExpiredCode", "Expired" -> "兑换码已过期"
-        "AlreadyUsed" -> "这个码已经兑换过了"
-        "ExceededUses", "QuotaExhausted" -> "这个码的兑换次数已用完"
-        "UnavailableCode" -> "这个码现在不可用"
-        "IncorrectUser", "InvalidNickname" -> "账号没对上：官方按游戏昵称发奖，请核对昵称拼写"
-        "ClaimRewardsFailed" -> "发奖失败，稍后重启游戏看看邮箱"
+        "ValidationFailed" -> I18n.tr("输入格式不对，请检查昵称与兑换码", "Invalid format. Check your nickname and coupon code.")
+        "InvalidCode" -> I18n.tr("兑换码无效，请检查有没有输错", "Invalid coupon code. Check for typos.")
+        "ExpiredCode", "Expired" -> I18n.tr("兑换码已过期", "Coupon code has expired.")
+        "AlreadyUsed" -> I18n.tr("这个码已经兑换过了", "Coupon code has already been redeemed.")
+        "ExceededUses", "QuotaExhausted" -> I18n.tr("这个码的兑换次数已用完", "Coupon code redemption limit reached.")
+        "UnavailableCode" -> I18n.tr("这个码现在不可用", "Coupon code is currently unavailable.")
+        "IncorrectUser", "InvalidNickname" -> I18n.tr("账号没对上：官方按游戏昵称发奖，请核对昵称拼写", "Nickname not found. Verify your exact in-game nickname.")
+        "ClaimRewardsFailed" -> I18n.tr("发奖失败，稍后重启游戏看看邮箱", "Reward delivery error. Restart the game later and check your mailbox.")
         "BadRequest" -> when {
             message.contains("unknown reason") ->
-                "请求太快，被官方临时限流了（约几分钟后恢复），稍等再试"
-            else -> "请求被官方拒绝（${message.ifBlank { "格式问题" } }），请重试"
+                I18n.tr("请求太快，被官方临时限流了（约几分钟后恢复），稍等再试", "Temporary official rate limit reached (recovers in a few minutes). Retry shortly.")
+            else -> {
+                val detail = message.ifBlank { I18n.tr("格式问题", "format error") }
+                I18n.tr("请求被官方拒绝（$detail），请重试", "Request rejected by server ($detail). Please retry.")
+            }
         }
-        else -> "兑换失败（$error）"
+        else -> I18n.tr("兑换失败（$error）", "Redemption failed ($error)")
     }
 
     /**
@@ -379,9 +383,9 @@ class Bd2RedeemRepository @Inject constructor(@param:ApplicationContext private 
                     )
                 }
                 successFlag == false ->
-                    RedeemOutcome(code, false, root.str("message") ?: "兑换失败", retryable = true)
+                    RedeemOutcome(code, false, root.str("message") ?: I18n.tr("兑换失败", "Redemption failed"), retryable = true)
                 successFlag == true -> {
-                    RedeemOutcome(code, true, "兑换成功，奖励已发往游戏内邮箱（重启游戏后查收）")
+                    RedeemOutcome(code, true, I18n.tr("兑换成功，奖励已发往游戏内邮箱（重启游戏后查收）", "Redeemed successfully. Check your in-game mailbox after restarting the game."))
                 }
                 else -> unknownOutcome(code)
             }
@@ -394,7 +398,7 @@ class Bd2RedeemRepository @Inject constructor(@param:ApplicationContext private 
     }
 
     private fun unknownOutcome(code: String) =
-        RedeemOutcome(code, false, "官方返回了意外的格式，兑换结果未知", retryable = true, errorCode = "UnknownResult")
+        RedeemOutcome(code, false, I18n.tr("官方返回了意外的格式，兑换结果未知", "Unexpected server response; redemption status unknown."), retryable = true, errorCode = "UnknownResult")
 
     private fun errorField(root: JsonObject): String? {
         fun read(key: String) = when (val error = root[key]) {

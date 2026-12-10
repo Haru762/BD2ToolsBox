@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.model.MoveState
 import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
 import com.bd2toolsbox.ui.components.ShizukuQuickGuideCard
@@ -44,6 +45,8 @@ import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.components.glassSpecularFinish
 import com.bd2toolsbox.ui.components.glassSpecularRim
 import com.bd2toolsbox.ui.components.rememberShizukuStepState
+import com.bd2toolsbox.ui.i18n.tr
+import com.bd2toolsbox.ui.i18n.trRuntimeOrNull
 
 private val glassDialogShape = RoundedCornerShape(28.dp)
 private val moveCardShape = RoundedCornerShape(16.dp)
@@ -275,9 +278,9 @@ internal fun MoveToGameSection(
             is MoveState.Success -> {
                 MoveStatusCard(
                     icon = Icons.Default.CheckCircle,
-                    title = "装入成功",
-                    message = moveState.message,
-                    detail = "需重启游戏后生效。"
+                    title = tr("装入成功", "Installed Successfully"),
+                    message = trRuntimeOrNull(moveState.message),
+                    detail = tr("需重启游戏后生效。", "Restart the game to take effect.")
                 )
                 if (showLaunchGameOnSuccess) {
                     val gameIntent = remember(context) {
@@ -287,11 +290,15 @@ internal fun MoveToGameSection(
                         GlassPrimaryButton(
                             onClick = {
                                 runCatching { context.startActivity(gameIntent) }.onFailure {
-                                    Toast.makeText(context, "无法启动游戏，请从桌面打开", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        I18n.tr("无法启动游戏，请从桌面打开", "Failed to launch game. Please open it from your home screen."),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) { MoveActionLabel(Icons.Default.PlayArrow, "启动游戏") }
+                        ) { MoveActionLabel(Icons.Default.PlayArrow, tr("启动游戏", "Launch Game")) }
                     }
                 }
             }
@@ -305,7 +312,7 @@ internal fun MoveToGameSection(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("正在装入游戏目录...", style = MaterialTheme.typography.titleSmall)
+                    Text(tr("正在装入游戏目录...", "Installing into game directory..."), style = MaterialTheme.typography.titleSmall)
                     GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
@@ -316,14 +323,14 @@ internal fun MoveToGameSection(
                 if (failure == null && command == null) {
                     MoveStatusCard(
                         icon = Icons.Default.CheckCircle,
-                        title = "已装入游戏目录，无待装内容。"
+                        title = tr("已装入游戏目录，无待装内容。", "Installed to game directory. Nothing pending.")
                     )
                 } else {
                     if (failure != null) {
                         MoveStatusCard(
                             icon = Icons.Default.Error,
-                            title = "装入失败",
-                            message = failure.error,
+                            title = tr("装入失败", "Installation Failed"),
+                            message = trRuntimeOrNull(failure.error),
                             isError = true
                         )
                     }
@@ -331,7 +338,10 @@ internal fun MoveToGameSection(
                         val canRetry = failure != null && liveStep == ShizukuStepState.READY
                         if (failure == null) {
                             Text(
-                                "转换产物已保存到 Download/Shared，连接后即可继续，无需重新转换。",
+                                tr(
+                                    "转换产物已保存到 Download/Shared，连接后即可继续，无需重新转换。",
+                                    "Converted bundles saved to Download/Shared. Connect Shizuku to continue without reconverting."
+                                ),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -339,7 +349,7 @@ internal fun MoveToGameSection(
                             state = liveStep,
                             onRecheck = onRecheckShizuku,
                             onOpenFullWizard = { showWizard = true },
-                            primaryRetryLabel = if (canRetry) "重试装入" else null,
+                            primaryRetryLabel = if (canRetry) tr("重试装入", "Retry Install") else null,
                             onPrimaryRetry = if (canRetry) onMoveToGame else null
                         )
                     } else {
@@ -348,9 +358,9 @@ internal fun MoveToGameSection(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             if (failure == null) {
-                                MoveActionLabel(Icons.AutoMirrored.Filled.DriveFileMove, "一键装入游戏")
+                                MoveActionLabel(Icons.AutoMirrored.Filled.DriveFileMove, tr("一键装入游戏", "Install to Game"))
                             } else {
-                                MoveActionLabel(Icons.Default.Refresh, "重试装入")
+                                MoveActionLabel(Icons.Default.Refresh, tr("重试装入", "Retry Install"))
                             }
                         }
                     }
@@ -441,7 +451,7 @@ internal fun ManualInstallDetails(
             ) {
                 Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("手动装入方法（需 root）", modifier = Modifier.weight(1f))
+                Text(tr("手动装入方法（需 root）", "Manual Install (Root Required)"), modifier = Modifier.weight(1f))
                 Icon(
                     if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = null,
@@ -454,9 +464,14 @@ internal fun ManualInstallDetails(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "把 Download/Shared 里的内容合并到游戏目录：\n" +
-                            "Android/data/com.neowizgames.game.browndust2/files/UnityCache/Shared/\n\n" +
-                            "可用 MT 管理器等 root 文件管理器操作，或在 root shell 中执行：",
+                        tr(
+                            "把 Download/Shared 里的内容合并到游戏目录：\n" +
+                                "Android/data/com.neowizgames.game.browndust2/files/UnityCache/Shared/\n\n" +
+                                "可用 MT 管理器等 root 文件管理器操作，或在 root shell 中执行：",
+                            "Merge files from Download/Shared into the game directory:\n" +
+                                "Android/data/com.neowizgames.game.browndust2/files/UnityCache/Shared/\n\n" +
+                                "Use a root file manager, or execute in a root shell:"
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
@@ -481,10 +496,10 @@ internal fun ManualInstallDetails(
                     GlassSecondaryButton(
                         onClick = {
                             clipboardManager.setText(AnnotatedString(command))
-                            Toast.makeText(context, "命令已复制！", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, I18n.tr("命令已复制！", "Command copied!"), Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.align(Alignment.End)
-                    ) { MoveActionLabel(Icons.Default.ContentCopy, "复制命令") }
+                    ) { MoveActionLabel(Icons.Default.ContentCopy, tr("复制命令", "Copy Command")) }
                 }
             }
         }
