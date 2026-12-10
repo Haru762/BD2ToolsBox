@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Checkbox
@@ -288,16 +289,6 @@ fun CharacterSheet(
                             ModCategory.entries.forEach { category ->
                                 val group = groups[category] ?: return@forEach
                                 SkinCategoryTitle(category, group.size)
-
-                                val shared = group.firstOrNull { it.sharedTotal > 1 }
-                                if (shared != null) {
-                                    Text(
-                                        "当前分类资源包由多个角色共用（共 ${shared.sharedTotal} 项候选），支持独立装入与卸载。",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
-                                    )
-                                }
 
                                 group.forEach { e ->
                                     val key = e.slotKey
@@ -705,11 +696,9 @@ private fun SkinEntryCard(
                     variants = entry.variants,
                     selectedVariant = activeVariant,
                     fastCachedUris = fastCachedUris,
-                    isSwitchingFromInstalled = entry.installed && !activeVariant.installed,
-                    targetIsFastCached = targetIsFastCached,
                     enabled = !isQueued,
                     onSelect = onSelectVariant,
-                    onLongPress = onLongPressVariant
+                    onEdit = onLongPressVariant
                 )
             }
         }
@@ -848,11 +837,9 @@ private fun VariantSelectorPanel(
     variants: List<SkinVariant>,
     selectedVariant: SkinVariant,
     fastCachedUris: Set<String>,
-    isSwitchingFromInstalled: Boolean,
-    targetIsFastCached: Boolean,
     enabled: Boolean,
     onSelect: (SkinVariant) -> Unit,
-    onLongPress: ((SkinVariant) -> Unit)?
+    onEdit: ((SkinVariant) -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
     val emerald = Color(0xFF34D399)
@@ -871,17 +858,26 @@ private fun VariantSelectorPanel(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                "形态选择",
+                "形态",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurfaceVariant
             )
-            if (onLongPress != null) {
-                Text(
-                    "长按标签编辑名称",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.primary.copy(alpha = 0.88f)
-                )
+            if (onEdit != null) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = enabled, role = Role.Button) { onEdit(selectedVariant) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = "编辑形态名称",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
             }
         }
 
@@ -902,35 +898,9 @@ private fun VariantSelectorPanel(
                     emerald = emerald,
                     enabled = enabled,
                     onClick = { if (enabled) onSelect(variant) },
-                    onLongClick = if (enabled && onLongPress != null) {
-                        { onLongPress(variant) }
+                    onLongClick = if (enabled && onEdit != null) {
+                        { onEdit(variant) }
                     } else null
-                )
-            }
-        }
-
-        if (isSwitchingFromInstalled) {
-            val hintText = if (targetIsFastCached) {
-                "⚡ 当前选定「${selectedVariant.label}」· 已命中本地产物缓存，可直接切换。"
-            } else {
-                "当前选定「${selectedVariant.label}」· 首次装入将执行重打包并写入本地缓存。"
-            }
-            val hintTint = if (targetIsFastCached) emerald else colors.primary
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(hintTint.copy(alpha = 0.12f))
-                    .border(1.dp, hintTint.copy(alpha = 0.28f), RoundedCornerShape(9.dp))
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    hintText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = lerp(colors.onSurface, hintTint, 0.35f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1196,9 +1166,9 @@ private fun VariantRenameDialog(
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (draftText.isEmpty()) {
                                 Text(
-                                    text = "默认显示：${targetVariant.defaultLabel}",
+                                    text = targetVariant.defaultLabel,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                                    color = colors.onSurfaceVariant.copy(alpha = 0.60f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1280,12 +1250,6 @@ private fun VariantRenameDialog(
                     }
                 }
 
-                Text(
-                    text = "名称映射按源文件指纹保存于本地配置，不修改原始归档文件。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant
-                )
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -1296,7 +1260,7 @@ private fun VariantRenameDialog(
                             onClick = { onSaveAlias(null) },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) {
-                            Text("重置默认", style = MaterialTheme.typography.labelMedium)
+                            Text("重置", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     TextButton(onClick = onDismiss) {

@@ -727,11 +727,11 @@
         "universal": false,
         "note": "single-ABI flavor (T49); no universal APK is produced",
         "mapping": "app/build/outputs/mapping/arm64Release/mapping.txt",
-        "mappingBytes": 55157289,
-        "contentSha256": "d24e1bcf006c7260a9da88f9a747ef67d416d7a7fbb3078c12fdfaf40f551783",
-        "fileSha256": "b010b6b752fc86b8fcd54c2289fafc11a4640dc9ecdeb862b7d625130657a43c",
+        "mappingBytes": 55140563,
+        "contentSha256": "cb32f19db6060e88fc7ef0e722cdbd8133b1e14d30b7b8b8d323924cd1e2fb2d",
+        "fileSha256": "ee73b946be4775eba76882edaf25fd40b689a9a93387bf25eadb37e58a9a55fa",
         "fileSha256Note": "构建实例相关（签名块每次构建都不同）；身份核对用 contentSha256",
-        "mappingFileSha256": "29b65d93643388e686c2df2e4c1073d0ebf75714b1addcd89af428a4cbab103a"
+        "mappingFileSha256": "66707495a9217e0dec8c702d0d64c75288f16804161218be41b235d41bb49ef3"
       },
       "x86_64": {
         "apk": "app/build/outputs/apk/x64/release/app-x64-release.apk",
@@ -741,11 +741,11 @@
         "universal": false,
         "note": "single-ABI flavor (T49); no universal APK is produced",
         "mapping": "app/build/outputs/mapping/x64Release/mapping.txt",
-        "mappingBytes": 55155315,
-        "contentSha256": "9a9903614348d168cb8c6ba60b6b75c6f965d7ba03ad6f7fd5a21d08595bab62",
-        "fileSha256": "ab3f530aca7f916d550adf1436e7c0ddbd63a6cc8893473c2f42e6226801e7ee",
+        "mappingBytes": 55138589,
+        "contentSha256": "fd68624acd67f5bb40173b750594c4622f6377ed2a17c13830b6ad40aa69184a",
+        "fileSha256": "4ea2e03d7ac84a49fe7d37779887e3127ffd1c616ce64e77634cca8017bca5f5",
         "fileSha256Note": "构建实例相关（签名块每次构建都不同）；身份核对用 contentSha256",
-        "mappingFileSha256": "01b8393ccfbf542c7ca6a57c2644bdede8843b3e0a0b8cb547e2964a1ab37d24"
+        "mappingFileSha256": "47e47a89ccdf0f925e344f4ced3048a6d086cce53aabbb2bb501b5bd4d181396"
       }
     },
     "baselineForSizeComparison": "t48Freeze",

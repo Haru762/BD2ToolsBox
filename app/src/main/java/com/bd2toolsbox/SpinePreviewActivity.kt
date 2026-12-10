@@ -624,52 +624,55 @@ private fun PreviewVariantFloatingDock(
 
                 val alreadyLiveWithSameSkin = activeOption.isInstalled && nonDefaultSkin == null
                 val fastReady = activeOption.isFastCached && nonDefaultSkin == null
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    val statusHint = when {
-                        nonDefaultSkin != null -> "装入时将内置皮肤「$nonDefaultSkin」写入默认配置"
-                        alreadyLiveWithSameSkin -> "● 当前形态「${activeOption.label}」已生效"
-                        fastReady -> "⚡ 已命中本地产物缓存，可直接切换"
-                        else -> "装入当前选定形态将执行重打包"
-                    }
-                    Text(
-                        text = statusHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (fastReady || alreadyLiveWithSameSkin) emerald else textSub,
-                        modifier = Modifier.weight(1f).padding(end = 10.dp),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    if (!alreadyLiveWithSameSkin) {
-                        val btnText = when {
-                            fastReady && hasMultiVariants -> "⚡ 快速切换"
-                            hasMultiVariants -> "切换装入"
-                            fastReady -> "⚡ 快速装入"
-                            else -> "装入形态"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.horizontalGradient(listOf(accentCyan, emerald)),
-                                    CircleShape
-                                )
-                                .clickable(enabled = !isSwitching, role = Role.Button) {
-                                    onApplyInstall(activeOption.uriString, nonDefaultSkin)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 9.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
+                val conciseStatus = when {
+                    nonDefaultSkin != null -> "内置皮肤：$nonDefaultSkin"
+                    alreadyLiveWithSameSkin -> "● 已生效"
+                    else -> null
+                }
+                if (conciseStatus != null || !alreadyLiveWithSameSkin) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = if (conciseStatus != null) Arrangement.SpaceBetween else Arrangement.End
+                    ) {
+                        if (conciseStatus != null) {
                             Text(
-                                text = btnText,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (dark) Color(0xFF072227) else Color.White
+                                text = conciseStatus,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (alreadyLiveWithSameSkin) emerald else textSub,
+                                modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        if (!alreadyLiveWithSameSkin) {
+                            val btnText = when {
+                                fastReady && hasMultiVariants -> "⚡ 快速切换"
+                                hasMultiVariants -> "切换装入"
+                                fastReady -> "⚡ 快速装入"
+                                else -> "装入"
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.horizontalGradient(listOf(accentCyan, emerald)),
+                                        CircleShape
+                                    )
+                                    .clickable(enabled = !isSwitching, role = Role.Button) {
+                                        onApplyInstall(activeOption.uriString, nonDefaultSkin)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = btnText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (dark) Color(0xFF072227) else Color.White
+                                )
+                            }
                         }
                     }
                 }
