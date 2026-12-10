@@ -84,6 +84,7 @@ import com.bd2toolsbox.core.storage.SnapshotEntry
 import com.bd2toolsbox.core.storage.SnapshotLoad
 import com.bd2toolsbox.core.storage.StreamingDigest
 import com.bd2toolsbox.core.storage.ModVariantFingerprint
+import com.bd2toolsbox.core.storage.VariantAliasStore
 import com.bd2toolsbox.core.storage.VariantArtifactCache
 import com.bd2toolsbox.core.storage.VariantCacheKeyInput
 import com.bd2toolsbox.core.storage.Verdict
@@ -254,6 +255,42 @@ class MainViewModel @Inject constructor(
 
     private val _variantCacheEpoch = MutableStateFlow(0)
     val variantCacheEpoch: StateFlow<Int> = _variantCacheEpoch.asStateFlow()
+
+    private val variantAliasStore: VariantAliasStore by lazy {
+        val dir = runCatching { appContext.filesDir }.getOrNull() ?: appContext.cacheDir
+        VariantAliasStore(File(dir, VariantAliasStore.FILENAME))
+    }
+
+    private val _variantAliases by lazy {
+        MutableStateFlow(runCatching { variantAliasStore.loadAll() }.getOrDefault(emptyMap()))
+    }
+    val variantAliases: StateFlow<Map<String, String>> get() = _variantAliases.asStateFlow()
+
+    fun variantAliasKeyFor(mod: ModInfo): String =
+        VariantAliasStore.bindingKey(
+            sourceSignature = mod.sourceSignature,
+            variantId = mod.variantId ?: ModVariantUri.extractVariantId(mod.uri),
+            fallbackUri = mod.uri.toString()
+        )
+
+    fun resolveVariantAlias(mod: ModInfo, aliases: Map<String, String> = _variantAliases.value): String? {
+        val primaryKey = variantAliasKeyFor(mod)
+        return aliases[primaryKey] ?: aliases["uri:${mod.uri}"]
+    }
+
+    fun updateVariantAlias(mod: ModInfo, alias: String?) {
+        val key = variantAliasKeyFor(mod)
+        val updated = variantAliasStore.setAlias(key, alias)
+        if (key.startsWith("sig:")) {
+            // 同步清理旧的仅按 URI 绑定的残留键，确保重置默认时彻底生效
+            val finalMap = if (alias.isNullOrBlank()) {
+                variantAliasStore.setAlias("uri:${mod.uri}", null)
+            } else updated
+            _variantAliases.value = finalMap
+        } else {
+            _variantAliases.value = updated
+        }
+    }
 
     private fun buildVariantCacheInput(
         bundleName: String,
@@ -6361,8 +6398,15 @@ class MainViewModel @Inject constructor(
                             title = title,
                             activeUriString = modInfo.uri.toString(),
                             options = candidates.mapIndexed { idx, candidate ->
-                                val label = candidate.variantLabel?.takeIf { it.isNotBlank() }
-                                    ?: candidate.name.substringAfterLast('/').trim().ifEmpty { "形态 ${idx + 1}" }
+                                val customAlias = resolveVariantAlias(candidate)
+                                val rawLabel = candidate.variantLabel?.takeIf { it.isNotBlank() }
+                                    ?: candidate.name.substringAfterLast('/').trim()
+                                val label = when {
+                                    !customAlias.isNullOrBlank() -> customAlias
+                                    rawLabel.isBlank() || com.bd2toolsbox.data.repository.ModVariantScanner.isMeaninglessRawLabel(rawLabel) ->
+                                        "形态 ${idx + 1}"
+                                    else -> rawLabel
+                                }
                                 PreviewVariantOption(
                                     uriString = candidate.uri.toString(),
                                     label = label,

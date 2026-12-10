@@ -246,6 +246,27 @@ object ModVariantUri {
     }
 }
 
+object ModVariantNaming {
+    private val meaninglessLabelRegex = Regex(
+        "^(?:" +
+            "\\d{1,3}|" +
+            "[a-zA-Z]|" +
+            "(?:v|ver|version|type|form|style|mode|opt|option|part|set)\\s*[-_.]?\\s*\\d{1,3}|" +
+            "\\(\\s*\\d{1,3}\\s*\\)|" +
+            "新建文件夹(?:\\s*\\(?\\d+\\)?)?|" +
+            "new\\s*folder(?:\\s*\\(?\\d+\\)?)?|" +
+            "copy(?:\\s*\\(?\\d+\\)?)?|" +
+            "副本(?:\\s*\\(?\\d+\\)?)?" +
+            ")$",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isMeaninglessRawLabel(label: String): Boolean {
+        val t = label.trim()
+        return t.isEmpty() || meaninglessLabelRegex.matches(t)
+    }
+}
+
 data class ModInfo(
     val name: String,
     val character: String,
@@ -294,6 +315,10 @@ data class ModInfo(
     val variantGroupKey: String? = null,
     /** 该形态按提取先后顺序排列的包内相对路径（先基底后差分覆盖）；空列表表示整包提取。 */
     val variantEntryPaths: List<String> = emptyList(),
+    /** 形态原始子目录或后缀（用于源路径溯源展示）。 */
+    val variantOrigin: String? = null,
+    /** 包内代表性预览图或主贴图相对路径（用于缩略图提取与图像对比）。 */
+    val variantPreviewEntry: String? = null,
     /** 可选：装入重打包时烘焙进 `default` 的 Spine Skin 名称。 */
     val bakedSpineSkin: String? = null
 )
@@ -320,7 +345,9 @@ data class ModCacheInfo(
     val variantId: String? = null,
     val variantLabel: String? = null,
     val variantGroupKey: String? = null,
-    val variantEntryPaths: List<String> = emptyList()
+    val variantEntryPaths: List<String> = emptyList(),
+    val variantOrigin: String? = null,
+    val variantPreviewEntry: String? = null
 )
 
 data class CharacterInfo(val character: String, val costume: String, val type: String, val hashedName: String)
@@ -332,7 +359,9 @@ data class ModVariantCandidate(
     val fileId: String?,
     val fileNames: List<String>,
     val hasModfile: Boolean = false,
-    val resolverFileNames: List<String> = fileNames
+    val resolverFileNames: List<String> = fileNames,
+    val originDir: String? = null,
+    val previewEntryPath: String? = null
 )
 
 data class ModDetails(

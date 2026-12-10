@@ -19,14 +19,18 @@ object ModVariantScanner {
     data class VariantSlice(
         /** 稳定的形态标识（取自归一化相对目录路径，用于拼 `#bd2variant=<id>`）。 */
         val variantId: String,
-        /** 界面胶囊展示的简短形态名（如 `01 常服`、`02 战损破衣`）。 */
+        /** 界面胶囊展示的简短形态名（无意义纯数字/默认文件夹名自动规整为 `形态 1`、`形态 2`）。 */
         val label: String,
         /** 该形态按提取先后顺序排列的包内相对路径（后者同名叶文件覆盖前者）。 */
         val entryPaths: List<String>,
         /** 用于交给 Resolver 的叶文件名列表（已按叶名去重合并）。 */
         val fileNames: List<String>,
         /** 该形态包含的 `.modfile` stem 列表。 */
-        val modfileStems: List<String> = emptyList()
+        val modfileStems: List<String> = emptyList(),
+        /** 原始相对目录标识（用于源路径溯源展示）。 */
+        val originDir: String = "",
+        /** 包内该形态最匹配的预览图或主贴图相对路径。 */
+        val previewEntryPath: String? = null
     ) {
         val hasModfile: Boolean get() = modfileStems.isNotEmpty()
     }
@@ -35,6 +39,7 @@ object ModVariantScanner {
         val dir: String,
         val assets: List<String>,
         val modfiles: List<String>,
+        val previews: List<String>,
         val leavesLower: Set<String>,
         val hasSkelOrJson: Boolean,
         val hasAtlas: Boolean,
@@ -54,7 +59,11 @@ object ModVariantScanner {
         "", "base", "default", "common", "original", "normal",
         "00_base", "0_base", "基础", "基底", "默认", "原版", "本体"
     )
+    private val dedicatedPreviewKeywords = listOf("preview", "预览", "效果", "示例", "thumb", "sample", "cover")
     private val trailingPageRegex = Regex("_\\d+$")
+
+    fun isMeaninglessRawLabel(label: String): Boolean =
+        com.bd2toolsbox.data.model.ModVariantNaming.isMeaninglessRawLabel(label)
 
     /**
      * 分析一个归档或目录树内的全部有效相对路径。
@@ -90,8 +99,14 @@ object ModVariantScanner {
 
         val dirAssets = LinkedHashMap<String, MutableList<String>>()
         val dirModfiles = LinkedHashMap<String, MutableList<String>>()
+        val dirPreviews = LinkedHashMap<String, MutableList<String>>()
         for (p in normalizedAssets) {
-            dirAssets.getOrPut(logicalDirOf(p)) { mutableListOf() }.add(p)
+            val dir = logicalDirOf(p)
+            if (isDedicatedPreviewImage(p)) {
+                dirPreviews.getOrPut(dir) { mutableListOf() }.add(p)
+            } else {
+                dirAssets.getOrPut(dir) { mutableListOf() }.add(p)
+            }
         }
         for (m in normalizedModfiles) {
             dirModfiles.getOrPut(logicalDirOf(m)) { mutableListOf() }.add(m)
@@ -103,11 +118,13 @@ object ModVariantScanner {
         val buckets = allDirs.map { dir ->
             val assets = dirAssets[dir].orEmpty()
             val modfiles = dirModfiles[dir].orEmpty()
+            val previews = dirPreviews[dir].orEmpty()
             val leaves = assets.map(::leafLower)
             DirBucket(
                 dir = dir,
                 assets = assets,
                 modfiles = modfiles,
+                previews = previews,
                 leavesLower = leaves.toSet(),
                 hasSkelOrJson = leaves.any { isSkelName(it) || isSpineJsonCandidate(it) },
                 hasAtlas = leaves.any(::isAtlasName),
@@ -143,34 +160,43 @@ object ModVariantScanner {
                     val slices = ArrayList<VariantSlice>(rawDirs.size)
 
                     // (a) 基底默认形态
+                    val (baseLbl, baseOrig) = labels.getValue(baseBucket.dir)
                     slices.add(
                         toSlice(
                             variantId = baseBucket.dir.ifEmpty { "__base__" },
-                            label = labels.getValue(baseBucket.dir),
+                            label = baseLbl,
+                            originDir = baseOrig,
                             orderedEntries = baseBucket.assets,
-                            modfilePaths = baseBucket.modfiles
+                            modfilePaths = baseBucket.modfiles,
+                            previewEntryPath = selectBestPreviewEntry(baseBucket.previews, baseBucket.assets, emptyList())
                         )
                     )
                     // (b) 同包内其他完整独立形态（若有）
                     for (standalone in otherStandalone) {
+                        val (sLbl, sOrig) = labels.getValue(standalone.dir)
                         slices.add(
                             toSlice(
                                 variantId = standalone.dir.ifEmpty { "__root__" },
-                                label = labels.getValue(standalone.dir),
+                                label = sLbl,
+                                originDir = sOrig,
                                 orderedEntries = standalone.assets,
-                                modfilePaths = standalone.modfiles
+                                modfilePaths = standalone.modfiles,
+                                previewEntryPath = selectBestPreviewEntry(standalone.previews, standalone.assets, emptyList())
                             )
                         )
                     }
                     // (c) 基底 + 差分合成形态（基底未被覆盖文件在前，差分文件在后）
                     for (patch in validPatches) {
+                        val (pLbl, pOrig) = labels.getValue(patch.dir)
                         val combined = mergeBaseAndPatch(baseBucket.assets, patch.assets)
                         slices.add(
                             toSlice(
                                 variantId = patch.dir,
-                                label = labels.getValue(patch.dir),
+                                label = pLbl,
+                                originDir = pOrig,
                                 orderedEntries = combined,
-                                modfilePaths = baseBucket.modfiles + patch.modfiles
+                                modfilePaths = baseBucket.modfiles + patch.modfiles,
+                                previewEntryPath = selectBestPreviewEntry(patch.previews, patch.assets, baseBucket.assets)
                             )
                         )
                     }
@@ -184,11 +210,14 @@ object ModVariantScanner {
         if (standaloneBuckets.size >= 2) {
             val labels = buildCleanLabels(standaloneBuckets.map { it.dir }, baseDir = null)
             return standaloneBuckets.map { bucket ->
+                val (lbl, orig) = labels.getValue(bucket.dir)
                 toSlice(
                     variantId = bucket.dir.ifEmpty { "__root__" },
-                    label = labels.getValue(bucket.dir),
+                    label = lbl,
+                    originDir = orig,
                     orderedEntries = bucket.assets,
-                    modfilePaths = bucket.modfiles
+                    modfilePaths = bucket.modfiles,
+                    previewEntryPath = selectBestPreviewEntry(bucket.previews, bucket.assets, emptyList())
                 )
             }
         }
@@ -228,11 +257,44 @@ object ModVariantScanner {
         return out
     }
 
+    private fun selectBestPreviewEntry(
+        dedicatedPreviews: List<String>,
+        preferredAssets: List<String>,
+        fallbackAssets: List<String>
+    ): String? {
+        if (dedicatedPreviews.isNotEmpty()) {
+            return dedicatedPreviews.firstOrNull { path ->
+                val l = leafLower(path)
+                dedicatedPreviewKeywords.any { kw -> l.contains(kw) }
+            } ?: dedicatedPreviews.first()
+        }
+        val preferredPngs = preferredAssets.filter { leafLower(it).endsWith(".png") }
+        if (preferredPngs.isNotEmpty()) {
+            return preferredPngs.firstOrNull { path ->
+                val stem = leafLower(path).removeSuffix(".png")
+                !trailingPageRegex.containsMatchIn(stem)
+            } ?: preferredPngs.first()
+        }
+        return fallbackAssets.firstOrNull { leafLower(it).endsWith(".png") }
+    }
+
+    private fun isDedicatedPreviewImage(path: String): Boolean {
+        val leaf = leafLower(path)
+        val ext = leaf.substringAfterLast('.', "")
+        if (ext in setOf("jpg", "jpeg", "webp")) return true
+        if (ext == "png" && !ModContentInspector.looksLikeBd2AssetName(leaf)) {
+            if (dedicatedPreviewKeywords.any { kw -> leaf.contains(kw) }) return true
+        }
+        return false
+    }
+
     private fun toSlice(
         variantId: String,
         label: String,
+        originDir: String,
         orderedEntries: List<String>,
-        modfilePaths: List<String>
+        modfilePaths: List<String>,
+        previewEntryPath: String?
     ): VariantSlice {
         val dedupedByLeaf = LinkedHashMap<String, String>()
         for (entry in orderedEntries) {
@@ -247,39 +309,54 @@ object ModVariantScanner {
             label = label,
             entryPaths = orderedEntries + modfilePaths,
             fileNames = dedupedByLeaf.values.toList(),
-            modfileStems = stems
+            modfileStems = stems,
+            originDir = originDir,
+            previewEntryPath = previewEntryPath
         )
     }
 
-    private fun buildCleanLabels(dirs: List<String>, baseDir: String?): Map<String, String> {
+    private fun buildCleanLabels(dirs: List<String>, baseDir: String?): Map<String, Pair<String, String>> {
         val nonEmpty = dirs.filter { it.isNotEmpty() }
         val prefix = if (nonEmpty.size >= 2) commonDirPrefix(nonEmpty) else ""
-        val rawMap = LinkedHashMap<String, String>()
-        for (dir in dirs) {
+        val rawList = ArrayList<Triple<String, String, String>>(dirs.size)
+
+        dirs.forEachIndexed { idx, dir ->
             val stripped = when {
                 dir.isEmpty() -> ""
                 prefix.isNotEmpty() && dir == prefix -> ""
                 prefix.isNotEmpty() && dir.startsWith("$prefix/") -> dir.removePrefix("$prefix/")
                 else -> dir
             }
-            val prettified = prettifyVariantLabel(stripped, isBase = dir == baseDir)
-            rawMap[dir] = prettified
+            val originDisplay = if (stripped.isEmpty()) "/" else "$stripped/"
+            val prettified = prettifyVariantLabel(stripped, isBase = dir == baseDir, indexOneBased = idx + 1)
+            rawList.add(Triple(dir, prettified, originDisplay))
         }
-        // 若清洗后出现重名，追加末级目录区分
-        val counts = rawMap.values.groupingBy { it }.eachCount()
-        return rawMap.mapValues { (dir, label) ->
-            if ((counts[label] ?: 0) <= 1) label
-            else "$label (${dir.substringAfterLast('/').ifEmpty { "默认" }})"
+
+        val counts = rawList.groupingBy { it.second }.eachCount()
+        val out = LinkedHashMap<String, Pair<String, String>>(dirs.size)
+        val seenDup = HashMap<String, Int>()
+        for ((dir, label, origin) in rawList) {
+            val finalLabel = if ((counts[label] ?: 0) <= 1) {
+                label
+            } else {
+                val seq = (seenDup[label] ?: 0) + 1
+                seenDup[label] = seq
+                val tail = dir.substringAfterLast('/').trim()
+                if (tail.isNotEmpty() && !isMeaninglessRawLabel(tail)) "$label ($tail)" else "$label ($seq)"
+            }
+            out[dir] = finalLabel to origin
         }
+        return out
     }
 
-    internal fun prettifyVariantLabel(raw: String, isBase: Boolean): String {
+    internal fun prettifyVariantLabel(raw: String, isBase: Boolean, indexOneBased: Int = 1): String {
         val cleaned = raw.trim().trim('/').replace('/', ' ')
             .replace(Regex("[_]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-        if (cleaned.isEmpty()) return if (isBase) "默认原版" else "默认形态"
+        if (cleaned.isEmpty()) return if (isBase) "默认原版" else "形态 $indexOneBased"
         if (isBase && cleaned.lowercase() in baseDirAliases) return "默认原版"
+        if (isMeaninglessRawLabel(cleaned)) return "形态 $indexOneBased"
         return cleaned
     }
 

@@ -472,7 +472,7 @@ private fun PreviewVariantFloatingDock(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = if (hasMultiVariants) "展开形态切换 (${activeOption.label})" else "展开直装面板",
+                    text = if (hasMultiVariants) "展开形态面板 (${activeOption.label})" else "展开装入面板",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = accentCyan
@@ -500,7 +500,7 @@ private fun PreviewVariantFloatingDock(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = if (hasMultiVariants) "$title · 实时形态对比" else title,
+                            text = if (hasMultiVariants) "$title · 形态对比" else title,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = textMain,
@@ -516,7 +516,7 @@ private fun PreviewVariantFloatingDock(
                         }
                     }
                     Text(
-                        text = "收起",
+                        text = "折叠",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = textSub,
@@ -543,7 +543,7 @@ private fun PreviewVariantFloatingDock(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    "包内形态",
+                                    "归档形态",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = textSub,
@@ -554,7 +554,7 @@ private fun PreviewVariantFloatingDock(
                                     PreviewDockCapsule(
                                         label = buildString {
                                             append(opt.label)
-                                            if (opt.isInstalled) append(" (已装)")
+                                            if (opt.isInstalled) append(" · 已生效")
                                             else if (opt.isFastCached) append(" ⚡")
                                         },
                                         selected = selected,
@@ -586,7 +586,7 @@ private fun PreviewVariantFloatingDock(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    "内置 Skin",
+                                    "内置皮肤",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = textSub,
@@ -630,10 +630,10 @@ private fun PreviewVariantFloatingDock(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     val statusHint = when {
-                        nonDefaultSkin != null -> "将在装入时自动把 Skin「$nonDefaultSkin」烘焙为游戏默认形态"
-                        alreadyLiveWithSameSkin -> "● 当前预览的「${activeOption.label}」已在游戏内生效"
-                        fastReady -> "⚡ 已命中本地形态缓存 · 免 ASTC 重打包秒切"
-                        else -> "点击右侧即可直接装入当前预览形态"
+                        nonDefaultSkin != null -> "装入时将内置皮肤「$nonDefaultSkin」写入默认配置"
+                        alreadyLiveWithSameSkin -> "● 当前形态「${activeOption.label}」已生效"
+                        fastReady -> "⚡ 已命中本地产物缓存，可直接切换"
+                        else -> "装入当前选定形态将执行重打包"
                     }
                     Text(
                         text = statusHint,
@@ -646,10 +646,10 @@ private fun PreviewVariantFloatingDock(
 
                     if (!alreadyLiveWithSameSkin) {
                         val btnText = when {
-                            fastReady && hasMultiVariants -> "⚡ 秒切此形态"
-                            hasMultiVariants -> "切换装入此形态"
-                            fastReady -> "⚡ 秒装此形态"
-                            else -> "装入此形态"
+                            fastReady && hasMultiVariants -> "⚡ 快速切换"
+                            hasMultiVariants -> "切换装入"
+                            fastReady -> "⚡ 快速装入"
+                            else -> "装入形态"
                         }
                         Box(
                             modifier = Modifier

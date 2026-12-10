@@ -721,39 +721,39 @@
     "artifacts": {
       "arm64-v8a": {
         "apk": "app/build/outputs/apk/arm64/release/app-arm64-release.apk",
-        "bytes": 24495862,
+        "bytes": 24528630,
         "signedBy": "debug.keystore",
         "signerSha256": "892d95f0be2e42fa1293247e5153c1b90d04adb13a70ebff1e63a705156bdbd1",
         "universal": false,
         "note": "single-ABI flavor (T49); no universal APK is produced",
         "mapping": "app/build/outputs/mapping/arm64Release/mapping.txt",
-        "mappingBytes": 54334620,
-        "contentSha256": "6cc13eaec4fef6319974deae46daf9dd53b3bd23bcb54b5379c42d153053a866",
-        "fileSha256": "d2b5711d2cc816dc1e166017e20512d0dd7d890f3a47f85000986b168061288e",
+        "mappingBytes": 55157289,
+        "contentSha256": "d24e1bcf006c7260a9da88f9a747ef67d416d7a7fbb3078c12fdfaf40f551783",
+        "fileSha256": "b010b6b752fc86b8fcd54c2289fafc11a4640dc9ecdeb862b7d625130657a43c",
         "fileSha256Note": "构建实例相关（签名块每次构建都不同）；身份核对用 contentSha256",
-        "mappingFileSha256": "90db5ad692dc9862cf6bd38a31bcfb7db06e9baadca2b9979d677dc7ef00e7b6"
+        "mappingFileSha256": "29b65d93643388e686c2df2e4c1073d0ebf75714b1addcd89af428a4cbab103a"
       },
       "x86_64": {
         "apk": "app/build/outputs/apk/x64/release/app-x64-release.apk",
-        "bytes": 24667951,
+        "bytes": 24700719,
         "signedBy": "debug.keystore",
         "signerSha256": "892d95f0be2e42fa1293247e5153c1b90d04adb13a70ebff1e63a705156bdbd1",
         "universal": false,
         "note": "single-ABI flavor (T49); no universal APK is produced",
         "mapping": "app/build/outputs/mapping/x64Release/mapping.txt",
-        "mappingBytes": 54332660,
-        "contentSha256": "edd4a2fb8438fb9c1b0c69da03c9ebe7c5a07a8da895d6c46b0ea3043298cb3c",
-        "fileSha256": "ca26559dbdb9ff1aadad325aab413ac9011df5696ee2cb19e7c4ffabdfc4a6ba",
+        "mappingBytes": 55155315,
+        "contentSha256": "9a9903614348d168cb8c6ba60b6b75c6f965d7ba03ad6f7fd5a21d08595bab62",
+        "fileSha256": "ab3f530aca7f916d550adf1436e7c0ddbd63a6cc8893473c2f42e6226801e7ee",
         "fileSha256Note": "构建实例相关（签名块每次构建都不同）；身份核对用 contentSha256",
-        "mappingFileSha256": "5d68130533acc5bac53f7d1067f091a704e6abf18382fa842f47c616586c3a71"
+        "mappingFileSha256": "01b8393ccfbf542c7ca6a57c2644bdede8843b3e0a0b8cb547e2964a1ab37d24"
       }
     },
     "baselineForSizeComparison": "t48Freeze",
     "sizeDelta": {
       "arm64-v8a": {
         "before": 35146618,
-        "after": 24495862,
-        "percent": -30.3
+        "after": 24528630,
+        "percent": -30.21
       }
     },
     "verification": {

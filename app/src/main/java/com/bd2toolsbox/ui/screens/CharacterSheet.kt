@@ -1,56 +1,68 @@
 package com.bd2toolsbox.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.bd2toolsbox.core.storage.VariantAliasStore
 import com.bd2toolsbox.data.model.ModCategory
 import com.bd2toolsbox.data.model.ModInfo
 import com.bd2toolsbox.data.model.ModInstallState
 import com.bd2toolsbox.data.model.ModKind
+import com.bd2toolsbox.data.model.ModVariantNaming
 import com.bd2toolsbox.data.model.ModVariantUri
 import com.bd2toolsbox.data.model.categoryOf
 import com.bd2toolsbox.di.rememberUiRepositories
+import com.bd2toolsbox.feature.preview.rememberVariantThumbnail
 import com.bd2toolsbox.ui.components.CharacterAvatar
 import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
 import com.bd2toolsbox.ui.components.GlassElevation
@@ -67,15 +79,23 @@ import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSheetDragHandle
 
+private val PRESET_VARIANT_LABELS = listOf(
+    "原版", "破损", "无外套", "黑丝", "裸足", "无遮挡", "表情差分", "半透差分"
+)
+
 /**
  * 同一皮肤槽位下的一个候选形态（单 ZIP 子目录形态、Base+差分形态，或同服装不同版本变体）。
  */
 data class SkinVariant(
     val id: String,
-    val label: String,
+    val defaultLabel: String,
     val source: ModInfo?,
-    val converted: ModInfo?
+    val converted: ModInfo?,
+    val customAlias: String? = null,
+    val originHint: String? = null
 ) {
+    val label: String
+        get() = customAlias?.takeIf { it.isNotBlank() } ?: defaultLabel
     val primary: ModInfo get() = converted ?: source!!
     val installed: Boolean
         get() = source?.installState == ModInstallState.INSTALLED ||
@@ -91,9 +111,6 @@ data class SkinVariant(
 
 /**
  * 一个可操作的条目 —— 同一套皮肤的「PC 源文件」与「已转换产物」及全部同槽位候选形态聚合后的卡片模型。
- *
- * - 当 `variants.size <= 1` 时，表现为经典单形态卡片（零额外控件）；
- * - 当 `variants.size >= 2` 时，卡片内嵌 Liquid Glass 形态切换胶囊栏，支持秒切与实时预览对比。
  */
 data class SkinEntry(
     val costume: String,
@@ -108,7 +125,6 @@ data class SkinEntry(
     /** 聚合后的来源标题（如多形态压缩包名）。 */
     val groupSourceTitle: String? = null
 ) {
-    /** 拿来做预览、装入等操作的代表条目。产物优先 —— 它不需要重打包。 */
     val primary: ModInfo get() = converted ?: source!!
     val installed: Boolean
         get() = if (variants.isNotEmpty()) {
@@ -121,7 +137,6 @@ data class SkinEntry(
     val onlyConverted: Boolean get() = converted != null && source == null
     val hasMultipleVariants: Boolean get() = variants.size >= 2
 
-    /** 卡片在列表与勾选集合中的稳定槽位键。 */
     val slotKey: String
         get() = variants.firstOrNull()?.id ?: primary.uri.toString()
 
@@ -134,7 +149,6 @@ data class SkinEntry(
     fun allVariantPrimaryMods(): List<ModInfo> =
         if (variants.isNotEmpty()) variants.map { it.primary } else listOf(primary)
 
-    /** 生成将指定 [variant] 置为当前激活目标的装入快照。 */
     fun withSelectedVariant(variant: SkinVariant): SkinEntry = copy(
         source = variant.source,
         converted = variant.converted
@@ -142,7 +156,7 @@ data class SkinEntry(
 }
 
 /**
- * 角色卡片 —— 点开某个角色后看到的东西。
+ * 角色详情工作表。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -156,6 +170,7 @@ fun CharacterSheet(
     onDismiss: () -> Unit,
     onRemoveEntry: ((SkinEntry) -> Unit)? = null,
     onPreviewWithVariants: ((ModInfo, List<ModInfo>) -> Unit)? = null,
+    onRenameVariant: ((ModInfo, String?) -> Unit)? = null,
     fastCachedUris: Set<String> = emptySet(),
     queuedModUris: Set<String> = emptySet(),
     queuedTargetHashes: Set<String> = emptySet(),
@@ -163,6 +178,9 @@ fun CharacterSheet(
     onOpenTaskCenter: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
+    var renameDialogContext by remember { mutableStateOf<Pair<SkinEntry, SkinVariant>?>(null) }
+    var zoomImageContext by remember { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -184,7 +202,6 @@ fun CharacterSheet(
             meta.forCharacter(characterName)?.nameCn.orEmpty()
         }
 
-        // 每张多形态卡片当前选中的形态 ID（默认定位在已生效形态，无生效形态则取第一个）
         val chosenVariantBySlot = remember(characterName) { mutableStateMapOf<String, String>() }
         fun activeVariantOf(entry: SkinEntry): SkinVariant? {
             if (entry.variants.isEmpty()) return null
@@ -194,7 +211,6 @@ fun CharacterSheet(
                 ?: entry.variants.first()
         }
 
-        // 扫描会重建条目；用稳定 slotKey 而不是下标跟踪选择。
         var selected by remember(characterName) { mutableStateOf(emptySet<String>()) }
         val selectable = remember(entries, queuedModUris, queuedTargetHashes) {
             entries.filterNot { it.installed || it.isQueued(queuedModUris, queuedTargetHashes) }
@@ -260,7 +276,7 @@ fun CharacterSheet(
 
                         if (entries.isEmpty()) {
                             Text(
-                                "这个角色还没有 mod。",
+                                "当前角色暂无可用 Mod。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -276,8 +292,7 @@ fun CharacterSheet(
                                 val shared = group.firstOrNull { it.sharedTotal > 1 }
                                 if (shared != null) {
                                     Text(
-                                        "这一类的资源与其他角色打包在一起（共 ${shared.sharedTotal} 个候选），" +
-                                            "可以各装各的、互不影响。",
+                                        "当前分类资源包由多个角色共用（共 ${shared.sharedTotal} 项候选），支持独立装入与卸载。",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
@@ -294,6 +309,13 @@ fun CharacterSheet(
                                         entry = e,
                                         activeVariant = activeVariant,
                                         onSelectVariant = { v -> chosenVariantBySlot[key] = v.id },
+                                        onLongPressVariant = if (onRenameVariant != null) {
+                                            { v ->
+                                                chosenVariantBySlot[key] = v.id
+                                                renameDialogContext = e to v
+                                            }
+                                        } else null,
+                                        onZoomThumbnail = { title, bmp -> zoomImageContext = title to bmp },
                                         fastCachedUris = fastCachedUris,
                                         checked = key in selected,
                                         inlineActions = inlineActions,
@@ -343,6 +365,41 @@ fun CharacterSheet(
                 }
             )
         }
+    }
+
+    renameDialogContext?.let { (entry, targetVariant) ->
+        val referenceVariant = remember(entry, targetVariant) {
+            entry.variants.firstOrNull { it.installed && it.id != targetVariant.id }
+                ?: entry.variants.firstOrNull { it.id != targetVariant.id }
+        }
+        VariantRenameDialog(
+            entry = entry,
+            targetVariant = targetVariant,
+            referenceVariant = referenceVariant,
+            onDismiss = { renameDialogContext = null },
+            onOpenSpinePreview = {
+                renameDialogContext = null
+                val siblings = entry.allVariantPrimaryMods()
+                if (onPreviewWithVariants != null) {
+                    onPreviewWithVariants(targetVariant.primary, siblings)
+                } else {
+                    onPreview(targetVariant.primary)
+                }
+            },
+            onZoomImage = { title, bmp -> zoomImageContext = title to bmp },
+            onSaveAlias = { alias ->
+                onRenameVariant?.invoke(targetVariant.source ?: targetVariant.primary, alias)
+                renameDialogContext = null
+            }
+        )
+    }
+
+    zoomImageContext?.let { (title, bmp) ->
+        VariantImageZoomDialog(
+            title = title,
+            bitmap = bmp,
+            onDismiss = { zoomImageContext = null }
+        )
     }
 }
 
@@ -556,6 +613,8 @@ private fun SkinEntryCard(
     entry: SkinEntry,
     activeVariant: SkinVariant?,
     onSelectVariant: (SkinVariant) -> Unit,
+    onLongPressVariant: ((SkinVariant) -> Unit)?,
+    onZoomThumbnail: (String, ImageBitmap) -> Unit,
     fastCachedUris: Set<String>,
     checked: Boolean,
     inlineActions: Boolean,
@@ -609,7 +668,7 @@ private fun SkinEntryCard(
                 .fillMaxWidth()
                 .then(selection)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -618,6 +677,7 @@ private fun SkinEntryCard(
                 SkinEntryDetails(
                     entry = entry,
                     activeVariant = activeVariant,
+                    onZoomThumbnail = onZoomThumbnail,
                     fastCachedUris = fastCachedUris,
                     checked = checked,
                     isQueued = isQueued,
@@ -648,7 +708,8 @@ private fun SkinEntryCard(
                     isSwitchingFromInstalled = entry.installed && !activeVariant.installed,
                     targetIsFastCached = targetIsFastCached,
                     enabled = !isQueued,
-                    onSelect = onSelectVariant
+                    onSelect = onSelectVariant,
+                    onLongPress = onLongPressVariant
                 )
             }
         }
@@ -660,17 +721,24 @@ private fun SkinEntryCard(
 private fun SkinEntryDetails(
     entry: SkinEntry,
     activeVariant: SkinVariant?,
+    onZoomThumbnail: (String, ImageBitmap) -> Unit,
     fastCachedUris: Set<String>,
     checked: Boolean,
     isQueued: Boolean,
     onCheckboxClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
+    val colors = MaterialTheme.colorScheme
     val meta = rememberUiRepositories().characterMetaRepository()
-    val fileId = (activeVariant?.primary ?: entry.primary).resolvedFamilyKey
+    val currentPrimary = activeVariant?.primary ?: entry.primary
+    val fileId = currentPrimary.resolvedFamilyKey
     val costumeCn = remember(meta, fileId) {
         (meta.forFileId(fileId) ?: meta.forDatingId(fileId))?.costumeCn.orEmpty()
     }
+    val linkedBitmap = rememberVariantThumbnail(
+        mod = activeVariant?.source ?: activeVariant?.primary,
+        enabled = entry.hasMultipleVariants
+    )
 
     Row(
         modifier = modifier,
@@ -684,7 +752,48 @@ private fun SkinEntryDetails(
         } else {
             Checkbox(checked = checked, onCheckedChange = null)
         }
-        SkinThumbnail(fileId = fileId, size = 52.dp, cornerRadius = 12.dp)
+
+        if (entry.hasMultipleVariants && linkedBitmap != null) {
+            val thumbShape = RoundedCornerShape(12.dp)
+            val zoomTitle = buildString {
+                append(if (costumeCn.isNotBlank()) costumeCn else entry.costume)
+                activeVariant?.let { append(" · ").append(it.label) }
+            }
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(thumbShape)
+                    .background(colors.surfaceContainerHigh, thumbShape)
+                    .border(1.dp, colors.primary.copy(alpha = 0.45f), thumbShape)
+                    .clickable(role = Role.Button) { onZoomThumbnail(zoomTitle, linkedBitmap) }
+            ) {
+                Image(
+                    bitmap = linkedBitmap,
+                    contentDescription = zoomTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(2.dp)
+                        .size(16.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color.Black.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.ZoomIn,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+            }
+        } else {
+            SkinThumbnail(fileId = fileId, size = 52.dp, cornerRadius = 12.dp)
+        }
+
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 if (costumeCn.isNotBlank()) "$costumeCn · ${entry.costume}" else entry.costume,
@@ -694,20 +803,20 @@ private fun SkinEntryDetails(
                 overflow = TextOverflow.Ellipsis
             )
             val subtitle = if (entry.hasMultipleVariants) {
-                val baseTitle = entry.groupSourceTitle ?: (activeVariant?.primary ?: entry.primary).name
-                "$baseTitle · ${entry.variants.size} 个形态"
+                val baseTitle = entry.groupSourceTitle ?: currentPrimary.name
+                "$baseTitle · 共 ${entry.variants.size} 个形态"
             } else {
                 entry.primary.name
             }
             Text(
                 subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             if (isQueued) {
-                SheetPill("队列中", MaterialTheme.colorScheme.primary, luminous = true)
+                SheetPill("队列中", colors.primary, luminous = true)
             } else if (entry.hasMultipleVariants) {
                 val installedVar = entry.variants.firstOrNull { it.installed }
                 val cachedCount = entry.variants.count { v ->
@@ -718,12 +827,12 @@ private fun SkinEntryDetails(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (installedVar != null) {
-                        SheetPill("● ${installedVar.label} 生效中", MaterialTheme.colorScheme.primary, luminous = true)
+                        SheetPill("● 生效：${installedVar.label}", colors.primary, luminous = true)
                     } else {
-                        SheetPill("未装入", MaterialTheme.colorScheme.outline)
+                        SheetPill("未装入", colors.outline)
                     }
                     if (cachedCount > 0) {
-                        SheetPill("${cachedCount}/${entry.variants.size} 已缓存⚡", MaterialTheme.colorScheme.tertiary)
+                        SheetPill("已缓存 $cachedCount/${entry.variants.size}", colors.tertiary)
                     }
                 }
             } else {
@@ -742,7 +851,8 @@ private fun VariantSelectorPanel(
     isSwitchingFromInstalled: Boolean,
     targetIsFastCached: Boolean,
     enabled: Boolean,
-    onSelect: (SkinVariant) -> Unit
+    onSelect: (SkinVariant) -> Unit,
+    onLongPress: ((SkinVariant) -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
     val emerald = Color(0xFF34D399)
@@ -750,43 +860,60 @@ private fun VariantSelectorPanel(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(13.dp))
-            .background(colors.surfaceContainerLowest.copy(alpha = 0.46f))
+            .background(colors.surfaceContainerLowest.copy(alpha = 0.48f))
             .border(1.dp, colors.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(13.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        FlowRow(
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                "形态切换",
+                "形态选择",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.CenterVertically).padding(end = 2.dp)
+                color = colors.onSurfaceVariant
             )
+            if (onLongPress != null) {
+                Text(
+                    "长按标签编辑名称",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.primary.copy(alpha = 0.88f)
+                )
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
             variants.forEach { variant ->
                 val isSelected = variant.id == selectedVariant.id
                 val isLive = variant.installed
                 val isFast = variant.hasConverted || variant.primary.uri.toString() in fastCachedUris
                 VariantCapsule(
-                    label = variant.label,
+                    variant = variant,
                     isSelected = isSelected,
                     isInstalled = isLive,
                     isFastCached = isFast,
                     emerald = emerald,
                     enabled = enabled,
-                    onClick = { if (enabled) onSelect(variant) }
+                    onClick = { if (enabled) onSelect(variant) },
+                    onLongClick = if (enabled && onLongPress != null) {
+                        { onLongPress(variant) }
+                    } else null
                 )
             }
         }
+
         if (isSwitchingFromInstalled) {
             val hintText = if (targetIsFastCached) {
-                "⚡ 已选「${selectedVariant.label}」· 命中本地缓存，免 ASTC 重打包秒切"
+                "⚡ 当前选定「${selectedVariant.label}」· 已命中本地产物缓存，可直接切换。"
             } else {
-                "已选「${selectedVariant.label}」· 首次切换将重打包并自动缓存，后续可秒切"
+                "当前选定「${selectedVariant.label}」· 首次装入将执行重打包并写入本地缓存。"
             }
             val hintTint = if (targetIsFastCached) emerald else colors.primary
             Row(
@@ -810,65 +937,496 @@ private fun VariantSelectorPanel(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VariantCapsule(
-    label: String,
+    variant: SkinVariant,
     isSelected: Boolean,
     isInstalled: Boolean,
     isFastCached: Boolean,
     emerald: Color,
     enabled: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
-    val pillShape = CircleShape
+    val thumb = rememberVariantThumbnail(variant.source ?: variant.primary)
+    val pillShape = RoundedCornerShape(11.dp)
     val bgColor = when {
-        isSelected -> colors.primary
-        isInstalled -> emerald.copy(alpha = 0.15f)
-        else -> colors.surfaceContainerHigh.copy(alpha = 0.65f)
+        isSelected -> colors.primary.copy(alpha = 0.22f)
+        isInstalled -> emerald.copy(alpha = 0.14f)
+        else -> colors.surfaceContainerHigh.copy(alpha = 0.62f)
     }
     val borderColor = when {
         isSelected -> colors.primary
-        isInstalled -> emerald.copy(alpha = 0.55f)
-        else -> colors.outlineVariant.copy(alpha = 0.5f)
+        isInstalled -> emerald.copy(alpha = 0.52f)
+        else -> colors.outlineVariant.copy(alpha = 0.45f)
     }
-    val textColor = when {
-        isSelected -> colors.onPrimary
-        isInstalled -> lerp(colors.onSurface, emerald, 0.45f)
+    val titleColor = when {
+        isSelected -> colors.onSurface
+        isInstalled -> lerp(colors.onSurface, emerald, 0.42f)
+        else -> colors.onSurface
+    }
+    val subColor = when {
+        isInstalled -> lerp(colors.onSurfaceVariant, emerald, 0.50f)
+        isSelected -> colors.primary
         else -> colors.onSurfaceVariant
+    }
+
+    val originClean = variant.originHint?.trim()?.takeIf {
+        it.isNotEmpty() && it != "/" && !it.removeSuffix("/").equals(variant.label, ignoreCase = true)
+    }
+    val subtitleText = buildString {
+        if (isInstalled) append("已生效")
+        else if (isFastCached) append("已缓存")
+        if (originClean != null) {
+            if (isNotEmpty()) append(" · ")
+            append(originClean)
+        }
     }
 
     Row(
         modifier = Modifier
-            .defaultMinSize(minHeight = 32.dp)
+            .defaultMinSize(minHeight = 36.dp)
             .clip(pillShape)
             .background(bgColor, pillShape)
-            .border(1.dp, borderColor, pillShape)
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .border(if (isSelected) 1.5.dp else 1.dp, borderColor, pillShape)
+            .combinedClickable(
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(
+                start = if (thumb != null) 5.dp else 10.dp,
+                end = 10.dp,
+                top = 5.dp,
+                bottom = 5.dp
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        if (isInstalled) {
+        if (thumb != null) {
+            Image(
+                bitmap = thumb,
+                contentDescription = variant.label,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(7.dp))
+            )
+        } else if (isInstalled) {
             Box(
                 Modifier
                     .size(6.dp)
-                    .background(if (isSelected) colors.onPrimary else emerald, CircleShape)
+                    .background(emerald, CircleShape)
             )
         }
-        val text = buildString {
-            append(label)
-            if (isInstalled) append(" (当前)")
-            else if (isFastCached) append(" ⚡")
+
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (thumb != null && isInstalled) {
+                    Box(Modifier.size(6.dp).background(emerald, CircleShape))
+                }
+                Text(
+                    text = if (!isInstalled && isFastCached) "${variant.label} ⚡" else variant.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (isSelected || isInstalled) FontWeight.Bold else FontWeight.SemiBold,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (subtitleText.isNotEmpty()) {
+                Text(
+                    text = subtitleText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = subColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (isSelected || isInstalled) FontWeight.Bold else FontWeight.Medium,
-            color = textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VariantRenameDialog(
+    entry: SkinEntry,
+    targetVariant: SkinVariant,
+    referenceVariant: SkinVariant?,
+    onDismiss: () -> Unit,
+    onOpenSpinePreview: () -> Unit,
+    onZoomImage: (String, ImageBitmap) -> Unit,
+    onSaveAlias: (String?) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var draftText by remember(targetVariant.id) {
+        mutableStateOf(targetVariant.customAlias ?: "")
+    }
+    val targetThumb = rememberVariantThumbnail(targetVariant.source ?: targetVariant.primary)
+    val refThumb = rememberVariantThumbnail(referenceVariant?.source ?: referenceVariant?.primary)
+
+    val sourcePack = entry.groupSourceTitle ?: targetVariant.primary.name.substringBefore(" · ")
+    val originSuffix = targetVariant.originHint?.takeIf { it.isNotBlank() }
+        ?: ModVariantUri.extractVariantId(targetVariant.primary.uri)?.let { "$it/" }
+        ?: targetVariant.defaultLabel
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp),
+            shape = RoundedCornerShape(26.dp),
+            color = colors.surfaceContainerHigh,
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, colors.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(26.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "编辑形态名称",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onSurface
+                        )
+                        Text(
+                            text = "源路径：$sourcePack / $originSuffix",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    GlassSecondaryButton(
+                        onClick = onOpenSpinePreview,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("动态预览", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                if (targetThumb != null || refThumb != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(colors.surfaceContainerLowest.copy(alpha = 0.65f))
+                            .border(1.dp, colors.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (referenceVariant != null && refThumb != null) {
+                            VariantCompareImagePane(
+                                tag = "基准形态 · ${referenceVariant.label}",
+                                bitmap = refThumb,
+                                highlighted = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onZoomImage("基准形态 · ${referenceVariant.label}", refThumb) }
+                            )
+                        }
+                        if (targetThumb != null) {
+                            VariantCompareImagePane(
+                                tag = "当前形态 · ${targetVariant.defaultLabel}",
+                                bitmap = targetThumb,
+                                highlighted = true,
+                                modifier = Modifier.weight(1.18f),
+                                onClick = { onZoomImage("当前形态 · ${targetVariant.label}", targetThumb) }
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "显示名称",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface
+                        )
+                        Text(
+                            text = "${draftText.length}/${VariantAliasStore.MAX_ALIAS_LENGTH}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(colors.surfaceContainerLowest)
+                            .border(1.5.dp, colors.primary.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
+                            .padding(horizontal = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (draftText.isEmpty()) {
+                                Text(
+                                    text = "默认显示：${targetVariant.defaultLabel}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = draftText,
+                                onValueChange = { next ->
+                                    draftText = next.replace("\n", "").take(VariantAliasStore.MAX_ALIAS_LENGTH)
+                                },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = colors.onSurface,
+                                    fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                cursorBrush = SolidColor(colors.primary),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (draftText.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceContainerHighest)
+                                    .clickable(role = Role.Button) { draftText = "" },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "清除名称",
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(
+                        text = "预设标签",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        PRESET_VARIANT_LABELS.forEach { preset ->
+                            val active = draftText.trim() == preset
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (active) colors.primary.copy(alpha = 0.22f)
+                                        else colors.surfaceContainerHighest.copy(alpha = 0.65f),
+                                        CircleShape
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (active) colors.primary else colors.outlineVariant.copy(alpha = 0.45f),
+                                        CircleShape
+                                    )
+                                    .clickable(role = Role.Button) {
+                                        draftText = if (active) "" else preset
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = preset,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) colors.primary else colors.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "名称映射按源文件指纹保存于本地配置，不修改原始归档文件。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!targetVariant.customAlias.isNullOrBlank()) {
+                        GlassSecondaryButton(
+                            onClick = { onSaveAlias(null) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text("重置默认", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("取消", style = MaterialTheme.typography.labelMedium)
+                    }
+                    GlassPrimaryButton(
+                        onClick = { onSaveAlias(draftText.trim().ifEmpty { null }) },
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
+                    ) {
+                        Text("保存", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VariantCompareImagePane(
+    tag: String,
+    bitmap: ImageBitmap,
+    highlighted: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .height(152.dp)
+            .clip(shape)
+            .background(colors.surfaceContainerHighest, shape)
+            .border(
+                width = if (highlighted) 1.5.dp else 1.dp,
+                color = if (highlighted) colors.primary else colors.outlineVariant.copy(alpha = 0.4f),
+                shape = shape
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+    ) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = tag,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
         )
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(6.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(
+                    if (highlighted) colors.primaryContainer.copy(alpha = 0.90f)
+                    else Color.Black.copy(alpha = 0.72f)
+                )
+                .padding(horizontal = 7.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = tag,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (highlighted) colors.onPrimaryContainer else Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun VariantImageZoomDialog(
+    title: String,
+    bitmap: ImageBitmap,
+    onDismiss: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.85f))
+                .clickable(onClick = onDismiss)
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(colors.surfaceContainerHigh)
+                    .clickable(enabled = false, onClick = {})
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassSecondaryButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("关闭", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 520.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black.copy(alpha = 0.4f))
+                )
+            }
+        }
     }
 }
 
@@ -913,7 +1471,7 @@ private fun SkinEntryActions(
                 }
                 PrimaryActionMode.FAST_SWITCH_VARIANT -> {
                     GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
-                        Text("⚡ 秒切形态", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text("⚡ 快速切换", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
                 PrimaryActionMode.SWITCH_VARIANT -> {
@@ -923,7 +1481,7 @@ private fun SkinEntryActions(
                 }
                 PrimaryActionMode.FAST_INSTALL -> {
                     GlassPrimaryButton(onClick = onInstall, contentPadding = actionPadding) {
-                        Text("⚡ 秒装", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text("⚡ 快速装入", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
                 PrimaryActionMode.INSTALL -> {
@@ -944,7 +1502,7 @@ private fun SkinEntry.isQueued(queuedModUris: Set<String>, queuedTargetHashes: S
 private fun StatusTag(entry: SkinEntry, isFastCached: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val (label, accent) = when {
-        entry.installed -> "生效中" to colors.primary
+        entry.installed -> "已生效" to colors.primary
         entry.onlyConverted -> "仅产物" to colors.tertiary
         entry.hasConverted -> "已转换" to colors.secondary
         isFastCached -> "已缓存 ⚡" to colors.tertiary
@@ -1001,27 +1559,58 @@ internal fun primarySlotIdentityOf(mod: ModInfo): String {
     return "uri:${mod.uri}"
 }
 
-private fun deriveVariantLabels(items: List<ModInfo>): List<String> {
+private data class DerivedVariantMeta(
+    val defaultLabel: String,
+    val originHint: String?
+)
+
+private fun deriveVariantMetas(items: List<ModInfo>): List<DerivedVariantMeta> {
     if (items.size <= 1) {
         val single = items.firstOrNull()
-        return listOf(single?.variantLabel?.takeIf { it.isNotBlank() } ?: single?.name.orEmpty())
+        val lbl = single?.variantLabel?.takeIf { it.isNotBlank() } ?: single?.name.orEmpty()
+        return listOf(DerivedVariantMeta(lbl, single?.variantOrigin))
     }
-    val rawLabels = items.map { mod ->
+    val rawPairs = items.map { mod ->
         val explicit = mod.variantLabel?.trim()?.takeIf { it.isNotEmpty() }
-        if (explicit != null) return@map explicit
+        val originFromModel = mod.variantOrigin?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicit != null) {
+            return@map explicit to (originFromModel ?: ModVariantUri.extractVariantId(mod.uri)?.let { "$it/" })
+        }
         val uriFrag = ModVariantUri.extractVariantId(mod.uri)?.substringAfterLast('/')?.replace('_', ' ')?.trim()
-        if (!uriFrag.isNullOrEmpty() && uriFrag != "__base__" && uriFrag != "__root__") return@map uriFrag
-        if (" · " in mod.name) return@map mod.name.substringAfterLast(" · ").trim()
-        mod.name.substringAfterLast('/').trim()
+        if (!uriFrag.isNullOrEmpty() && uriFrag != "__base__" && uriFrag != "__root__") {
+            return@map uriFrag to "$uriFrag/"
+        }
+        if (" · " in mod.name) {
+            val tail = mod.name.substringAfterLast(" · ").trim()
+            return@map tail to originFromModel
+        }
+        val leafName = mod.name.substringAfterLast('/').trim()
+        leafName to leafName
     }
+
     val allExplicit = items.all { !it.variantLabel.isNullOrBlank() }
-    val cleaned = if (allExplicit) rawLabels else stripCommonWordPrefix(rawLabels)
+    val strippedLabels = if (allExplicit) {
+        rawPairs.map { it.first }
+    } else {
+        stripCommonWordPrefix(rawPairs.map { it.first })
+    }
+
+    val normalized = strippedLabels.mapIndexed { idx, label ->
+        val trimmed = label.trim()
+        if (trimmed.isEmpty() || ModVariantNaming.isMeaninglessRawLabel(trimmed)) {
+            "形态 ${idx + 1}"
+        } else {
+            trimmed
+        }
+    }
+
     val seen = HashMap<String, Int>()
-    return cleaned.map { label ->
-        val base = label.ifBlank { "默认形态" }
+    return normalized.mapIndexed { idx, base ->
         val n = (seen[base] ?: 0) + 1
         seen[base] = n
-        if (n == 1) base else "$base ($n)"
+        val uniqueLabel = if (n == 1) base else "$base ($n)"
+        val rawOrigin = rawPairs[idx].second ?: strippedLabels[idx].takeIf { it != uniqueLabel }
+        DerivedVariantMeta(defaultLabel = uniqueLabel, originHint = rawOrigin)
     }
 }
 
@@ -1049,16 +1638,17 @@ private fun deriveGroupSourceTitle(items: List<ModInfo>): String {
     if (slashPrefixes.first().isNotEmpty() && slashPrefixes.all { it == slashPrefixes.first() }) {
         return slashPrefixes.first()
     }
-    return first.name
+    return first.name.replace(Regex("\\s*\\(\\d+\\)$"), "").trim().ifEmpty { first.name }
 }
 
 /**
- * 把某个角色的 mod 汇总成卡片条目：
- * 1. 同一 bundle + 同一资源身份的 PC 源与已转换产物配对；
- * 2. 指向同一套皮肤槽位（同 `targetHash` + 同主骨骼/资产键，不误合并 Part A / Part B 两段动画）的
- *    多个候选形态（单包多子目录、Base+差分、同目录多作者变体）自动归并进同一张 [SkinEntry] 卡片的 [SkinEntry.variants]！
+ * 把某个角色的 mod 汇总成卡片条目，支持无意义命名自动规整与本地自定义名称映射。
  */
-fun buildSkinEntries(characterName: String, allMods: List<ModInfo>): List<SkinEntry> {
+fun buildSkinEntries(
+    characterName: String,
+    allMods: List<ModInfo>,
+    variantAliases: Map<String, String> = emptyMap()
+): List<SkinEntry> {
     val mine = allMods.filter {
         it.character.trim() == characterName && it.defect == null && it.outdatedCurrentHash == null
     }
@@ -1129,6 +1719,16 @@ fun buildSkinEntries(characterName: String, allMods: List<ModInfo>): List<SkinEn
         grouped.getOrPut(groupKey) { mutableListOf() }.add(cand)
     }
 
+    fun lookupAlias(mod: ModInfo): String? {
+        if (variantAliases.isEmpty()) return null
+        val key = VariantAliasStore.bindingKey(
+            sourceSignature = mod.sourceSignature,
+            variantId = mod.variantId ?: ModVariantUri.extractVariantId(mod.uri),
+            fallbackUri = mod.uri.toString()
+        )
+        return variantAliases[key] ?: variantAliases["uri:${mod.uri}"]
+    }
+
     val out = ArrayList<SkinEntry>(grouped.size)
     for ((_, group) in grouped) {
         if (group.size == 1) {
@@ -1144,13 +1744,16 @@ fun buildSkinEntries(characterName: String, allMods: List<ModInfo>): List<SkinEn
                 )
             )
         } else {
-            val labels = deriveVariantLabels(group.map { it.primary })
+            val metas = deriveVariantMetas(group.map { it.primary })
             val variants = group.mapIndexed { idx, item ->
+                val aliasMod = item.source ?: item.primary
                 SkinVariant(
                     id = item.primary.uri.toString(),
-                    label = labels[idx],
+                    defaultLabel = metas[idx].defaultLabel,
                     source = item.source,
-                    converted = item.convertedMod
+                    converted = item.convertedMod,
+                    customAlias = lookupAlias(aliasMod),
+                    originHint = metas[idx].originHint
                 )
             }
             val defaultActive = variants.firstOrNull { it.installed } ?: variants.first()

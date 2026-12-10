@@ -61,7 +61,7 @@ class ModRepository(
 
         /** mod 解析缓存的文件名与结构版本。 */
         private const val MOD_CACHE_FILENAME = "mod_cache.json"
-        private const val MOD_CACHE_SCHEMA = 6
+        private const val MOD_CACHE_SCHEMA = 7
 
         /**
          * 递归查找 mod 的最大深度（相对所选目录）。实测用户收藏里有 mod 位于
@@ -96,7 +96,9 @@ class ModRepository(
         val variantId: String? = null,
         val variantLabel: String? = null,
         val variantGroupKey: String? = null,
-        val variantEntryPaths: List<String> = emptyList()
+        val variantEntryPaths: List<String> = emptyList(),
+        val variantOrigin: String? = null,
+        val variantPreviewEntry: String? = null
     )
 
     /** SAF 目录下的一个子项（文件或目录）。 */
@@ -133,7 +135,9 @@ class ModRepository(
         val variantId: String? = null,
         val variantLabel: String? = null,
         val variantGroupKey: String? = null,
-        val variantEntryPaths: List<String> = emptyList()
+        val variantEntryPaths: List<String> = emptyList(),
+        val variantOrigin: String? = null,
+        val variantPreviewEntry: String? = null
     )
 
     // ---------------------------------------------------------------- SAF 遍历
@@ -398,7 +402,9 @@ class ModRepository(
                                         variantId = slice.variantId,
                                         variantLabel = slice.label,
                                         variantGroupKey = groupKey,
-                                        variantEntryPaths = slice.entryPaths
+                                        variantEntryPaths = slice.entryPaths,
+                                        variantOrigin = slice.originDir,
+                                        variantPreviewEntry = slice.previewEntryPath
                                     )
                                 )
                             }
@@ -580,7 +586,9 @@ class ModRepository(
                                 variantId = variant.variantId,
                                 variantLabel = variant.variantLabel,
                                 variantGroupKey = uriString,
-                                variantEntryPaths = variant.entryPaths
+                                variantEntryPaths = variant.entryPaths,
+                                variantOrigin = variant.originDir,
+                                variantPreviewEntry = variant.previewEntryPath
                             )
                         )
                     }
@@ -597,7 +605,9 @@ class ModRepository(
                             variantId = mod.variantId,
                             variantLabel = mod.variantLabel,
                             variantGroupKey = mod.variantGroupKey,
-                            variantEntryPaths = mod.variantEntryPaths
+                            variantEntryPaths = mod.variantEntryPaths,
+                            variantOrigin = mod.variantOrigin,
+                            variantPreviewEntry = mod.variantPreviewEntry
                         )
                     )
                 }
@@ -640,7 +650,9 @@ class ModRepository(
                         variantId = candidate.variantId,
                         variantLabel = candidate.variantLabel,
                         variantGroupKey = candidate.variantGroupKey,
-                        variantEntryPaths = candidate.variantEntryPaths
+                        variantEntryPaths = candidate.variantEntryPaths,
+                        variantOrigin = candidate.variantOrigin,
+                        variantPreviewEntry = candidate.variantPreviewEntry
                     ),
                     intoCache,
                     intoResults
@@ -743,7 +755,9 @@ class ModRepository(
                     variantId = candidate.variantId,
                     variantLabel = candidate.variantLabel,
                     variantGroupKey = candidate.variantGroupKey,
-                    variantEntryPaths = candidate.variantEntryPaths
+                    variantEntryPaths = candidate.variantEntryPaths,
+                    variantOrigin = candidate.variantOrigin,
+                    variantPreviewEntry = candidate.variantPreviewEntry
                 ),
                 intoCache,
                 intoResults
@@ -771,7 +785,9 @@ class ModRepository(
         variantId = variantId,
         variantLabel = variantLabel,
         variantGroupKey = variantGroupKey,
-        variantEntryPaths = variantEntryPaths
+        variantEntryPaths = variantEntryPaths,
+        variantOrigin = variantOrigin,
+        variantPreviewEntry = variantPreviewEntry
     )
 
     private fun recordResolvedCandidate(
@@ -800,7 +816,9 @@ class ModRepository(
             variantId = mod.variantId,
             variantLabel = mod.variantLabel,
             variantGroupKey = mod.variantGroupKey,
-            variantEntryPaths = mod.variantEntryPaths
+            variantEntryPaths = mod.variantEntryPaths,
+            variantOrigin = mod.variantOrigin,
+            variantPreviewEntry = mod.variantPreviewEntry
         )
         intoResults.add(mod)
     }
@@ -915,7 +933,9 @@ class ModRepository(
                     fileId = vFileId,
                     fileNames = slice.fileNames,
                     hasModfile = slice.hasModfile,
-                    resolverFileNames = vResolverFiles
+                    resolverFileNames = vResolverFiles,
+                    originDir = slice.originDir,
+                    previewEntryPath = slice.previewEntryPath
                 )
             }
         } else emptyList()

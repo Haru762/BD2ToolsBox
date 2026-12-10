@@ -248,7 +248,7 @@ object ModContentInspector {
 
     // ZIP supplies each whole filename to its decoder. Retry only malformed UTF-8 names as GBK,
     // without buffering/reopening the entire archive. The ZIP UTF-8 flag still takes precedence.
-    private val utf8OrGbk = object : Charset("ZIP-UTF8-or-GBK", emptyArray()) {
+    internal val utf8OrGbk = object : Charset("ZIP-UTF8-or-GBK", emptyArray()) {
         private val gbk = Charset.forName("GBK")
         override fun contains(cs: Charset): Boolean = Charsets.UTF_8.contains(cs) || gbk.contains(cs)
         override fun newEncoder(): CharsetEncoder = Charsets.UTF_8.newEncoder()

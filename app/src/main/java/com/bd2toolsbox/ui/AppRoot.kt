@@ -562,7 +562,10 @@ fun AppRoot(
                 openedCharacter?.let { name ->
                     val allMods by viewModel.modsList.collectAsStateWithLifecycle()
                     val cacheEpoch by viewModel.variantCacheEpoch.collectAsStateWithLifecycle()
-                    val skins = remember(name, allMods) { buildSkinEntries(name, allMods) }
+                    val variantAliases by viewModel.variantAliases.collectAsStateWithLifecycle()
+                    val skins = remember(name, allMods, variantAliases) {
+                        buildSkinEntries(name, allMods, variantAliases)
+                    }
                     val fastCachedUris = remember(name, skins, cacheEpoch) {
                         viewModel.cachedFastSwitchUrisFor(skins.flatMap { it.allVariantPrimaryMods() })
                     }
@@ -572,6 +575,9 @@ fun AppRoot(
                         onPreview = { mod -> viewModel.prepareAndShowPreview(context, mod) },
                         onPreviewWithVariants = { mod, siblings ->
                             viewModel.prepareAndShowPreview(context, mod, siblings)
+                        },
+                        onRenameVariant = { mod, newAlias ->
+                            viewModel.updateVariantAlias(mod, newAlias)
                         },
                         fastCachedUris = fastCachedUris,
                         onInstall = { e ->

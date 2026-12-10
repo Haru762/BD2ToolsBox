@@ -45,6 +45,32 @@ class ModVariantScannerTest {
     }
 
     @Test
+    fun unnamedNumericAndDefaultFoldersNormalizeToCleanSequentialLabelsAndPickPreviewImage() {
+        val entries = listOf(
+            "Pack/1/preview.jpg",
+            "Pack/1/cutscene_char000706.skel",
+            "Pack/1/cutscene_char000706.atlas",
+            "Pack/1/cutscene_char000706.png",
+            "Pack/2/cutscene_char000706.skel",
+            "Pack/2/cutscene_char000706.atlas",
+            "Pack/2/cutscene_char000706.png",
+            "Pack/新建文件夹/cutscene_char000706.skel",
+            "Pack/新建文件夹/cutscene_char000706.atlas",
+            "Pack/新建文件夹/cutscene_char000706.png"
+        )
+
+        val slices = ModVariantScanner.analyzeEntries(entries)
+        assertEquals(3, slices.size)
+        assertEquals(listOf("形态 1", "形态 2", "形态 3"), slices.map { it.label })
+        assertEquals(listOf("1/", "2/", "新建文件夹/"), slices.map { it.originDir })
+        // 形态 1 优先提取专门的 preview.jpg，形态 2 自动定位主贴图 png
+        assertEquals("Pack/1/preview.jpg", slices[0].previewEntryPath)
+        assertEquals("Pack/2/cutscene_char000706.png", slices[1].previewEntryPath)
+        // preview.jpg 不污染传给 Resolver 的 Spine 资产列表
+        assertEquals(3, slices[0].fileNames.size)
+    }
+
+    @Test
     fun basePlusDiffPatchSubdirectoriesSynthesizeCompleteOrderedVariantSlices() {
         val entries = listOf(
             "Base/cutscene_char000706.skel",
@@ -61,10 +87,10 @@ class ModVariantScannerTest {
         assertEquals("黑丝图层", slices[1].label)
         assertEquals("裸足替换", slices[2].label)
 
-        // 差分形态必须保留 Base 的 skel/atlas/_2.png，且差分 png 排在最后覆盖 Base 的同名主贴图
         val blackStocking = slices[1]
         assertEquals(4, blackStocking.entryPaths.size)
         assertEquals("黑丝图层/cutscene_char000706.png", blackStocking.entryPaths.last())
+        assertEquals("黑丝图层/cutscene_char000706.png", blackStocking.previewEntryPath)
         assertTrue(blackStocking.entryPaths.none { it == "Base/cutscene_char000706.png" })
         assertTrue(blackStocking.entryPaths.contains("Base/cutscene_char000706_2.png"))
     }
