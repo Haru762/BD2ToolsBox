@@ -563,6 +563,7 @@ fun AppRoot(
                     val allMods by viewModel.modsList.collectAsStateWithLifecycle()
                     val cacheEpoch by viewModel.variantCacheEpoch.collectAsStateWithLifecycle()
                     val variantAliases by viewModel.variantAliases.collectAsStateWithLifecycle()
+                    val customVariantTags by viewModel.customVariantTags.collectAsStateWithLifecycle()
                     val skins = remember(name, allMods, variantAliases) {
                         buildSkinEntries(name, allMods, variantAliases)
                     }
@@ -579,6 +580,9 @@ fun AppRoot(
                         onRenameVariant = { mod, newAlias ->
                             viewModel.updateVariantAlias(mod, newAlias)
                         },
+                        customVariantTags = customVariantTags,
+                        onAddCustomTag = { tag -> viewModel.addCustomVariantTag(tag) },
+                        onRemoveCustomTag = { tag -> viewModel.removeCustomVariantTag(tag) },
                         fastCachedUris = fastCachedUris,
                         onInstall = { e ->
                             ensureNotificationPermission()

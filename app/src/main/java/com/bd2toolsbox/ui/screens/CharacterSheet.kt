@@ -14,6 +14,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
@@ -79,10 +81,6 @@ import com.bd2toolsbox.ui.dialogs.GlassBadge
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSheetDragHandle
-
-private val PRESET_VARIANT_LABELS = listOf(
-    "原版", "破损", "无外套", "黑丝", "裸足", "无遮挡", "表情差分", "半透差分"
-)
 
 /**
  * 同一皮肤槽位下的一个候选形态（单 ZIP 子目录形态、Base+差分形态，或同服装不同版本变体）。
@@ -172,6 +170,9 @@ fun CharacterSheet(
     onRemoveEntry: ((SkinEntry) -> Unit)? = null,
     onPreviewWithVariants: ((ModInfo, List<ModInfo>) -> Unit)? = null,
     onRenameVariant: ((ModInfo, String?) -> Unit)? = null,
+    customVariantTags: List<String> = emptyList(),
+    onAddCustomTag: ((String) -> Unit)? = null,
+    onRemoveCustomTag: ((String) -> Unit)? = null,
     fastCachedUris: Set<String> = emptySet(),
     queuedModUris: Set<String> = emptySet(),
     queuedTargetHashes: Set<String> = emptySet(),
@@ -367,6 +368,9 @@ fun CharacterSheet(
             entry = entry,
             targetVariant = targetVariant,
             referenceVariant = referenceVariant,
+            customTags = customVariantTags,
+            onAddCustomTag = onAddCustomTag,
+            onRemoveCustomTag = onRemoveCustomTag,
             onDismiss = { renameDialogContext = null },
             onOpenSpinePreview = {
                 renameDialogContext = null
@@ -1030,6 +1034,9 @@ private fun VariantRenameDialog(
     entry: SkinEntry,
     targetVariant: SkinVariant,
     referenceVariant: SkinVariant?,
+    customTags: List<String>,
+    onAddCustomTag: ((String) -> Unit)?,
+    onRemoveCustomTag: ((String) -> Unit)?,
     onDismiss: () -> Unit,
     onOpenSpinePreview: () -> Unit,
     onZoomImage: (String, ImageBitmap) -> Unit,
@@ -1039,6 +1046,8 @@ private fun VariantRenameDialog(
     var draftText by remember(targetVariant.id) {
         mutableStateOf(targetVariant.customAlias ?: "")
     }
+    var addingNewCapsule by remember { mutableStateOf(false) }
+    var newCapsuleText by remember { mutableStateOf("") }
     val targetThumb = rememberVariantThumbnail(targetVariant.source ?: targetVariant.primary)
     val refThumb = rememberVariantThumbnail(referenceVariant?.source ?: referenceVariant?.primary)
 
@@ -1210,7 +1219,7 @@ private fun VariantRenameDialog(
 
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text(
-                        text = "预设标签",
+                        text = "自定义标签",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurfaceVariant
@@ -1219,10 +1228,11 @@ private fun VariantRenameDialog(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        PRESET_VARIANT_LABELS.forEach { preset ->
-                            val active = draftText.trim() == preset
-                            Box(
+                        customTags.forEach { tag ->
+                            val active = draftText.trim() == tag
+                            Row(
                                 modifier = Modifier
+                                    .defaultMinSize(minHeight = 32.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (active) colors.primary.copy(alpha = 0.22f)
@@ -1235,16 +1245,128 @@ private fun VariantRenameDialog(
                                         CircleShape
                                     )
                                     .clickable(role = Role.Button) {
-                                        draftText = if (active) "" else preset
+                                        draftText = if (active) "" else tag
                                     }
-                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                                    .padding(start = 11.dp, end = if (onRemoveCustomTag != null) 7.dp else 11.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Text(
-                                    text = preset,
+                                    text = tag,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     color = if (active) colors.primary else colors.onSurface
                                 )
+                                if (onRemoveCustomTag != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) { onRemoveCustomTag(tag) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "删除标签",
+                                            tint = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (onAddCustomTag != null) {
+                            if (addingNewCapsule) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.surfaceContainerLowest, CircleShape)
+                                        .border(1.dp, colors.primary, CircleShape)
+                                        .padding(start = 11.dp, end = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(modifier = Modifier.widthIn(min = 64.dp, max = 128.dp), contentAlignment = Alignment.CenterStart) {
+                                        if (newCapsuleText.isEmpty()) {
+                                            Text(
+                                                text = "输入标签",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.onSurfaceVariant.copy(alpha = 0.6f)
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = newCapsuleText,
+                                            onValueChange = {
+                                                newCapsuleText = it.replace("\n", "").take(VariantAliasStore.MAX_ALIAS_LENGTH)
+                                            },
+                                            singleLine = true,
+                                            textStyle = TextStyle(
+                                                color = colors.onSurface,
+                                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            cursorBrush = SolidColor(colors.primary)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.primary.copy(alpha = 0.22f))
+                                            .clickable(role = Role.Button) {
+                                                val cleaned = newCapsuleText.trim()
+                                                if (cleaned.isNotEmpty()) {
+                                                    onAddCustomTag(cleaned)
+                                                    draftText = cleaned
+                                                }
+                                                newCapsuleText = ""
+                                                addingNewCapsule = false
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = "确认添加",
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 32.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.surfaceContainerLowest.copy(alpha = 0.55f), CircleShape)
+                                        .border(1.dp, colors.primary.copy(alpha = 0.45f), CircleShape)
+                                        .clickable(role = Role.Button) {
+                                            val candidate = draftText.trim()
+                                            if (candidate.isNotEmpty() && !customTags.contains(candidate)) {
+                                                onAddCustomTag(candidate)
+                                            } else {
+                                                newCapsuleText = ""
+                                                addingNewCapsule = true
+                                            }
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "自定义",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.primary
+                                    )
+                                }
                             }
                         }
                     }

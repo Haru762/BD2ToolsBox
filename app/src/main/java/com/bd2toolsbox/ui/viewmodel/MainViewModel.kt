@@ -266,6 +266,11 @@ class MainViewModel @Inject constructor(
     }
     val variantAliases: StateFlow<Map<String, String>> get() = _variantAliases.asStateFlow()
 
+    private val _customVariantTags by lazy {
+        MutableStateFlow(runCatching { variantAliasStore.loadCustomTags() }.getOrDefault(emptyList()))
+    }
+    val customVariantTags: StateFlow<List<String>> get() = _customVariantTags.asStateFlow()
+
     fun variantAliasKeyFor(mod: ModInfo): String =
         VariantAliasStore.bindingKey(
             sourceSignature = mod.sourceSignature,
@@ -280,16 +285,20 @@ class MainViewModel @Inject constructor(
 
     fun updateVariantAlias(mod: ModInfo, alias: String?) {
         val key = variantAliasKeyFor(mod)
-        val updated = variantAliasStore.setAlias(key, alias)
-        if (key.startsWith("sig:")) {
-            // 同步清理旧的仅按 URI 绑定的残留键，确保重置默认时彻底生效
-            val finalMap = if (alias.isNullOrBlank()) {
-                variantAliasStore.setAlias("uri:${mod.uri}", null)
-            } else updated
-            _variantAliases.value = finalMap
-        } else {
-            _variantAliases.value = updated
+        var snapshot = variantAliasStore.setAlias(key, alias)
+        if (key.startsWith("sig:") && alias.isNullOrBlank()) {
+            snapshot = variantAliasStore.setAlias("uri:${mod.uri}", null)
         }
+        _variantAliases.value = snapshot.aliases
+        _customVariantTags.value = snapshot.customTags
+    }
+
+    fun addCustomVariantTag(tag: String) {
+        _customVariantTags.value = variantAliasStore.addCustomTag(tag)
+    }
+
+    fun removeCustomVariantTag(tag: String) {
+        _customVariantTags.value = variantAliasStore.removeCustomTag(tag)
     }
 
     private fun buildVariantCacheInput(
