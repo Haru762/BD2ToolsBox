@@ -856,9 +856,26 @@ private fun SkinEntryDetails(
                             colors.tertiary
                         )
                     }
+                    if (currentPrimary.hasPcPluginDll || entry.variants.any { it.primary.hasPcPluginDll }) {
+                        SheetPill(
+                            tr("含 PC 插件 · 仅资源生效", "PC Plugin · Assets Only"),
+                            Color(0xFFD97706)
+                        )
+                    }
                 }
             } else {
-                StatusTag(entry, isFastCached = entry.primary.uri.toString() in fastCachedUris)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StatusTag(entry, isFastCached = entry.primary.uri.toString() in fastCachedUris)
+                    if (currentPrimary.hasPcPluginDll) {
+                        SheetPill(
+                            tr("含 PC 插件 · 仅资源生效", "PC Plugin · Assets Only"),
+                            Color(0xFFD97706)
+                        )
+                    }
+                }
             }
         }
     }

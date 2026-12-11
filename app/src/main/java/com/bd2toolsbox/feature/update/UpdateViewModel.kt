@@ -31,6 +31,13 @@ import kotlinx.coroutines.withContext
  * 本类只负责调度与状态。**实际安装**由 Activity 做（要 FileProvider + 系统安装意图，
  * 见 `MainActivity.installUpdateApk`）。
  */
+data class UpdateDownloadProgress(
+    val version: String,
+    val fileName: String,
+    val downloadedBytes: Long,
+    val totalBytes: Long
+)
+
 @HiltViewModel
 class UpdateViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -48,6 +55,11 @@ class UpdateViewModel @Inject constructor(
 
     /** 下载完成的安装包文件名；非 null 时界面弹「立即安装」。 */
     val updateApkReady: StateFlow<String?> = _updateApkReady.asStateFlow()
+
+    private val _downloadProgress = MutableStateFlow<UpdateDownloadProgress?>(null)
+
+    /** 应用进程内实时流式下载进度；非 null 时在更新框展示百分比与取消入口。 */
+    val downloadProgress: StateFlow<UpdateDownloadProgress?> = _downloadProgress.asStateFlow()
 
     private val _updateChecking = MutableStateFlow(false)
     val updateChecking: StateFlow<Boolean> = _updateChecking.asStateFlow()
@@ -101,6 +113,7 @@ class UpdateViewModel @Inject constructor(
         _latestRelease.value = null
         downloadJob?.cancel()
         downloadJob = null
+        _downloadProgress.value = null
         dismissUpdateReady()
     }
 
@@ -163,6 +176,16 @@ class UpdateViewModel @Inject constructor(
         completionJob = null
     }
 
+    fun cancelUpdateDownload() {
+        val active = downloadJob?.isActive == true
+        downloadJob?.cancel()
+        downloadJob = null
+        _downloadProgress.value = null
+        if (active) {
+            toast(I18n.tr("已取消更新包下载", "Update download cancelled"))
+        }
+    }
+
     fun downloadUpdate(release: UpdateRepository.Release) {
         val channel = _betaChannel.value
         if (downloadJob?.isActive == true || (!channel && release.isPrerelease)) return
@@ -178,6 +201,33 @@ class UpdateViewModel @Inject constructor(
                 if (generation != downloadGeneration) return@launch
                 if (ready != null) {
                     showReady(ready)
+                    return@launch
+                }
+                val directAsset = if (release.apkAssets.isNotEmpty()) {
+                    repository.pickInstallableAsset(release)
+                } else null
+                if (directAsset != null) {
+                    _downloadProgress.value = UpdateDownloadProgress(
+                        version = release.version,
+                        fileName = directAsset.name,
+                        downloadedBytes = 0L,
+                        totalBytes = directAsset.bytes
+                    )
+                    val downloaded = withContext(io) {
+                        repository.downloadApkDirect(release, channel) { bytes, total ->
+                            if (generation == downloadGeneration) {
+                                _downloadProgress.value = UpdateDownloadProgress(
+                                    version = release.version,
+                                    fileName = directAsset.name,
+                                    downloadedBytes = bytes,
+                                    totalBytes = total
+                                )
+                            }
+                        }
+                    }
+                    if (generation != downloadGeneration) return@launch
+                    _downloadProgress.value = null
+                    showReady(downloaded.name)
                     return@launch
                 }
                 val started = withContext(io) { repository.startApkDownload(release, channel) }
@@ -197,8 +247,10 @@ class UpdateViewModel @Inject constructor(
                     generation == downloadGeneration -> toast(I18n.tr("这个版本没有可下载的安装包，请到发布页手动下载", "No downloadable APK asset found for this release. Open GitHub Releases manually."))
                 }
             } catch (e: CancellationException) {
+                _downloadProgress.value = null
                 throw e
             } catch (e: Exception) {
+                _downloadProgress.value = null
                 if (generation == downloadGeneration) {
                     Log.w(TAG, "下载更新失败", e)
                     val err = e.message ?: I18n.tr("未知原因", "Unknown error")

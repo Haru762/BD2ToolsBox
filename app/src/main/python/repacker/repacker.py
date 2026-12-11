@@ -22,6 +22,8 @@
 import atexit
 import ctypes
 import gc
+import json
+import math
 import os
 import re
 import tempfile
@@ -209,25 +211,69 @@ def should_ignore_entry(name):
     return name in IGNORED_ENTRY_NAMES
 
 
+def _parse_special_modfile(filepath):
+    """Parse optional BrownDustX v2 JSON `.modfile` modify mappings.
+
+    Example:
+      {"version": 2, "type": "special", "modify": [{"original": "bg", "assetName": "wallpaper.png"}]}
+    Returns list of (original_sprite_lower, asset_leaf_lower) tuples.
+    """
+    try:
+        if not os.path.isfile(filepath) or os.path.getsize(filepath) <= 2:
+            return []
+        with open(filepath, "r", encoding="utf-8-sig") as f:
+            doc = json.load(f)
+        if not isinstance(doc, dict):
+            return []
+        modify = doc.get("modify")
+        if not isinstance(modify, list):
+            return []
+        rules = []
+        for item in modify:
+            if not isinstance(item, dict):
+                continue
+            orig = str(item.get("original") or "").strip().lower()
+            asset = os.path.basename(str(item.get("assetName") or "").replace("\\", "/")).strip().lower()
+            if orig and asset:
+                rules.append((orig, asset))
+        return rules
+    except Exception:
+        return []
+
+
 def _build_file_index(working_dir):
     """一次遍历建好文件索引，取代反复 os.walk。
 
     返回 {'skel_json': {词干: (类型, 路径, 目录)}, 'spine_stems': {词干: 目录},
-          'modfile_stems': [词干], 'dir_modfiles': {目录: [词干]}, 'all_files': [路径]}。
-    `.old` 备份目录与 `.nomedia`/`.modfile` 标记跳过。
+          'modfile_stems': [词干], 'dir_modfiles': {目录: [词干]},
+          'dir_special_modifies': {目录: [(mf_stem, orig_sprite, asset_leaf)]},
+          'all_files': [路径]}。
+    `.old` 备份目录、与 `Mod/` 并存的 BepInEx `Original/` 备份目录及 `.nomedia`/`.modfile` 标记跳过。
     """
     index = {
         'skel_json': {}, 'spine_stems': {},
-        'modfile_stems': [], 'dir_modfiles': {}, 'all_files': []
+        'modfile_stems': [], 'dir_modfiles': {},
+        'dir_special_modifies': {}, 'all_files': []
     }
     for root, dirs, files in os.walk(working_dir):
-        dirs[:] = sorted(d for d in dirs if d.lower() != '.old')
+        lower_dirs = {d.lower() for d in dirs}
+        skip_original = 'mod' in lower_dirs and 'original' in lower_dirs
+        dirs[:] = sorted(
+            d for d in dirs
+            if d.lower() != '.old' and not (skip_original and d.lower() == 'original')
+        )
+        abs_root = os.path.abspath(root)
         for f in sorted(files):
             lowered = f.lower()
             if lowered.endswith('.modfile') and lowered != '.modfile':
                 mf_stem = os.path.splitext(lowered)[0]
                 index['modfile_stems'].append(mf_stem)
-                index['dir_modfiles'].setdefault(os.path.abspath(root), []).append(mf_stem)
+                index['dir_modfiles'].setdefault(abs_root, []).append(mf_stem)
+                mf_path = os.path.join(root, f)
+                for orig_sprite, asset_leaf in _parse_special_modfile(mf_path):
+                    index['dir_special_modifies'].setdefault(abs_root, []).append(
+                        (mf_stem, orig_sprite, asset_leaf)
+                    )
                 continue
             if lowered == '.bd2_bake_skin.txt' or should_ignore_entry(f) or lowered.endswith(('.png~', '.jsonbk', '.skelbk', '.ini')):
                 continue
@@ -336,6 +382,32 @@ def _declared_page_size(page):
     return (width, height) if width > 0 and height > 0 else None
 
 
+def _is_power_of_two(n):
+    return n > 0 and (n & (n - 1)) == 0
+
+
+def _is_compatible_atlas_page_size(declared_size, image_size):
+    """Return True if actual PNG dimensions are safe for the declared Spine atlas header.
+
+    Spine computes normalized UVs `[0..1]` by dividing region pixel bounds by the
+    atlas `size: W, H` header. Thus:
+      1) Exact match or uniform aspect-ratio scaling (0.5x/2x SD/HD) is always valid.
+      2) Full-canvas rescaling to a nearby Power-of-Two texture (e.g. 1937x1032 ->
+         2048x1024) preserves normalized UVs without garbling, whereas missing-page
+         half-width mismatches (e.g. 8192x4096 -> 4096x4096, ratio 0.5) must fail.
+    """
+    if image_size == declared_size:
+        return True
+    width, height = declared_size
+    image_width, image_height = image_size
+    if image_width * height == image_height * width:
+        return True
+    if _is_power_of_two(image_width) and _is_power_of_two(image_height):
+        if 0.65 * width <= image_width <= 1.6 * width and 0.65 * height <= image_height <= 1.6 * height:
+            return True
+    return False
+
+
 def _page_order(stem, path):
     name = os.path.basename(path)
     if name.lower() == f"{stem.lower()}.png":
@@ -344,21 +416,60 @@ def _page_order(stem, path):
     return int(match.group(1)) if match else float('inf')
 
 
-def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
-    """把 <base>_N.png 序列合并成 target_count 张，重写 .atlas 对齐。
+def _layout_atlas_bucket(group, images, max_row_width=4096):
+    """Compute (canvas_size, placements) for merging `group` PNG pages into one atlas page.
 
-    合并策略：按序轮流分桶（第 i 张进 i % target_count 桶），桶内横向
-    拼接，第二张起 bounds 右移。返回 None 成功、字符串失败。
+    - When `len(group) <= 2` or single-row width `<= max_row_width`, stack horizontally
+      in 1 row (preserving legacy behavior & unit test dimensions).
+    - When `len(group) >= 3` and single-row width exceeds `max_row_width`, wrap into a
+      compact 2D grid (`cols = ceil(sqrt(n))`) so merged pages stay within mobile GPU
+      texture limits (e.g. 4 x 2048x2048 -> 4096x4096 instead of 8192x2048).
+    """
+    total_w = sum(images[name].width for name in group)
+    if len(group) <= 2 or total_w <= max_row_width:
+        placements = []
+        x = 0
+        max_h = 0
+        for name in group:
+            im = images[name]
+            placements.append((name, x, 0))
+            x += im.width
+            if im.height > max_h:
+                max_h = im.height
+        return (x, max_h), placements
+
+    cols = max(2, int(math.ceil(math.sqrt(len(group)))))
+    placements = []
+    canvas_w = 0
+    y = 0
+    for start in range(0, len(group), cols):
+        row = group[start:start + cols]
+        x = 0
+        row_h = 0
+        for name in row:
+            im = images[name]
+            placements.append((name, x, y))
+            x += im.width
+            if im.height > row_h:
+                row_h = im.height
+        if x > canvas_w:
+            canvas_w = x
+        y += row_h
+    return (canvas_w, y), placements
+
+
+def _merge_spine_assets(mod_dir_path, base_name, target_count, report, out_stem=None):
+    """把 <base>_N.png（或 .atlas 引用的自定义命名贴图页）合并/重命名为 <= target_count 张官方槽位贴图。
+
+    合并策略：按序轮流分桶（第 i 张进 i % slot_count 桶），桶内拼接（超 4096 宽度的多图自动
+    排为 2D 网格防超移动端 GPU 上限），同步偏移 bounds/xy 并重写 .atlas 页头。返回 None 成功、字符串失败。
     """
     report(f"Starting Spine asset merge for '{base_name}' in temporary directory.")
     base_lower = base_name.lower()
+    out_lower = (out_stem or base_name).lower()
 
-    png_pattern = re.compile(rf'^{re.escape(base_name)}{_PAGE_NUMBER}\.png$', re.IGNORECASE)
-    pngs = [os.path.join(mod_dir_path, f)
-            for f in os.listdir(mod_dir_path) if png_pattern.match(f)]
     atlas_path = _atlas_in_dir(mod_dir_path, base_name)
-
-    if not pngs or not atlas_path or target_count < 1:
+    if not atlas_path or target_count < 1:
         return f"Missing PNG or atlas pages for {base_name}."
 
     atlas_db, err = parse_atlas_file(atlas_path)
@@ -370,6 +481,17 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
         if page_name in atlas_db_lower:
             return f"Atlas pages have duplicate basenames for {base_name}."
         atlas_db_lower[page_name] = page
+
+    png_pattern = re.compile(rf'^{re.escape(base_name)}{_PAGE_NUMBER}\.png$', re.IGNORECASE)
+    pngs = [
+        os.path.join(mod_dir_path, f)
+        for f in os.listdir(mod_dir_path)
+        if os.path.isfile(os.path.join(mod_dir_path, f))
+        and (png_pattern.match(f) or f.lower() in atlas_db_lower)
+    ]
+    if not pngs:
+        return f"Missing PNG or atlas pages for {base_name}."
+
     disk_by_name = {}
     for path in pngs:
         name = os.path.basename(path).lower()
@@ -380,12 +502,19 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
     if missing:
         return f"Atlas pages do not match PNGs for {base_name}: missing {', '.join(missing)}."
 
+    slot_count = min(len(atlas_db_lower), target_count)
+    expected_slot_names = [
+        f"{out_lower}.png" if i == 0 else f"{out_lower}_{i + 1}.png"
+        for i in range(slot_count)
+    ]
+    names_already_canonical = set(atlas_db_lower.keys()).issubset(set(expected_slot_names))
+
     # Extra matching PNGs are often stale leftovers from a previous merge. Ignore
     # them, but validate referenced pages before returning from a no-op merge so
     # corruption still fails in the Spine preprocessing phase when a merge was due.
     unreferenced = [path for name, path in disk_by_name.items() if name not in atlas_db_lower]
     should_validate = len(pngs) > target_count
-    if len(atlas_db_lower) <= target_count:
+    if len(atlas_db_lower) <= target_count and names_already_canonical:
         if should_validate:
             images = {}
             try:
@@ -403,15 +532,16 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
 
     for path in unreferenced:
         os.remove(path)
+    all_follow_stem = all(png_pattern.match(name) for name in atlas_db_lower)
     pngs = [disk_by_name[name] for name in atlas_db_lower]
+    if all_follow_stem:
+        # _2 排在 _10 前面；主图（无后缀）排最前
+        pngs.sort(key=lambda path: _page_order(base_name, path))
 
-    # _2 排在 _10 前面；主图（无后缀）排最前
-    pngs.sort(key=lambda path: _page_order(base_name, path))
-
-    if len(pngs) <= target_count:
+    if len(pngs) <= target_count and names_already_canonical:
         return None
 
-    report(f"Merging {len(pngs)} textures down to {target_count}.")
+    report(f"Merging {len(pngs)} textures down to {slot_count}.")
 
     # 全部先解码（要拼的图必须在内存里凑齐；坏图尽早报）
     images = {}
@@ -424,41 +554,51 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
         return (f"FAILED: Could not decode image file '{os.path.basename(p)}'. "
                 f"The PNG stream might be corrupted or in an unsupported format. Error: {e}")
 
-    # 轮流分桶：桶 i 收第 i、i+target_count、… 张
-    buckets = [[] for _ in range(target_count)]
+    # 轮流分桶：桶 i 收第 i、i+slot_count、… 张
+    buckets = [[] for _ in range(slot_count)]
     for i, p in enumerate(pngs):
-        buckets[i % target_count].append(os.path.basename(p).lower())
+        buckets[i % slot_count].append(os.path.basename(p).lower())
 
-    merged_names = {f"{base_lower}.png" if i == 0 else f"{base_lower}_{i + 1}.png"
-                    for i in range(target_count)}
+    merged_names = {f"{out_lower}.png" if i == 0 else f"{out_lower}_{i + 1}.png"
+                    for i in range(slot_count)}
 
     try:
         if any(len({page_pma(atlas_db_lower[name]) for name in group}) > 1 for group in buckets):
             return "Cannot merge premultiplied and straight-alpha atlas pages."
         blocks = []
-        for i, group in enumerate(buckets):
-            if not group:
-                continue
-            out_name = f"{base_lower}.png" if i == 0 else f"{base_lower}_{i + 1}.png"
+        temp_outputs = []
+        try:
+            for i, group in enumerate(buckets):
+                if not group:
+                    continue
+                out_name = f"{out_lower}.png" if i == 0 else f"{out_lower}_{i + 1}.png"
+                page = atlas_db_lower[group[0]]
+                out_path = os.path.join(mod_dir_path, out_name)
+                size, placements = _layout_atlas_bucket(group, images)
+                sprite_parts = []
+                temp = tempfile.NamedTemporaryFile(
+                    mode='wb', dir=mod_dir_path, prefix='.spine-merge-',
+                    suffix='.png', delete=False
+                )
+                temp.close()
+                temp_outputs.append((temp.name, out_path))
+                with Image.new('RGBA', size) as merged:
+                    for name, dx, dy in placements:
+                        img = images[name]
+                        merged.paste(img, (dx, dy))
+                        sprites = atlas_db_lower[name]['sprites']
+                        if sprites:
+                            sprite_parts.append(_shift_bounds(sprites, dx, dy) if (dx or dy) else sprites)
+                    merged.save(temp.name)
+                blocks.append('\n'.join([out_name, *page_header_lines(page, size), *sprite_parts]))
 
-            page = atlas_db_lower[group[0]]
-
-            out_path = os.path.join(mod_dir_path, out_name)
-            size = (sum(images[name].width for name in group), max(images[name].height for name in group))
-            sprite_parts = []
-            offset = 0
-            with Image.new('RGBA', size) as merged:
-                for name in group:
-                    img = images[name]
-                    merged.paste(img, (offset, 0))
-                    sprites = atlas_db_lower[name]['sprites']
-                    if sprites:
-                        sprite_parts.append(_shift_bounds(sprites, offset) if offset else sprites)
-                    offset += img.width
-                merged.save(out_path)
-            report(f"Saved merged image: {out_path}")
-
-            blocks.append('\n'.join([out_name, *page_header_lines(page, size), *sprite_parts]))
+            for temp_path, out_path in temp_outputs:
+                os.replace(temp_path, out_path)
+                report(f"Saved merged image: {out_path}")
+        finally:
+            for temp_path, _ in temp_outputs:
+                if os.path.exists(temp_path):
+                    _try_remove(temp_path)
 
         with open(atlas_path, 'w', encoding='utf-8') as f:
             f.write('\n\n'.join(blocks))
@@ -469,8 +609,10 @@ def _merge_spine_assets(mod_dir_path, base_name, target_count, report):
         for p in pngs:
             name = os.path.basename(p)
             if name not in merged_names and (name.lower() not in merged_names
+                                             or not os.path.exists(p)
                                              or not os.path.samefile(p, os.path.join(mod_dir_path, name.lower()))):
-                os.remove(p)
+                if os.path.exists(p):
+                    os.remove(p)
         return None
     finally:
         for img in images.values():
@@ -551,6 +693,9 @@ def _replace_sprite_atlas_entries(env, replacements, use_astc, report, edited_te
 
     ObjectReader.read() still reads the original bytes after save(), so writing
     a page once per sprite would silently lose every edit except the last one.
+    Supports both in-bundle Sprite objects AND `.spriteatlasv2` bundles whose
+    Sprite objects live in an external bundle (`m_FileID != 0`), using
+    `SpriteAtlas.m_PackedSpriteNamesToIndex` positional mapping.
     """
     if not replacements:
         return False
@@ -572,20 +717,52 @@ def _replace_sprite_atlas_entries(env, replacements, use_astc, report, edited_te
         elif obj.type.name == "Sprite":
             name = _peek_name(obj)
             lower = name.lower() if name else ""
-            if lower in wanted or (lower == "bg_eventpack" and aliases):
+            if lower in wanted or (lower == "bg_eventpack" and ("bg" in wanted or aliases)):
                 data = obj.read()
                 matches.append((data.m_RenderDataKey, lower))
-    if not matches or not atlases:
+    if not atlases:
         return False
 
     pages = {}
     regions = []
-    for atlas in atlases:
-        for key, region in atlas.read().m_RenderDataMap:
-            regions.extend((sprite, region) for wanted_key, sprite in matches if key == wanted_key)
+    seen_atlas_idx = set()
+    for a_idx, atlas in enumerate(atlases):
+        sa_data = atlas.read()
+        rdm_list = list(sa_data.m_RenderDataMap)
+        if matches:
+            for r_idx, (key, region) in enumerate(rdm_list):
+                for wanted_key, sprite in matches:
+                    if key == wanted_key and (a_idx, r_idx) not in seen_atlas_idx:
+                        seen_atlas_idx.add((a_idx, r_idx))
+                        regions.append((sprite, region))
+        # Fallback for SpriteAtlasV2 bundles where Sprite objects are external (m_FileID=1):
+        # m_PackedSpriteNamesToIndex[i] corresponds 1-to-1 with m_RenderDataMap[i].
+        packed_names = getattr(sa_data, "m_PackedSpriteNamesToIndex", None)
+        if packed_names is None and hasattr(atlas, "read_typetree"):
+            try:
+                packed_names = (atlas.read_typetree() or {}).get("m_PackedSpriteNamesToIndex")
+            except Exception:
+                packed_names = None
+        if packed_names and len(packed_names) == len(rdm_list):
+            for r_idx, raw_name in enumerate(packed_names):
+                if (a_idx, r_idx) in seen_atlas_idx:
+                    continue
+                lower = str(raw_name or "").strip().lower()
+                if not lower:
+                    continue
+                if lower in wanted or (lower == "bg_eventpack" and ("bg" in wanted or aliases)):
+                    seen_atlas_idx.add((a_idx, r_idx))
+                    _, region = rdm_list[r_idx]
+                    regions.append((lower, region))
+
+    if not regions:
+        return False
+
     exact = {sprite for sprite, _ in regions if sprite in wanted}
     for sprite, region in regions:
         png = wanted.get(sprite)
+        if png is None and sprite == "bg_eventpack":
+            png = wanted.get("bg")
         if png is None:
             fallbacks = {wanted[name] for name in aliases if name not in exact}
             if not fallbacks:
@@ -838,9 +1015,22 @@ def repack_bundle(original_bundle_path, modded_assets_folder, output_path,
             gc.collect()
 
 
+class _CallbackCancelled(BaseException):
+    """Raised when the host callback requests immediate task cancellation."""
+
+
 def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path,
                          use_astc, progress_callback):
-    report = (lambda m: (progress_callback and progress_callback(m), print(m)))
+    def report(m):
+        print(m)
+        if progress_callback:
+            try:
+                if progress_callback(m) is False:
+                    raise _CallbackCancelled()
+            except _CallbackCancelled:
+                raise
+            except BaseException as cb_exc:
+                raise _CallbackCancelled() from cb_exc
     try:
         working_dir = modded_assets_folder
         report(f"Using mod directory: {working_dir}")
@@ -883,16 +1073,22 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
                     for name in (key[:-4] if key.endswith('.png') else key,)
                     if name_pattern.fullmatch(name) and any(o.type.name == 'Texture2D' for o in objects)
                 })
+                atlas_path = _atlas_in_dir(mod_dir, stem)
                 mod_png_pattern = re.compile(rf'^{re.escape(stem)}{_PAGE_NUMBER}\.png$', re.IGNORECASE)
+                pre_atlas_names = set()
+                if atlas_path:
+                    pre_db, pre_err = parse_atlas_file(atlas_path)
+                    if not pre_err and pre_db:
+                        pre_atlas_names = {_atlas_page_name(k) for k in pre_db}
                 mod_pngs = [
                     os.path.join(mod_dir, f) for f in os.listdir(mod_dir)
-                    if mod_png_pattern.match(f) and os.path.isfile(os.path.join(mod_dir, f))
+                    if os.path.isfile(os.path.join(mod_dir, f))
+                    and (mod_png_pattern.match(f) or f.lower() in pre_atlas_names)
                 ]
                 mod_pages = len(mod_pngs)
                 report(f"Found {original_pages} matching textures in the original game file for {stem}.")
                 report(f"Mod has {mod_pages} textures for {stem}.")
 
-                atlas_path = _atlas_in_dir(mod_dir, stem)
                 # Partial mods remain valid: only do cross-file validation when the
                 # atlas and at least one page PNG are both present.
                 if not atlas_path or not mod_pngs:
@@ -1033,27 +1229,38 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
                             os.path.basename(path).lower(): path for path in mod_pngs
                         }
 
-                # Run the standard page-count merge before anti-garble decoding. It
-                # preserves the existing "Spine merge failed" diagnosis for bad
-                # inputs that require merging.
-                if len(disk_by_name) > original_pages > 0:
+                target_png_pattern = re.compile(rf'^{re.escape(target_stem)}{_PAGE_NUMBER}\.png$', re.IGNORECASE)
+                has_unmapped_custom_pages = any(
+                    not mod_png_pattern.match(name)
+                    and not target_png_pattern.match(name)
+                    and _find_texture_target(asset_map, os.path.splitext(name)[0]) is None
+                    for name, _ in atlas_pages_ordered
+                )
+
+                # Run the standard page-count merge (or custom page-name remap) before
+                # anti-garble decoding. It preserves the existing "Spine merge failed"
+                # diagnosis for bad inputs that require merging.
+                if original_pages > 0 and (len(disk_by_name) > original_pages or has_unmapped_custom_pages):
                     report("Mod texture count exceeds original, starting merge process into temp directory...")
-                    merge_error = _merge_spine_assets(mod_dir, stem, original_pages, report)
+                    merge_error = _merge_spine_assets(mod_dir, stem, original_pages, report, out_stem=target_stem)
                     if merge_error:
                         raise RepackFailure(f"Spine merge failed for '{stem}': {merge_error}")
                     report(f"Merge successful for {stem}.")
                     file_index = _build_file_index(working_dir)
                     atlas_pages_ordered = read_atlas_pages()
+                    current_atlas_names = {name for name, _ in atlas_pages_ordered}
                     mod_pngs = [
                         os.path.join(mod_dir, f) for f in os.listdir(mod_dir)
-                        if mod_png_pattern.match(f) and os.path.isfile(os.path.join(mod_dir, f))
+                        if os.path.isfile(os.path.join(mod_dir, f))
+                        and (mod_png_pattern.match(f) or target_png_pattern.match(f) or f.lower() in current_atlas_names)
                     ]
                     disk_by_name = {
                         os.path.basename(path).lower(): path for path in mod_pngs
                     }
 
                 # Atlas-declared dimensions are integrity hints. Preserve resolution
-                # changes when aspect ratio is unchanged, but reject shape changes.
+                # changes when aspect ratio is unchanged or POT-rescaled, but reject
+                # missing-page shape changes.
                 for page_name, page in atlas_pages_ordered:
                     declared_size = _declared_page_size(page)
                     if declared_size is None:
@@ -1068,7 +1275,7 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
                     measured_sizes[page_name] = image_size
                     width, height = declared_size
                     image_width, image_height = image_size
-                    if image_size != declared_size and image_width * height != image_height * width:
+                    if not _is_compatible_atlas_page_size(declared_size, image_size):
                         raise RepackFailure(
                             f"Mod 图集与贴图尺寸不匹配：'{os.path.basename(atlas_path)}' 声明 "
                             f"'{page_name}' 为 {width}x{height}，但实际贴图为 "
@@ -1081,6 +1288,7 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
         astc_items = []      # (mod路径, 目标名)
         rgba_items = []      # (mod路径, 目标名)
         dir_modfiles = file_index.get('dir_modfiles') or {}
+        dir_special_modifies = file_index.get('dir_special_modifies') or {}
         mod_root = os.path.abspath(working_dir)
         sprite_inputs = {}
 
@@ -1091,7 +1299,30 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
                     return dir_modfiles[cur]
                 if cur == mod_root:
                     return ()
-                cur = os.path.dirname(cur)
+                parent = os.path.dirname(cur)
+                if not parent or parent == cur:
+                    return ()
+                cur = parent
+
+        def _special_targets_for_png(filepath, leaf_lower):
+            cur = os.path.abspath(os.path.dirname(filepath))
+            while True:
+                rules = dir_special_modifies.get(cur)
+                if rules:
+                    targets = []
+                    for mf_stem, orig_sprite, asset_leaf in rules:
+                        if asset_leaf == leaf_lower:
+                            targets.append(orig_sprite)
+                            if orig_sprite == 'bg' and mf_stem.endswith('_atlas_eventpackgui'):
+                                targets.append('bg_eventpack')
+                    if targets:
+                        return tuple(dict.fromkeys(targets))
+                if cur == mod_root:
+                    return ()
+                parent = os.path.dirname(cur)
+                if not parent or parent == cur:
+                    return ()
+                cur = parent
 
         def _resolve_texture_target(raw_stem, filepath):
             target = _find_texture_target(asset_map, raw_stem)
@@ -1135,12 +1366,17 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
                     if exact or target not in texture_inputs:
                         texture_inputs[target] = (mod_filepath, target)
                 else:
-                    stems = _modfiles_for_path(mod_filepath)
-                    explicit = [stem for stem in stems if raw_stem in _sprite_names(stem)]
-                    for stem in explicit or (stems if len(stems) == 1 else ()):
-                        existing = sprite_inputs.get(stem)
-                        if existing is None or explicit:
-                            sprite_inputs[stem] = mod_filepath
+                    special_targets = _special_targets_for_png(mod_filepath, lowered)
+                    if special_targets:
+                        for target_sprite in special_targets:
+                            sprite_inputs[target_sprite] = mod_filepath
+                    else:
+                        stems = _modfiles_for_path(mod_filepath)
+                        explicit = [stem for stem in stems if raw_stem in _sprite_names(stem)]
+                        for stem in explicit or (stems if len(stems) == 1 else ()):
+                            existing = sprite_inputs.get(stem)
+                            if existing is None or explicit:
+                                sprite_inputs[stem] = mod_filepath
             else:
                 for target in asset_name_candidates(lowered):
                     if _asset_objects(asset_map, target, "TextAsset"):
@@ -1216,6 +1452,8 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
         report("Saved successfully!")
         return True, "Repack completed successfully."
 
+    except _CallbackCancelled:
+        return False, "转换已取消"
     except RepackFailure as e:
         report(str(e))
         return False, str(e)

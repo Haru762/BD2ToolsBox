@@ -278,7 +278,9 @@ fun TaskCenterSheet(
     onConfirmBundleScan: () -> Unit,
     onDismissBundleScan: () -> Unit,
     onCancelPrepack: () -> Unit,
-    onDismissPreview: () -> Unit
+    onDismissPreview: () -> Unit,
+    canCancelInstall: Boolean = false,
+    onCancelInstall: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
     val showInstall = installJobs.isNotEmpty() || finalResult != null || moveState !is MoveState.Idle
@@ -400,6 +402,11 @@ fun TaskCenterSheet(
                                     is MoveState.Failed -> Text(trRuntime(moveState.error), color = colors.error)
                                     is MoveState.Success -> Text(trRuntime(moveState.message), style = MaterialTheme.typography.bodySmall)
                                     is MoveState.Idle -> Unit
+                                }
+                                if (canCancelInstall && onCancelInstall != null) {
+                                    GlassSecondaryButton(onClick = onCancelInstall) {
+                                        Text(tr("终止任务", "Stop Task"), color = colors.error)
+                                    }
                                 }
                             }
                             installJobs.forEach { installJob ->

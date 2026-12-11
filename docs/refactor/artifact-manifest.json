@@ -711,8 +711,8 @@
     "recordedByTask": "T61",
     "status": "RELEASED",
     "statusNote": "产物已构建并记录；**未**发布、未合并、未推送。对外版本号刻意保持 0.2.16 / 17 —— 发版号必须按渠道当前最大值决定，不能用本次开发用的 17 盲推。本记录是「当前构建的产物哈希」，改代码重建后**理应**过期：本地验证默认跳过它（verify_manifests.py 的 --check-delivery 才核），发版前必须重新登记并核对一次。",
-    "versionName": "0.4.1-beta.1",
-    "versionCode": 40,
+    "versionName": "0.4.1-beta.2",
+    "versionCode": 41,
     "packageName": "com.bd2toolsbox",
     "minSdk": 29,
     "targetSdk": 34,
@@ -727,11 +727,11 @@
         "universal": false,
         "note": "single-ABI flavor (T49); no universal APK is produced",
         "mapping": "app/build/outputs/mapping/arm64Release/mapping.txt",
-        "mappingBytes": 56265212,
-        "contentSha256": "e0614035227ed1cb5241e310d358eb75130fdc68c65ea698d76a83687857dfbf",
-        "fileSha256": "796e49ca7b8d78b7fe48c377a4a784b9e87bcf525b70be66b631e806cbc39979",
+        "mappingBytes": 56472336,
+        "contentSha256": "553f9597b586cd3beca1a1e0e35d51f915daa6b21658fe04f7c99f9a96277658",
+        "fileSha256": "8cdacc3731ee444e1436faed06f3141efff611a7abd716173c49e8586fbd7c00",
         "fileSha256Note": "构建实例相关（签名块每次构建都不同）；身份核对用 contentSha256",
-        "mappingFileSha256": "f41c9aef084a6e469c724313f2f927e37925099f4e0ae99e23b267259290188d"
+        "mappingFileSha256": "bf259fb1411b0eb3085250716bc2e615da1507376d8af3bae435536a3960718f"
       },
       "x86_64": {
         "apk": "app/build/outputs/apk/x64/release/app-x64-release.apk",
@@ -741,11 +741,11 @@
         "universal": false,
         "note": "single-ABI flavor (T49); no universal APK is produced",
         "mapping": "app/build/outputs/mapping/x64Release/mapping.txt",
-        "mappingBytes": 56263234,
-        "contentSha256": "26d155a353b8744fe5042af802e276d1967ece797a1bddfad219c8d7baad93ae",
-        "fileSha256": "7d860f4599705d4ece53aed81fadcfe7d44b91070c4ed5185d15458ce7ec8462",
+        "mappingBytes": 56470360,
+        "contentSha256": "bc26e024c6029fd59191c6482ddbb5460782084d9a5cbe7ae1362df9896209f3",
+        "fileSha256": "05f1a95a48ac81a44bf1abab94f435138760fe10124eb9bc98608f80b80159d0",
         "fileSha256Note": "构建实例相关（签名块每次构建都不同）；身份核对用 contentSha256",
-        "mappingFileSha256": "279f50edf1136cec6888650aff7a1f0da15155f89c96f1d4291677c0b5f82bb7"
+        "mappingFileSha256": "b87e4b42b10dd0ca00cb318599c43634d7440f652e4a44fdb5f8ff2ea7d5b095"
       }
     },
     "baselineForSizeComparison": "t48Freeze",

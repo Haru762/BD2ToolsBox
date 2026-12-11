@@ -1384,6 +1384,15 @@ fun ModCard(
                     maxLines = 1,
                     overflow = if (sharedBundle) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis
                 )
+                if (modInfo.hasPcPluginDll) {
+                    Text(
+                        text = tr("含 PC 插件 (.dll) · 仅骨骼与贴图生效", "PC Plugin (.dll) · Spine & textures only"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD97706),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (modInfo.resolutionState == ResolutionState.INVALID && !errorReason.isNullOrBlank()) {
                     Text(
                         text = trRuntime(errorReason),

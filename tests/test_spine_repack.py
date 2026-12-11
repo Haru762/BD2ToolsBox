@@ -755,6 +755,87 @@ class RepackTest(unittest.TestCase):
             self.assertTrue(self.repack()[0])
         self.assertEqual([(texture, [(255, 0, 0, 255), (0, 0, 255, 255)])], images)
 
+    def test_special_modfile_json_replaces_sprite_atlas_without_in_bundle_sprite_objects(self):
+        texture = FakeObject("Texture2D", "sactx-0-EventPackGUI", image=Image.new("RGBA", (2, 2), "white"))
+        tex_dir = self.mod / "textures"
+        tex_dir.mkdir(parents=True)
+        (self.mod / "P12005_UI_GoodbyeFreedom_1_Atlas_EventPackGUI.modfile").write_text(
+            json.dumps({
+                "version": 2,
+                "type": "special",
+                "modify": [{"original": "bg", "assetName": "wallpaper.png"}]
+            }),
+            encoding="utf-8"
+        )
+        save_scrubbed_png(tex_dir / "wallpaper.png", (1, 1), "red")
+        r_sub = SimpleNamespace(texture=SimpleNamespace(deref=lambda: texture),
+                                textureRect=SimpleNamespace(x=0, y=0, width=1, height=1))
+        r_bg = SimpleNamespace(texture=SimpleNamespace(deref=lambda: texture),
+                               textureRect=SimpleNamespace(x=1, y=0, width=1, height=1))
+        atlas = FakeObject(
+            "SpriteAtlas",
+            "EventPackGUI",
+            m_PackedSpriteNamesToIndex=["bg_eventpack_sub", "bg_eventpack"],
+            m_RenderDataMap=[(("k0", 0), r_sub), (("k1", 1), r_bg)]
+        )
+        self.base.objects.extend([texture, atlas])
+        written = []
+        with mock.patch.object(repacker, "_write_rgba_texture",
+                               side_effect=lambda obj, image: written.append(image.copy())):
+            ok, msg = self.repack()
+        self.assertTrue(ok, msg)
+        self.assertEqual(1, len(written))
+        # Unity y=0 bottom-left -> PIL y = height - rect.y - rect.height = 1
+        self.assertEqual((255, 0, 0, 255), written[0].getpixel((1, 1)))
+        self.assertEqual((255, 255, 255, 255), written[0].getpixel((0, 1)))
+
+    def test_pot_rescaled_spine_texture_is_accepted_while_half_page_still_fails(self):
+        self.write_atlas_pages([("hero.png", (1937, 1032))])
+        Image.new("RGBA", (2048, 1024), "red").save(self.mod / "hero.png")
+        self.base.objects = [
+            FakeObject("TextAsset", "hero.atlas", m_Script=""),
+            FakeObject("Texture2D", "hero"),
+        ]
+        ok, msg = self.repack()
+        self.assertTrue(ok, msg)
+
+    def test_custom_named_spine_pages_merge_2d_and_remap_into_canonical_slots(self):
+        # 4 custom-named 2048x16 pages -> 1 canonical slot 'hero.png' wrapped into 2x2 grid (4096x32)
+        blocks = []
+        for idx, page_name in enumerate(("act2_01.png", "act2_02.png", "act2_03.png", "act2_04.png")):
+            Image.new("RGBA", (2048, 16), (idx * 50, 10, 20, 255)).save(self.mod / page_name)
+            blocks.append(
+                f"{page_name}\nsize: 2048,16\nfilter: Linear,Linear\npart_{idx}\n  bounds: 4,2,8,8"
+            )
+        (self.mod / "hero.atlas").write_text("\n\n".join(blocks), encoding="utf-8")
+        self.base.objects = [
+            FakeObject("TextAsset", "hero.atlas", m_Script=""),
+            FakeObject("Texture2D", "hero"),
+        ]
+        ok, msg = self.repack()
+        self.assertTrue(ok, msg)
+        self.assertTrue((self.mod / "hero.png").exists())
+        with Image.open(self.mod / "hero.png") as merged_im:
+            self.assertEqual((4096, 32), merged_im.size)
+        pages, err = parse_atlas_file(self.mod / "hero.atlas")
+        self.assertIsNone(err)
+        self.assertEqual(["hero.png"], list(pages.keys()))
+        self.assertIn("bounds: 2052,18,8,8", pages["hero.png"]["sprites"])
+
+    def test_cooperative_cancellation_via_progress_callback_aborts_cleanly_without_writing_output(self):
+        save_scrubbed_png(self.mod / "hero.png", (8, 8), "red")
+        self.base.objects = [FakeObject("Texture2D", "hero")]
+
+        def cancel_on_scan(msg):
+            if "Scanning" in msg:
+                return False
+            return None
+
+        ok, msg = self.repack(report=cancel_on_scan)
+        self.assertFalse(ok)
+        self.assertIn("取消", msg)
+        self.assertFalse(self.out.exists())
+
     def test_small_astc_image_runs_on_the_calling_thread(self):
         lib = mock.Mock()
         for function in (lib.astcenc_config_init, lib.astcenc_context_alloc):

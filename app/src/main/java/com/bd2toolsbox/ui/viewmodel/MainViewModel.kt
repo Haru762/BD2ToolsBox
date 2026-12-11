@@ -615,6 +615,13 @@ class MainViewModel @Inject constructor(
     private val _isConversionQueueOpen = MutableStateFlow(false)
     val isConversionQueueOpen: StateFlow<Boolean> = _isConversionQueueOpen.asStateFlow()
 
+    /** 当前转换/下载阶段是否允许安全终止（进入最终游戏目录原子写入临界区前为 true）。 */
+    private val _canCancelInstallBatch = MutableStateFlow(false)
+    val canCancelInstallBatch: StateFlow<Boolean> = _canCancelInstallBatch.asStateFlow()
+    private val userCancelledInstallBatch = AtomicBoolean(false)
+    @Volatile
+    private var activeInstallBatchJob: Job? = null
+
     private val repackQueueLock = Any()
     private var activeRepackSession: LiveRepackSession? = null
 
@@ -2472,6 +2479,7 @@ class MainViewModel @Inject constructor(
             return
         }
         if (!tryAcquireBundleWrite(context)) return
+        userCancelledInstallBatch.set(false)
         val session = synchronized(repackQueueLock) {
             val live = if (allowLiveAppend) LiveRepackSession(jobs) else null
             showInstallBatch(jobs, showModal)
@@ -2479,12 +2487,14 @@ class MainViewModel @Inject constructor(
             _isConversionQueueOpen.value = live != null
             live
         }
-        installScope.launch(Dispatchers.Main.immediate) {
+        _canCancelInstallBatch.value = true
+        val batchJob = installScope.launch(Dispatchers.Main.immediate) {
             val svcCtx = appContext
             var foreground = false
             var installConnectionToken: Any? = null
             try {
                 if (!InstallService.start(svcCtx, _installJobs.value.size)) {
+                    _canCancelInstallBatch.value = false
                     closeRepackSession(session)
                     failAllJobsForRefusedForegroundService()
                     summarizeResults()
@@ -2520,6 +2530,8 @@ class MainViewModel @Inject constructor(
                         }
                     }
                 }
+                // Conversion phase finished; disable cancellation before entering atomic game commit.
+                _canCancelInstallBatch.value = false
                 summarizeResults()
                 // Keep the original FGS alive through SHA calculation and the service commit.
                 if (_finalInstallResult.value?.successfulJobs?.let { it > 0 } == true &&
@@ -2527,25 +2539,49 @@ class MainViewModel @Inject constructor(
                     submitMoveToGame()
                 }
             } catch (cancelled: CancellationException) {
+                _canCancelInstallBatch.value = false
                 closeRepackSession(session)
                 failUnfinishedJobs("转换已取消")
+                if (userCancelledInstallBatch.get()) {
+                    summarizeResults()
+                    return@launch
+                }
                 throw cancelled
             } catch (failure: Exception) {
+                _canCancelInstallBatch.value = false
                 closeRepackSession(session)
                 Log.e("MainViewModel", "转换失败", failure)
                 failUnfinishedJobs(failure.message ?: "转换失败")
                 summarizeResults()
             } finally {
+                _canCancelInstallBatch.value = false
                 closeRepackSession(session)
                 if (foreground) InstallService.stop(svcCtx)
                 installConnectionToken?.let(ShizukuManager::releaseConnection)
                 notifyBackgroundRepackResult(svcCtx)
             }
-        }.invokeOnCompletion {
+        }
+        activeInstallBatchJob = batchJob
+        batchJob.invokeOnCompletion {
             // A scope cancelled before launch starts never enters the coroutine's finally.
+            _canCancelInstallBatch.value = false
+            if (activeInstallBatchJob === batchJob) activeInstallBatchJob = null
             closeRepackSession(session)
             bundleWriteActive.set(false)
         }
+    }
+
+    /**
+     * 安全终止当前正在进行的转换/下载批次（仅在写入游戏目录前生效，绝不产生半截游戏文件）。
+     */
+    fun cancelInstallBatch() {
+        if (!_canCancelInstallBatch.value) return
+        userCancelledInstallBatch.set(true)
+        _canCancelInstallBatch.value = false
+        closeRepackSession(activeRepackSession)
+        failUnfinishedJobs("转换已取消")
+        summarizeResults()
+        activeInstallBatchJob?.cancel(CancellationException("转换已取消"))
     }
 
     private fun ensureRepackWorkersLocked(session: LiveRepackSession) {
@@ -2742,7 +2778,10 @@ class MainViewModel @Inject constructor(
                     updateJobStatus(installJob.jobId, JobStatus.Downloading("开始下载..."))
                     val (ok, result) = modEngine.downloadBundle(
                         hashedName, selectedQuality.value, context.cacheDir.absolutePath, cacheKey
-                    ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Downloading(progress)) }
+                    ) { progress ->
+                        jobContext.ensureActive()
+                        updateJobStatus(installJob.jobId, JobStatus.Downloading(progress))
+                    }
                     if (!ok) throw IOException("官方原版基底下载失败：$result")
                     result
                 }
@@ -2813,7 +2852,10 @@ class MainViewModel @Inject constructor(
                     modEngine.applyPcExclusiveBundle(
                         base.absolutePath,
                         repacked.absolutePath,
-                    ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Installing(progress)) }
+                    ) { progress ->
+                        jobContext.ensureActive()
+                        updateJobStatus(installJob.jobId, JobStatus.Installing(progress))
+                    }
                 }
                 if (!ok) throw Exception("PC 独占资源转换失败: $message")
                 if (message == "NOOP") {
@@ -2837,7 +2879,10 @@ class MainViewModel @Inject constructor(
                         modEngine.repackBundle(
                             base.absolutePath, assets.absolutePath,
                             repacked.absolutePath, useAstc.value
-                        ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Installing(progress)) }
+                        ) { progress ->
+                            jobContext.ensureActive()
+                            updateJobStatus(installJob.jobId, JobStatus.Installing(progress))
+                        }
                     } finally {
                         runCatching { assets.deleteRecursively() }
                     }

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -44,22 +45,27 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.repository.UpdateRepository
+import com.bd2toolsbox.feature.update.UpdateDownloadProgress
 import com.bd2toolsbox.ui.components.ConfigureGlassPopupWindow
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.i18n.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UpdateDialog(
     release: UpdateRepository.Release?,
+    downloadProgress: UpdateDownloadProgress? = null,
     onDownload: (UpdateRepository.Release) -> Unit,
+    onCancelDownload: (() -> Unit)? = null,
     onIgnore: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -76,17 +82,25 @@ fun UpdateDialog(
         }
     }
     val notes = remember(release.notes) { releaseNotesText(release.notes) }
+    val isDownloading = downloadProgress != null
 
     key(release.version) {
         GlassDetailDialog(
-            title = tr("发现新版本", "Update Available"),
+            title = if (isDownloading) tr("正在下载更新", "Downloading Update") else tr("发现新版本", "Update Available"),
             subtitle = tr("应用更新", "App Update"),
             icon = Icons.Default.SystemUpdate,
             onDismissRequest = onDismiss,
             actions = {
-                GlassDetailAction(tr("忽略此版本", "Skip Version"), onClick = { onIgnore(release.version) }, prominent = false)
-                GlassDetailAction(tr("取消", "Cancel"), onDismiss, prominent = false)
-                GlassDetailAction(tr("下载并安装", "Download & Install"), onClick = { onDownload(release) })
+                if (isDownloading) {
+                    if (onCancelDownload != null) {
+                        GlassDetailAction(tr("取消下载", "Cancel Download"), onClick = onCancelDownload, prominent = false)
+                    }
+                    GlassDetailAction(tr("后台下载", "Hide"), onClick = onDismiss)
+                } else {
+                    GlassDetailAction(tr("忽略此版本", "Skip Version"), onClick = { onIgnore(release.version) }, prominent = false)
+                    GlassDetailAction(tr("取消", "Cancel"), onDismiss, prominent = false)
+                    GlassDetailAction(tr("下载并安装", "Download & Install"), onClick = { onDownload(release) })
+                }
             },
             body = {
                 FlowRow(
@@ -97,6 +111,36 @@ fun UpdateDialog(
                     GlassDetailPill(tr("新版 ${release.version}", "New ${release.version}"), tone = GlassDetailTone.Accent)
                     if (release.isPrerelease) {
                         GlassDetailPill("Beta", tone = GlassDetailTone.Success)
+                    }
+                }
+                if (downloadProgress != null) {
+                    val fraction = if (downloadProgress.totalBytes > 0L) {
+                        (downloadProgress.downloadedBytes.toFloat() / downloadProgress.totalBytes.toFloat()).coerceIn(0f, 1f)
+                    } else null
+                    val dlMb = String.format(Locale.US, "%.1f", downloadProgress.downloadedBytes / 1_048_576.0)
+                    val totalLabel = if (downloadProgress.totalBytes > 0L) {
+                        val totalMb = String.format(Locale.US, "%.1f", downloadProgress.totalBytes / 1_048_576.0)
+                        val pct = ((fraction ?: 0f) * 100f).toInt()
+                        "$pct% · $dlMb / $totalMb MB"
+                    } else {
+                        "$dlMb MB"
+                    }
+                    GlassDetailPanel {
+                        Text(
+                            downloadProgress.fileName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (fraction != null) {
+                            GlassProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            GlassProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Text(
+                            totalLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
                 GlassDetailAction(
@@ -128,6 +172,7 @@ fun UpdateDialog(
 fun UpdateReadyDialog(
     apkName: String?,
     onInstall: () -> Unit,
+    onExportToDownloads: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     if (apkName == null) return
@@ -139,6 +184,14 @@ fun UpdateReadyDialog(
         onDismissRequest = onDismiss,
         actions = {
             GlassDetailAction(tr("取消", "Cancel"), onDismiss, prominent = false)
+            if (onExportToDownloads != null) {
+                GlassDetailAction(
+                    tr("另存 APK", "Save APK"),
+                    onClick = onExportToDownloads,
+                    icon = Icons.Default.Download,
+                    prominent = false
+                )
+            }
             GlassDetailAction(tr("安装", "Install"), onInstall)
         },
         body = {
@@ -152,6 +205,8 @@ fun UpdateReadyDialog(
                         apkName.ifBlank { tr("APK 安装包", "APK Package") },
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.MiddleEllipsis,
                     )
                 }
             }

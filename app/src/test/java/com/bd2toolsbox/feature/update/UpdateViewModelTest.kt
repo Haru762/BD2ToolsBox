@@ -505,6 +505,43 @@ class UpdateViewModelTest {
         assertEquals(listOf("app-x86_64.apk"), parsed.apkAssets.map { it.name })
     }
 
+    @Test
+    fun directStreamingDownloadEmitsProgressAndMarksApkReady() = runTest(dispatcher) {
+        val repo = repo()
+        val asset = UpdateRepository.ApkAsset(
+            "BD2-ToolsBox-v0.4.2-arm64-v8a.apk",
+            "https://example.invalid/BD2-ToolsBox-v0.4.2-arm64-v8a.apk",
+            24_000_000L
+        )
+        val rel = UpdateRepository.Release(
+            version = "0.4.2",
+            notes = "fixes",
+            htmlUrl = "https://example.invalid/0.4.2",
+            apkAssets = listOf(asset)
+        )
+        coEvery { repo.isApkDownloaded(rel) } returns false
+        every { repo.pickInstallableAsset(rel) } returns asset
+        val seenProgress = mutableListOf<UpdateDownloadProgress>()
+        coEvery { repo.downloadApkDirect(rel, false, any()) } coAnswers {
+            val cb = thirdArg<(Long, Long) -> Unit>()
+            cb(12_000_000L, 24_000_000L)
+            File(temp.root, asset.name).apply { writeText("apk") }
+        }
+
+        val vm = UpdateViewModel(context, repo, dispatcher)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.downloadProgress.filterNotNull().collect { seenProgress += it }
+        }
+
+        vm.downloadUpdate(rel)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue("流式下载应上报实时字节进度", seenProgress.any { it.downloadedBytes == 12_000_000L })
+        assertNull("下载完成后进度状态应归零", vm.downloadProgress.value)
+        assertEquals(asset.name, vm.updateApkReady.value)
+        verify(exactly = 0) { repo.startApkDownload(any(), any()) }
+    }
+
     private companion object {
         const val UPDATE_VERSION = "0.3.6-beta.2"
     }

@@ -61,7 +61,7 @@ class ModRepository(
 
         /** mod 解析缓存的文件名与结构版本。 */
         private const val MOD_CACHE_FILENAME = "mod_cache.json"
-        private const val MOD_CACHE_SCHEMA = 7
+        private const val MOD_CACHE_SCHEMA = 8
 
         /**
          * 递归查找 mod 的最大深度（相对所选目录）。实测用户收藏里有 mod 位于
@@ -137,7 +137,8 @@ class ModRepository(
         val variantGroupKey: String? = null,
         val variantEntryPaths: List<String> = emptyList(),
         val variantOrigin: String? = null,
-        val variantPreviewEntry: String? = null
+        val variantPreviewEntry: String? = null,
+        val hasPcPluginDll: Boolean = false
     )
 
     // ---------------------------------------------------------------- SAF 遍历
@@ -155,6 +156,11 @@ class ModRepository(
         if (shouldIgnoreModEntry(name)) return false
         return name.substringAfterLast('.', "").lowercase() in MOD_ASSET_EXTENSIONS ||
             name.endsWith(".skel.bytes", ignoreCase = true) || name.endsWith(".atlas.txt", ignoreCase = true)
+    }
+
+    private fun isNonAssetPluginAuxiliaryFile(name: String): Boolean {
+        val ext = name.substringAfterLast('/', name).substringAfterLast('.', "").lowercase()
+        return ext in setOf("dll", "cfg", "ini", "md", "url", "exe", "pdb", "bat", "sh")
     }
 
     /** 列出一个目录的直接子项。每个目录只查一次。 */
@@ -257,7 +263,8 @@ class ModRepository(
             depth: Int,
             parentDocId: String?,
             parentName: String?,
-            parentLastModified: Long
+            parentLastModified: Long,
+            ancestorHasDll: Boolean = false
         ) {
             if (visited >= MAX_DIRS_VISITED) {
                 throw IncompleteScanException("目录数量超过扫描上限，请分开添加子文件夹")
@@ -266,6 +273,7 @@ class ModRepository(
 
             val children = listChildren(treeRootUri, docId)
             val files = children.filter { !it.isDirectory }
+            val hasDllInTree = ancestorHasDll || files.any { it.name.endsWith(".dll", ignoreCase = true) }
 
             // 已转换产物：当前目录直接躺着 __data → 这层是 hash 目录、父目录才是 bundle
             val dataFile = files.firstOrNull { it.name == "__data" }
@@ -404,7 +412,8 @@ class ModRepository(
                                         variantGroupKey = groupKey,
                                         variantEntryPaths = slice.entryPaths,
                                         variantOrigin = slice.originDir,
-                                        variantPreviewEntry = slice.previewEntryPath
+                                        variantPreviewEntry = slice.previewEntryPath,
+                                        hasPcPluginDll = hasDllInTree
                                     )
                                 )
                             }
@@ -423,7 +432,8 @@ class ModRepository(
                             !shouldIgnoreModEntry(it.name) || it.name.endsWith(".modfile", ignoreCase = true)
                         }),
                         hasModfile = hasModfile,
-                        resolverFileNames = ownFileNames + modfileStems.map { "$it.png" }
+                        resolverFileNames = ownFileNames.filterNot { isNonAssetPluginAuxiliaryFile(it) } + modfileStems.map { "$it.png" },
+                        hasPcPluginDll = hasDllInTree
                     )
                 )
                 return      // mod 目录里的 .old 备份等子目录天然被跳过
@@ -442,7 +452,8 @@ class ModRepository(
                         depth = depth + 1,
                         parentDocId = docId,
                         parentName = if (relPath.isEmpty()) dirName else relPath,
-                        parentLastModified = dirLastModified
+                        parentLastModified = dirLastModified,
+                        ancestorHasDll = hasDllInTree
                     )
                 }
         }
@@ -561,7 +572,8 @@ class ModRepository(
                         mod.resolverFileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) },
                         mod.fileNames,
                         hasModfile = mod.hasModfile,
-                        resolverFileNames = mod.resolverFileNames
+                        resolverFileNames = mod.resolverFileNames,
+                        hasPcPluginDll = mod.hasPcPluginDll || mod.fileNames.any { it.endsWith(".dll", ignoreCase = true) }
                     )
                 } else {
                     extractModDetailsFromUri(mod.uri)
@@ -580,7 +592,8 @@ class ModRepository(
                                     fileId = variant.fileId,
                                     fileNames = variant.fileNames,
                                     hasModfile = variant.hasModfile,
-                                    resolverFileNames = variant.resolverFileNames
+                                    resolverFileNames = variant.resolverFileNames,
+                                    hasPcPluginDll = details.hasPcPluginDll
                                 ),
                                 sourceSignature = mod.sourceSignature,
                                 variantId = variant.variantId,
@@ -757,7 +770,8 @@ class ModRepository(
                     variantGroupKey = candidate.variantGroupKey,
                     variantEntryPaths = candidate.variantEntryPaths,
                     variantOrigin = candidate.variantOrigin,
-                    variantPreviewEntry = candidate.variantPreviewEntry
+                    variantPreviewEntry = candidate.variantPreviewEntry,
+                    hasPcPluginDll = candidate.modDetails.hasPcPluginDll
                 ),
                 intoCache,
                 intoResults
@@ -787,7 +801,8 @@ class ModRepository(
         variantGroupKey = variantGroupKey,
         variantEntryPaths = variantEntryPaths,
         variantOrigin = variantOrigin,
-        variantPreviewEntry = variantPreviewEntry
+        variantPreviewEntry = variantPreviewEntry,
+        hasPcPluginDll = hasPcPluginDll
     )
 
     private fun recordResolvedCandidate(
@@ -818,7 +833,8 @@ class ModRepository(
             variantGroupKey = mod.variantGroupKey,
             variantEntryPaths = mod.variantEntryPaths,
             variantOrigin = mod.variantOrigin,
-            variantPreviewEntry = mod.variantPreviewEntry
+            variantPreviewEntry = mod.variantPreviewEntry,
+            hasPcPluginDll = mod.hasPcPluginDll
         )
         intoResults.add(mod)
     }
@@ -899,9 +915,10 @@ class ModRepository(
             throw IncompleteScanException("压缩包读取失败，请重新授予文件夹访问权限", e)
         }
         val fileNames = inspection.fileNames
+        val hasPcPluginDll = fileNames.any { it.endsWith(".dll", ignoreCase = true) }
         val modfileStems = inspection.modfileStems
-        val resolverFileNames = fileNames.toMutableList()
-        var fileId = fileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
+        val resolverFileNames = fileNames.filterNot(::isNonAssetPluginAuxiliaryFile).toMutableList()
+        var fileId = resolverFileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
         if (modfileStems.isNotEmpty() && fileId == null) {
             val primaryStem = modfileStems.first()
             if (primaryStem.endsWith("_atlas_eventpackgui") || primaryStem.matches(Regex("^pack\\d+_title\\d+$"))) {
@@ -913,7 +930,7 @@ class ModRepository(
             fileId = modfileStems.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
         }
         val variantCandidates = if (inspection.defect == null) {
-            ModVariantScanner.analyzeEntries(fileNames, inspection.modfilePaths).map { slice ->
+            ModVariantScanner.analyzeEntries(fileNames.filterNot(::isNonAssetPluginAuxiliaryFile), inspection.modfilePaths).map { slice ->
                 val vResolverFiles = slice.fileNames.toMutableList()
                 var vFileId = slice.fileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
                 if (slice.modfileStems.isNotEmpty() && vFileId == null) {
@@ -947,7 +964,8 @@ class ModRepository(
             sourceDefect = inspection.defect,
             defectReason = inspection.reason,
             resolverFileNames = resolverFileNames,
-            variants = variantCandidates
+            variants = variantCandidates,
+            hasPcPluginDll = hasPcPluginDll
         )
     }
 

@@ -1,11 +1,15 @@
 package com.bd2toolsbox.data.repository
 
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.pm.PackageInfoCompat
 import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
@@ -15,6 +19,8 @@ import kotlinx.serialization.json.JsonObject
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -69,6 +75,8 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
         private const val KEY_DL_INTERNAL = "download_internal"
         private const val KEY_DL_INVALIDATED = "download_invalidated"
         private const val KEY_BETA_CHANNEL = "beta_channel_enabled"
+        /** 应用进程内直连流式下载（不经过系统 DownloadManager，继承本应用代理并直接落入内部 filesDir/updates）。 */
+        internal const val DIRECT_DOWNLOAD_ID = Long.MAX_VALUE - 1L
 
         private val RELEASE_APK_NAME = Regex(
             "BD2-ToolsBox-(v?[0-9][a-z0-9.+-]*)-(?:arm64-v8a|x86_64|armeabi-v7a|universal)\\.apk",
@@ -262,12 +270,16 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
     private fun dlPrefs() =
         appContext.getSharedPreferences("update_download", Context.MODE_PRIVATE)
 
+    @Volatile
+    private var directDownloadActive: Boolean = false
+
     /** 上一次排队的下载 id；-1 表示没有。进程死过也还在（DownloadManager 是系统的）。 */
     fun currentDownloadId(): Long = dlPrefs().getLong(KEY_DL_ID, -1L)
 
     /** id 对应的下载是否已成功完成。 */
     fun isDownloadSuccessful(id: Long): Boolean {
         if (id < 0) return false
+        if (id == DIRECT_DOWNLOAD_ID) return !directDownloadActive
         return try {
             downloadStatus(id) == DownloadManager.STATUS_SUCCESSFUL
         } catch (e: Exception) {
@@ -279,8 +291,9 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
     /** 本 app 发起的下载是否仍在进行（含排队/暂停）。 */
     @Synchronized
     fun hasActiveDownload(): Boolean {
+        if (directDownloadActive) return true
         val id = currentDownloadId()
-        if (id < 0L) return false
+        if (id < 0L || id == DIRECT_DOWNLOAD_ID) return false
         return try {
             // A channel switch invalidates installation, not the system's ongoing file write.
             when (downloadStatus(id)) {
@@ -438,7 +451,9 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
             }
         }
         try {
-            (appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager)?.remove(id)
+            if (id != DIRECT_DOWNLOAD_ID) {
+                (appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager)?.remove(id)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Unable to remove stale update download", e)
         }
@@ -490,8 +505,175 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
     /**
      * 按设备 ABI 优先序选包；没有明确匹配时不回退到未知架构资产。
      */
+    fun pickInstallableAsset(release: Release): ApkAsset? =
+        pickApkAsset(release)?.takeIf { isApkName(it.name) }
+
     private fun pickApkAsset(release: Release): ApkAsset? {
         return UpdateApkSelection.select(release.apkAssets, supportedAbisProvider())
+    }
+
+    /**
+     * 在应用进程内直连流式下载更新 APK 到内部 `filesDir/updates/`。
+     * - 完整继承本应用的分应用 VPN / 代理配置（规避系统 DownloadManager 不走代理的问题）；
+     * - 直接落入 `<files-path>` 内部存储，规避 ColorOS / Realme 安装器对 `Android/data` 的拦截；
+     * - 支持协程取消与实时字节进度回调。
+     */
+    suspend fun downloadApkDirect(
+        release: Release,
+        betaChannel: Boolean = isBetaChannelEnabled(),
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): File = withContext(Dispatchers.IO) {
+        if (betaChannel != isBetaChannelEnabled() || (!betaChannel && release.isPrerelease)) {
+            throw IOException("更新通道已变更，请重新检查更新")
+        }
+        val asset = pickInstallableAsset(release)
+            ?: throw IOException("当前版本没有适配本设备架构的安装包")
+        synchronized(this@UpdateRepository) {
+            if (hasActiveDownload()) throw IOException("已有更新下载正在进行")
+            directDownloadActive = true
+        }
+        try {
+            val prefs = dlPrefs()
+            val prevId = currentDownloadId()
+            if (prevId >= 0L && prevId != DIRECT_DOWNLOAD_ID) {
+                runCatching {
+                    (appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager)?.remove(prevId)
+                }
+            }
+            val internalUpdates = File(appContext.filesDir, "updates").apply { mkdirs() }
+            internalUpdates.listFiles()?.forEach { file ->
+                if (file.isFile && file.name != asset.name) file.delete()
+            }
+            updateDir().listFiles()?.forEach { file ->
+                if (file.isFile && isApkName(file.name)) file.delete()
+            }
+            val target = File(internalUpdates, asset.name)
+            prefs.edit()
+                .putLong(KEY_DL_ID, DIRECT_DOWNLOAD_ID)
+                .putLong(KEY_DL_EXPECTED_BYTES, asset.bytes)
+                .putString(KEY_DL_FILE_NAME, asset.name)
+                .putString(KEY_DL_VERSION, release.version)
+                .putBoolean(KEY_DL_INTERNAL, true)
+                .putBoolean(KEY_DL_INVALIDATED, false)
+                .apply()
+
+            var currentUrl = asset.url
+            var redirects = 0
+            var conn: HttpURLConnection? = null
+            try {
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val opened = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", UA)
+                        setRequestProperty("Accept", "application/octet-stream, */*")
+                    }
+                    val code = opened.responseCode
+                    if (code in listOf(301, 302, 303, 307, 308)) {
+                        val location = opened.getHeaderField("Location")?.trim().orEmpty()
+                        opened.disconnect()
+                        if (location.isEmpty() || ++redirects > 6) {
+                            throw IOException("下载链接重定向异常 (HTTP $code)")
+                        }
+                        currentUrl = URL(URL(currentUrl), location).toString()
+                        continue
+                    }
+                    if (code != HttpURLConnection.HTTP_OK) {
+                        opened.disconnect()
+                        throw IOException("HTTP $code")
+                    }
+                    conn = opened
+                    break
+                }
+                val activeConn = requireNotNull(conn)
+                val headerLen = activeConn.contentLengthLong
+                val totalBytes = when {
+                    asset.bytes > 0L -> asset.bytes
+                    headerLen > 0L -> headerLen
+                    else -> 0L
+                }
+                val callerContext = currentCoroutineContext()
+                onProgress(0L, totalBytes)
+                AtomicFileWriter().write(target, verifyBeforeCommit = { staged ->
+                    if (!validLength(staged, asset.bytes)) {
+                        throw IOException("安装包字节校验未通过（已下载 ${staged.length()} / 期望 ${asset.bytes}）")
+                    }
+                }) { out ->
+                    activeConn.inputStream.use { input ->
+                        val buffer = ByteArray(32 * 1024)
+                        var downloaded = 0L
+                        var lastEmitMs = 0L
+                        while (true) {
+                            callerContext.ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            out.write(buffer, 0, n)
+                            downloaded += n
+                            val now = SystemClock.uptimeMillis()
+                            if (now - lastEmitMs >= 80L) {
+                                lastEmitMs = now
+                                onProgress(downloaded, totalBytes)
+                            }
+                        }
+                        onProgress(downloaded, totalBytes)
+                    }
+                }
+                target
+            } finally {
+                conn?.disconnect()
+            }
+        } catch (cancelled: CancellationException) {
+            dlPrefs().edit().putBoolean(KEY_DL_INVALIDATED, true).apply()
+            throw cancelled
+        } catch (failure: Exception) {
+            dlPrefs().edit().putBoolean(KEY_DL_INVALIDATED, true).apply()
+            throw failure
+        } finally {
+            synchronized(this@UpdateRepository) {
+                directDownloadActive = false
+            }
+        }
+    }
+
+    /**
+     * 将已校验通过的更新 APK 另存一份到系统公共 `Download/` 目录（供 OEM 安装器受限机型手动点击安装）。
+     */
+    fun exportDownloadedApkToPublicDownloads(): String? {
+        val apk = downloadedApkFile() ?: return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = appContext.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, apk.name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            try {
+                val out = resolver.openOutputStream(uri) ?: throw IOException("无法打开 Download 输出流")
+                out.use { sink -> apk.inputStream().use { src -> src.copyTo(sink) } }
+                val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+                "Download/${apk.name}"
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                Log.w(TAG, "导出更新包到 Download 失败", e)
+                null
+            }
+        } else {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                dir.mkdirs()
+                val dest = File(dir, apk.name)
+                apk.copyTo(dest, overwrite = true)
+                "Download/${dest.name}"
+            }.getOrNull()
+        }
     }
 
     private fun parseApkAssets(root: JsonObject): List<ApkAsset> = try {

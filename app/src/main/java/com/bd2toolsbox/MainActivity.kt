@@ -205,6 +205,7 @@ class MainActivity : ComponentActivity() {
                 updateViewModel = updateViewModel,
                 handoffs = AppSystemHandoffs(
                     installUpdateApk = { installUpdateApk() },
+                    exportUpdateApk = { exportUpdateApkToDownloads() },
                     recheckShizuku = { recheckShizukuWithFeedback(viewModel) },
                 )
             )
@@ -296,14 +297,34 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-        runCatching {
-            startActivity(
-                Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val internalUpdatesDir = java.io.File(filesDir, "updates").apply { mkdirs() }
+        val serveFile = if (file.parentFile?.canonicalPath == internalUpdatesDir.canonicalPath) {
+            file
+        } else {
+            val staged = java.io.File(internalUpdatesDir, file.name)
+            runCatching {
+                if (!staged.exists() || staged.length() != file.length()) {
+                    file.copyTo(staged, overwrite = true)
                 }
-            )
+                staged
+            }.getOrDefault(file)
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", serveFile)
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            packageManager.queryIntentActivities(installIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                .forEach { resolveInfo ->
+                    val targetPkg = resolveInfo.activityInfo?.packageName
+                    if (!targetPkg.isNullOrBlank()) {
+                        grantUriPermission(targetPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+        }
+        runCatching {
+            startActivity(installIntent)
         }.onFailure {
             Toast.makeText(
                 this,
@@ -311,6 +332,16 @@ class MainActivity : ComponentActivity() {
                 Toast.LENGTH_SHORT
             ).show()
         }
+    }
+
+    private fun exportUpdateApkToDownloads() {
+        val exportedPath = updateRepository.exportDownloadedApkToPublicDownloads()
+        val msg = if (exportedPath != null) {
+            I18n.tr("已保存至 $exportedPath，可在系统文件管理中点击安装", "Saved to $exportedPath")
+        } else {
+            I18n.tr("导出安装包失败，请检查存储空间", "Failed to save APK to Downloads")
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
     private fun recheckShizukuWithFeedback(viewModel: MainViewModel) {

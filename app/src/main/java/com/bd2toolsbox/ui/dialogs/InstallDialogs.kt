@@ -438,7 +438,9 @@ fun ParallelInstallDialog(
     onMoveToGame: () -> Unit,
     onRecheckShizuku: () -> Unit,
     onDismiss: () -> Unit,
-    onHideToBackground: () -> Unit = onDismiss
+    onHideToBackground: () -> Unit = onDismiss,
+    canCancel: Boolean = false,
+    onCancel: (() -> Unit)? = null
 ) {
     GlassAlertDialog(
         onDismissRequest = { if (finalResult != null) onDismiss() else onHideToBackground() },
@@ -552,9 +554,16 @@ fun ParallelInstallDialog(
             if (finalResult != null) {
                 GlassPrimaryButton(onClick = onDismiss) { Text(tr("确定", "OK")) }
             } else {
-                GlassSecondaryButton(onClick = onHideToBackground) { Text(tr("后台运行", "Run in Background")) }
+                GlassPrimaryButton(onClick = onHideToBackground) { Text(tr("后台运行", "Run in Background")) }
             }
-        }
+        },
+        dismissButton = if (finalResult == null && canCancel && onCancel != null) {
+            {
+                GlassSecondaryButton(onClick = onCancel) {
+                    Text(tr("终止任务", "Stop Task"), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        } else null
     )
 }
 
