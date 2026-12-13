@@ -15,6 +15,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.ArrayDeque
+import java.util.Date
+import java.util.Locale
 
 /**
  * 经 Shizuku 跑在 shell 权限里的文件服务（AIDL 实现）。
@@ -28,14 +32,56 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
     private val listing = BundleListingSnapshot()
 
     @Volatile private var lastErrorMessage: String? = null
+    private val remoteLogRing = ArrayDeque<String>(MAX_RING_LINES)
 
     override fun lastError(): String? = lastErrorMessage
 
     override fun processUid(): Int = Os.getuid()
 
+    override fun drainDiagnosticLogs(): String = synchronized(remoteLogRing) {
+        if (remoteLogRing.isEmpty()) return ""
+        val joined = remoteLogRing.joinToString("\n")
+        remoteLogRing.clear()
+        joined
+    }
+
+    private fun recordRemoteLog(level: Char, message: String, error: Throwable? = null) {
+        val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+        val detail = if (error != null) " | ${describeThrowableWithErrno(error)}" else ""
+        val line = "[$ts][$level][uid=${Os.getuid()},pid=${Os.getpid()}] $message$detail"
+        synchronized(remoteLogRing) {
+            if (remoteLogRing.size >= MAX_RING_LINES) {
+                remoteLogRing.removeFirst()
+            }
+            remoteLogRing.addLast(line)
+        }
+    }
+
+    private fun describeThrowableWithErrno(t: Throwable): String {
+        val chain = mutableListOf<String>()
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 5) {
+            val part = if (cur is ErrnoException) {
+                val name = OsConstants.errnoName(cur.errno) ?: "ERRNO_${cur.errno}"
+                "ErrnoException($name/${cur.errno}): ${cur.message}"
+            } else {
+                "${cur.javaClass.simpleName}: ${cur.message ?: "unknown"}"
+            }
+            chain.add(part)
+            cur = cur.cause
+            depth++
+        }
+        return chain.joinToString(" <- ")
+    }
+
     override fun canWriteTarget(destFilePath: String?): Boolean {
         if (destFilePath.isNullOrBlank()) return false
-        return canProcessWriteTarget(File(destFilePath), Os.getuid())
+        val writable = canProcessWriteTarget(File(destFilePath), Os.getuid())
+        if (!writable) {
+            recordRemoteLog('W', "canWriteTarget=false dest=$destFilePath")
+        }
+        return writable
     }
 
     override fun copyFile(sourcePath: String, destPath: String): Boolean {
@@ -46,9 +92,12 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
             copyStream(File(sourcePath), dest)
             restoreOwner(dest, owner)
             Log.d(TAG, "Successfully copied $sourcePath to $destPath")
+            recordRemoteLog('I', "copyFile ok: $destPath (${File(destPath).length()}B)")
             true
         } catch (e: Exception) {
-            lastErrorMessage = "${e.javaClass.simpleName}: ${e.message ?: "unknown"}"
+            val detail = describeThrowableWithErrno(e)
+            lastErrorMessage = detail
+            recordRemoteLog('E', "copyFile failed src=$sourcePath dest=$destPath", e)
             Log.e(TAG, "Error copying $sourcePath to $destPath", e)
             false
         }
@@ -70,14 +119,18 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
             // 结果是「创建了一个空的目标目录 + 报告成功」—— 对游戏目录等于塞进一个空 bundle
             if (!sourceDir.isDirectory) {
                 lastErrorMessage = "Source directory does not exist: $sourceDirPath"
+                recordRemoteLog('E', "copyDirectory missing sourceDir=$sourceDirPath")
                 Log.e(TAG, "Source directory does not exist: $sourceDirPath")
                 return false
             }
             copyTree(sourceDir, File(destDirPath))
+            recordRemoteLog('I', "copyDirectory ok dest=$destDirPath")
             Log.d(TAG, "Successfully copied directory $sourceDirPath to $destDirPath")
             true
         } catch (e: Exception) {
-            lastErrorMessage = "${e.javaClass.simpleName}: ${e.message ?: "unknown"}"
+            val detail = describeThrowableWithErrno(e)
+            lastErrorMessage = detail
+            recordRemoteLog('E', "copyDirectory failed src=$sourceDirPath dest=$destDirPath", e)
             Log.e(TAG, "Error copying directory $sourceDirPath to $destDirPath", e)
             false
         }
@@ -94,6 +147,7 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
     override fun listBundleDirectoryPaged(sharedDirPath: String, offset: Int, limit: Int): String {
         val sharedDir = File(sharedDirPath)
         if (!sharedDir.isDirectory) {
+            recordRemoteLog('W', "listBundleDirectoryPaged missing sharedDir=$sharedDirPath")
             Log.w(TAG, "Shared directory does not exist: $sharedDirPath")
             return listingFailure("Shared directory does not exist: $sharedDirPath")
         }
@@ -105,9 +159,11 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
             Log.d(TAG, "Listed bundles offset=$offset count=${page.size} from $sharedDirPath")
             listingSuccess(page)
         } catch (e: IOException) {
+            recordRemoteLog('W', "listBundleDirectoryPaged IO failed dir=$sharedDirPath offset=$offset", e)
             Log.w(TAG, "Cannot list bundle directory $sharedDirPath: ${e.message}")
             listingFailure(e.message ?: "Cannot list $sharedDirPath")
         } catch (e: Exception) {
+            recordRemoteLog('E', "listBundleDirectoryPaged error dir=$sharedDirPath offset=$offset", e)
             Log.e(TAG, "Error listing bundle directory $sharedDirPath", e)
             listingFailure("Exception while listing $sharedDirPath: ${e.message}")
         }
@@ -143,8 +199,13 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
         if (path.isNullOrBlank()) return null
         return try {
             val file = File(path)
-            if (file.isFile) ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) else null
+            if (file.isFile) ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            else {
+                recordRemoteLog('W', "openReadOnly missing file=$path")
+                null
+            }
         } catch (e: Exception) {
+            recordRemoteLog('W', "openReadOnly failed path=$path", e)
             Log.w(TAG, "Cannot open $path read-only", e)
             null
         }
@@ -287,6 +348,7 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
 
     private companion object {
         const val TAG = "ShizukuFileService"
+        const val MAX_RING_LINES = 200
     }
 }
 

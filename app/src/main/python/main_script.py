@@ -34,6 +34,7 @@ import resolver
 import local_bundle_indexer
 import catalog_indexer
 import pc_exclusive
+import mod_diagnostics
 
 # --- catalog 的进程内缓存 ---
 # 换安装批次（cache_key 变化）即清空；键是 (画质, 版本)。跨批次的复用靠磁盘
@@ -607,10 +608,13 @@ def unpack_bundle(bundle_path, output_dir, progress_callback=None, fast=False):
             bundle_path=bundle_path, output_dir=output_dir,
             progress_callback=progress_callback, fast=fast)
         print(message)
+        if not success:
+            print(mod_diagnostics.inspect_unity_bundle_anatomy(bundle_path))
         return success, message
     except Exception:
         error_message = _fail(None)[1]
         print(f"An error occurred during unpack: {error_message}")
+        print(mod_diagnostics.inspect_unity_bundle_anatomy(bundle_path))
         if progress_callback:
             progress_callback(f"An error occurred: {error_message}")
         return False, error_message
@@ -649,8 +653,19 @@ def restore_bundle(original_bundle_path, output_path, progress_callback=None):
         return False, msg
 
 
+_diag_holder = threading.local()
+
+
+def drain_last_diagnostic_report():
+    """供 Kotlin 侧在 Python 失败返回后取回结构解剖诊断块，落入持久化日志而不污染返回协议。"""
+    report = getattr(_diag_holder, "last_anatomy", "") or ""
+    _diag_holder.last_anatomy = ""
+    return (True, report)
+
+
 def main(original_bundle_path, modded_assets_folder, output_path, use_astc, progress_callback=None):
     """Kotlin 入口：重打包。返回 (成功, 消息)。"""
+    _diag_holder.last_anatomy = ""
     try:
         success, message = repack_bundle(
             original_bundle_path=original_bundle_path,
@@ -659,10 +674,21 @@ def main(original_bundle_path, modded_assets_folder, output_path, use_astc, prog
             use_astc=use_astc,
             progress_callback=progress_callback)
         print(message)
+        if not success and message != "转换已取消":
+            anatomy = mod_diagnostics.build_repack_failure_report(
+                original_bundle_path, modded_assets_folder, use_astc, message
+            )
+            _diag_holder.last_anatomy = anatomy
+            print(anatomy)
         return success, message
     except Exception:
         error_message = _fail(None)[1]
         print(f"An error occurred: {error_message}")
+        anatomy = mod_diagnostics.build_repack_failure_report(
+            original_bundle_path, modded_assets_folder, use_astc, error_message
+        )
+        _diag_holder.last_anatomy = anatomy
+        print(anatomy)
         return False, error_message
 
 

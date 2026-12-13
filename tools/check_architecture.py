@@ -56,13 +56,7 @@ BUSINESS_PREFIXES = (
 
 # 允许的例外：路径（相对 SRC_REL，用 / 分隔） -> 理由
 # 逐条写明为什么不是真违规；**不允许**用通配符或整目录忽略。
-ALLOW = {
-    ("feature/install/InstallExecutor.kt", "android.util.Log"):
-        "仅一处 Log.w 的失败路径日志。它不是平台/UI 依赖（不碰文件、不碰生命周期），"
-        "且不影响 JVM 可测性 —— InstallExecutorTest 在 JVM 上跑。已知残留风险：该行在"
-        "单元测试的 mockable android.jar 下会抛 Stub!，所以这条失败路径当前无 JVM 覆盖，"
-        "已登记在 docs/refactor/architecture.md 的未完成项里。",
-}
+ALLOW = {}
 
 
 def rel_pkg(rel_path):

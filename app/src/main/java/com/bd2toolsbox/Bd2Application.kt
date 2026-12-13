@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.res.Configuration
 import com.bd2toolsbox.core.i18n.AppLanguage
 import com.bd2toolsbox.core.i18n.I18n
+import com.bd2toolsbox.core.log.AndroidLogBootstrap
 import com.bd2toolsbox.core.storage.SettingsRepository
 import dagger.hilt.android.HiltAndroidApp
 
@@ -24,6 +25,7 @@ import dagger.hilt.android.HiltAndroidApp
 class Bd2Application : Application() {
     override fun onCreate() {
         super.onCreate()
+        AndroidLogBootstrap.install(this)
         syncLanguageFromSystemAndPrefs(resources.configuration)
     }
 

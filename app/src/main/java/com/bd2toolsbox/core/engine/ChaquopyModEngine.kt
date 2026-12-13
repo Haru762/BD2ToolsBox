@@ -1,5 +1,6 @@
 package com.bd2toolsbox.core.engine
 
+import com.bd2toolsbox.core.log.AppLog
 import com.bd2toolsbox.core.model.PcExclusiveCatalogResult
 import com.bd2toolsbox.core.model.PcExclusiveCategory
 import com.bd2toolsbox.core.model.PcExclusiveTarget
@@ -109,7 +110,7 @@ class ChaquopyModEngine(
         } catch (e: Exception) {
             checkCallbackCancellation(args)
             val failure = e as? EngineBridgeException ?: EngineBridgeException(function, phase, e)
-            failure.printStackTrace()
+            AppLog.e("ModEngine", "Python bridge failure in $function (phase=$phase)", failure)
             return onFailure(failure)
         }
     }
@@ -127,7 +128,22 @@ class ChaquopyModEngine(
     override fun repackBundle(
         originalBundlePath: String, moddedAssetsFolder: String,
         outputPath: String, useAstc: Boolean, onProgress: (String) -> Unit,
-    ): Pair<Boolean, String> = callPair("main", originalBundlePath, moddedAssetsFolder, outputPath, useAstc, Progress(onProgress))
+    ): Pair<Boolean, String> {
+        val t0 = System.currentTimeMillis()
+        val pair = callPair("main", originalBundlePath, moddedAssetsFolder, outputPath, useAstc, Progress(onProgress))
+        val elapsedMs = System.currentTimeMillis() - t0
+        if (!pair.first && pyCaller is ChaquopyPyCaller) {
+            val anatomy = runCatching {
+                val cells = pyCaller.call("drain_last_diagnostic_report", emptyArray())
+                if (cells.size == 2 && cells[0].asBool()) cells[1].asText() else ""
+            }.getOrDefault("")
+            AppLog.w(
+                "ModAnatomy",
+                "Repack failed (${elapsedMs}ms): ${pair.second}\n$anatomy".trim(),
+            )
+        }
+        return pair
+    }
 
     override fun getBundleMeta(
         outputDir: String, quality: String, onProgress: (String) -> Unit,

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
 import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
+import com.bd2toolsbox.core.log.AppLog
 import com.bd2toolsbox.core.fileaccess.SafeArchivePaths
 import com.bd2toolsbox.core.python.PythonRuntime
 import com.bd2toolsbox.data.model.MatchStrategy
@@ -645,6 +646,12 @@ class ModRepository(
         val resolvable = pending.filter { candidate ->
             val defect = candidate.modDetails.sourceDefect
             if (defect != null) {
+                logModScanAnatomy(
+                    outcome = "SOURCE_DEFECT(${defect.name})",
+                    candidate = candidate,
+                    reason = candidate.modDetails.defectReason,
+                    unresolved = emptyList(),
+                )
                 recordResolvedCandidate(
                     candidate,
                     ModInfo(
@@ -746,6 +753,15 @@ class ModRepository(
                 }
             }
 
+            if (state == ResolutionState.INVALID || state == ResolutionState.UNKNOWN) {
+                logModScanAnatomy(
+                    outcome = state.name,
+                    candidate = candidate,
+                    reason = errorReason,
+                    unresolved = unresolved,
+                )
+            }
+
             recordResolvedCandidate(
                 candidate,
                 ModInfo(
@@ -778,6 +794,55 @@ class ModRepository(
             )
         }
     }
+
+    private fun logModScanAnatomy(
+        outcome: String,
+        candidate: PendingResolve,
+        reason: String?,
+        unresolved: List<String>,
+    ) {
+        val magic = if (candidate.isDirectory) "DIRECTORY" else probeArchiveMagic(candidate.uri)
+        val sampleFiles = candidate.modDetails.fileNames.take(30)
+        val omitted = (candidate.modDetails.fileNames.size - sampleFiles.size).coerceAtLeast(0)
+        AppLog.w(
+            "ModScanAnatomy",
+            "Unresolved/invalid mod candidate",
+            fields = mapOf(
+                "outcome" to outcome,
+                "name" to candidate.name,
+                "container" to magic,
+                "fileCount" to candidate.modDetails.fileNames.size,
+                "hasModfile" to candidate.modDetails.hasModfile,
+                "hasPcDll" to candidate.modDetails.hasPcPluginDll,
+                "fileIdHint" to (candidate.modDetails.fileId ?: "none"),
+                "reason" to (reason ?: "none"),
+                "unresolved" to unresolved.take(15).joinToString("|"),
+                "files" to (sampleFiles.joinToString("|") + if (omitted > 0) "|...+$omitted" else ""),
+            ),
+        )
+    }
+
+    private fun probeArchiveMagic(uri: Uri): String = runCatching {
+        val buf = ByteArray(16)
+        val read = context.contentResolver.openInputStream(uri)?.use { it.read(buf) } ?: -1
+        if (read <= 0) return@runCatching "EMPTY(0B)"
+        val b0 = buf[0].toInt() and 0xFF
+        val b1 = buf[1].toInt() and 0xFF
+        val b2 = if (read > 2) buf[2].toInt() and 0xFF else -1
+        val b3 = if (read > 3) buf[3].toInt() and 0xFF else -1
+        when {
+            b0 == 0x50 && b1 == 0x4B && b2 == 0x03 && b3 == 0x04 -> {
+                val enc = read >= 8 && ((buf[6].toInt() and 0x01) != 0)
+                if (enc) "ZIP(encrypted-entry)" else "ZIP"
+            }
+            b0 == 0x50 && b1 == 0x4B && b2 == 0x05 && b3 == 0x06 -> "ZIP(empty)"
+            read >= 8 && b0 == 0x52 && b1 == 0x61 && b2 == 0x72 && b3 == 0x21 &&
+                (buf[6].toInt() and 0xFF) == 0x01 -> "RAR5"
+            read >= 7 && b0 == 0x52 && b1 == 0x61 && b2 == 0x72 && b3 == 0x21 -> "RAR4"
+            read >= 6 && b0 == 0x37 && b1 == 0x7A && b2 == 0xBC && b3 == 0xAF -> "7Z"
+            else -> "BIN(0x" + buf.take(minOf(read, 6)).joinToString("") { "%02x".format(it) } + ")"
+        }
+    }.getOrElse { "OPEN_ERR(${it.javaClass.simpleName})" }
 
     private fun ModCacheInfo.toModInfo(resolvedUri: Uri): ModInfo = ModInfo(
         name = name,

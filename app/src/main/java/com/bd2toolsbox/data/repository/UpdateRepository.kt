@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.pm.PackageInfoCompat
 import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
+import com.bd2toolsbox.core.log.AppLog
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -251,14 +252,14 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
             }
             val status = conn.responseCode
             if (status != HttpURLConnection.HTTP_OK) {
-                Log.w(TAG, "HTTP $status: $url")
+                AppLog.w(TAG, "Update check HTTP non-200", fields = mapOf("status" to status, "url" to url))
                 return null
             }
             conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "请求失败: $url (${e.message})")
+            AppLog.w(TAG, "Update check request failed: $url", e)
             null
         } finally {
             conn?.disconnect()

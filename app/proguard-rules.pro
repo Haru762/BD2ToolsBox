@@ -77,3 +77,9 @@
 # release-probe 的 ReleaseSnapshotProbeTest（minified release，跨进程）。
 -keep class com.bd2toolsbox.core.storage.ModSnapshotStore$SnapshotV1 { <fields>; }
 -keepclassmembers class com.bd2toolsbox.core.storage.ModSnapshotStore$LegacyObfuscatedSnapshot { <fields>; }
+
+# --- 6. 诊断日志堆栈行号保留 ---------------------------------------------------
+# 保留混淆后异常堆栈的精确源码行号，并将 SourceFile 归一化为固定常量避免泄露构建机路径，
+# 以便结合发版归档的 mapping.txt 一眼反混淆定位到具体代码行。
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile

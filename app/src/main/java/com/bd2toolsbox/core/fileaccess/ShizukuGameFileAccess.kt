@@ -9,6 +9,7 @@ import android.os.RemoteException
 import android.util.Log
 import com.bd2toolsbox.IFileService
 import com.bd2toolsbox.core.engine.ModEngine
+import com.bd2toolsbox.core.log.AppLog
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.storage.GameBundleLayout
@@ -110,8 +111,24 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess, TargetWrite
         .processNameSuffix("file_service")
         .debuggable(android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.R)
         .tag("file_service")
-        // Restart existing daemons so write preflight uses the FUSE probes.
-        .version(13)
+        // Restart existing daemons so updated AIDL (drainDiagnosticLogs) is live.
+        .version(14)
+
+    fun connectedRemoteUidOrNull(): Int? = runCatching {
+        liveService()?.processUid()
+    }.getOrNull()
+
+    fun drainBoundRemoteLogs(): String {
+        val drained = runCatching {
+            liveService()?.drainDiagnosticLogs()?.trim().orEmpty()
+        }.getOrDefault("")
+        if (drained.isNotEmpty()) {
+            for (line in drained.lines()) {
+                AppLog.i("ShizukuRemote", line)
+            }
+        }
+        return drained
+    }
 
     private inner class Binding : ServiceConnection, IBinder.DeathRecipient {
         val ready = CompletableDeferred<Boolean>()
@@ -209,6 +226,7 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess, TargetWrite
     // from an expired attempt cannot disconnect its replacement.
     private fun disconnect(attempt: Binding) {
         if (binding !== attempt) return
+        runCatching { drainBoundRemoteLogs() }
         binding = null
         fileService = null
         attempt.ready.complete(false)
@@ -355,16 +373,19 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess, TargetWrite
             try {
                 val ok = service.copyDirectory(sourceDir, "$GAME_SHARED_PATH/$bundleName")
                 if (ok) {
+                    drainBoundRemoteLogs()
                     Pair(true, "已装入游戏目录")
                 } else {
                     val detail = queryLastServiceError(service)
-                    Log.e(TAG, "installConvertedBundle returned false for bundle=$bundleName sourceDir=$sourceDir detail=$detail")
+                    drainBoundRemoteLogs()
+                    AppLog.e(TAG, "installConvertedBundle returned false", fields = mapOf("bundle" to bundleName, "sourceDir" to sourceDir, "detail" to detail))
                     Pair(false, if (detail != null) "拷贝到游戏目录失败：$bundleName（$detail）" else "拷贝到游戏目录失败：$bundleName")
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                Log.e(TAG, "Error installing converted bundle $bundleName", e)
+                drainBoundRemoteLogs()
+                AppLog.e(TAG, "Error installing converted bundle $bundleName", e)
                 Pair(false, "出错：${e.message}")
             }
         }

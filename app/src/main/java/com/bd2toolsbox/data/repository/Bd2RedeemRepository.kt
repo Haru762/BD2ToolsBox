@@ -3,6 +3,8 @@ package com.bd2toolsbox.data.repository
 import android.util.Log
 import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
 import com.bd2toolsbox.core.i18n.I18n
+import com.bd2toolsbox.core.log.AppLog
+import com.bd2toolsbox.core.log.LogRedactor
 import com.bd2toolsbox.data.model.AccountRedeemResult
 import com.bd2toolsbox.data.model.BatchRedeemSummary
 import com.bd2toolsbox.data.model.CdkItem
@@ -324,6 +326,19 @@ class Bd2RedeemRepository @Inject constructor(@param:ApplicationContext private 
             resp.body == null -> RedeemOutcome(item.code, false, I18n.tr("官方服务异常（HTTP ${resp.status}），稍后再试", "Official server error (HTTP ${resp.status}). Retry later."))
             else -> parseOutcome(item.code, resp.body)
         }
+        if (!outcome.success && outcome.errorCode != "AlreadyUsed") {
+            AppLog.w(
+                TAG,
+                "Coupon redeem non-success",
+                fields = mapOf(
+                    "user" to LogRedactor.maskNickname(userId),
+                    "code" to item.code,
+                    "httpStatus" to (resp?.status ?: -1),
+                    "errorCode" to (outcome.errorCode ?: "none"),
+                    "rateLimited" to outcome.rateLimited,
+                ),
+            )
+        }
         if (outcome.success) {
             appendHistory(userId, RedeemRecord(item.code, item.reward, System.currentTimeMillis() / 1000, userId))
         }
@@ -436,7 +451,7 @@ class Bd2RedeemRepository @Inject constructor(@param:ApplicationContext private 
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "兑换请求失败: ${e.message}")
+            AppLog.w(TAG, "兑换请求网络异常", e)
             null
         } finally {
             conn?.disconnect()

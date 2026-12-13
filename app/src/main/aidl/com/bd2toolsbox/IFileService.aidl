@@ -28,4 +28,5 @@ interface IFileService {
 
     int processUid();
     boolean canWriteTarget(String destFilePath);
+    String drainDiagnosticLogs();
 }

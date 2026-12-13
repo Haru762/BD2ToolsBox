@@ -31,6 +31,7 @@ import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
 import com.bd2toolsbox.core.fileaccess.SafeArchivePaths
 import com.bd2toolsbox.core.fileaccess.decideBackupGate
+import com.bd2toolsbox.core.log.AppLog
 import com.bd2toolsbox.core.model.ConvertedOverwritePlan
 import com.bd2toolsbox.core.model.HashRenameResult
 import com.bd2toolsbox.core.model.InstalledModRef
@@ -2702,6 +2703,21 @@ class MainViewModel @Inject constructor(
     ) {
         val jobContext = currentCoroutineContext()
         val hashedName = installJob.job.hashedName
+        val trace = "b#${cacheKey.takeLast(5)}|j#${installJob.jobId}|$hashedName"
+        val jobStartMs = System.currentTimeMillis()
+        val modSummary = installJob.job.modsToInstall.joinToString("|") {
+            "${it.name}(var=${it.variantId ?: "-"},dir=${it.isDirectory},dll=${it.hasPcPluginDll})"
+        }.ifEmpty { if (installJob.pcExclusive) "PC_EXCLUSIVE" else "RESTORE_ORIGINAL" }
+        AppLog.i(
+            "ModJob",
+            "Job started",
+            traceId = trace,
+            fields = mapOf(
+                "mods" to modSummary,
+                "astc" to useAstc.value,
+                "quality" to selectedQuality.value,
+            ),
+        )
         var originalDataCache: File? = null
         var repackedDataCache: File? = null
 
@@ -2762,6 +2778,16 @@ class MainViewModel @Inject constructor(
                     if (repacked.length() <= 0L) throw IOException("形态缓存读取为空：$hashedName")
                     jobContext.ensureActive()
                     stageConversionOutput(context, repacked, relativePath)
+                    AppLog.i(
+                        "ModJob",
+                        "Job finished via LRU variant cache",
+                        traceId = trace,
+                        fields = mapOf(
+                            "hashDir" to fastHashDir,
+                            "bytes" to repacked.length(),
+                            "costMs" to (System.currentTimeMillis() - jobStartMs),
+                        ),
+                    )
                     updateJobStatus(installJob.jobId, JobStatus.Finished(relativePath))
                     return
                 }
@@ -2795,6 +2821,17 @@ class MainViewModel @Inject constructor(
                 base.parentFile?.parentFile?.name == hashedName && base.name == "__data" &&
                 base.isFile && base.length() > 0) { "无效的原版资源路径：$basePath" }
             val hash = requireNotNull(hashDir)
+            val baseOrigin = when {
+                reusedBackup -> "VERIFIED_BACKUP"
+                reusedLocal -> "GAME_CLEAN_LOCAL"
+                else -> "OFFICIAL_CDN"
+            }
+            AppLog.i(
+                "ModJob",
+                "Baseline acquired",
+                traceId = trace,
+                fields = mapOf("source" to baseOrigin, "hashDir" to hash, "baseBytes" to base.length()),
+            )
             // The local copy may live on external storage. Preserve only the bundle layout,
             // not its absolute cache location, in the exported target path.
             val relativePath = "$hashedName/$hash/__data"
@@ -2875,13 +2912,27 @@ class MainViewModel @Inject constructor(
                         }
                         jobContext.ensureActive()
                         updateJobStatus(installJob.jobId, JobStatus.Installing("正在重打包资源..."))
-                        modEngine.repackBundle(
-                            base.absolutePath, assets.absolutePath,
-                            repacked.absolutePath, useAstc.value
-                        ) { progress ->
-                            jobContext.ensureActive()
-                            updateJobStatus(installJob.jobId, JobStatus.Installing(progress))
+                        val repackStartMs = System.currentTimeMillis()
+                        val res = AppLog.withTrace(trace) {
+                            modEngine.repackBundle(
+                                base.absolutePath, assets.absolutePath,
+                                repacked.absolutePath, useAstc.value
+                            ) { progress ->
+                                jobContext.ensureActive()
+                                updateJobStatus(installJob.jobId, JobStatus.Installing(progress))
+                            }
                         }
+                        AppLog.i(
+                            "ModJob",
+                            "Python repack returned",
+                            traceId = trace,
+                            fields = mapOf(
+                                "ok" to res.first,
+                                "repackMs" to (System.currentTimeMillis() - repackStartMs),
+                                "outBytes" to (if (repacked.isFile) repacked.length() else -1L),
+                            ),
+                        )
+                        res
                     } finally {
                         runCatching { assets.deleteRecursively() }
                     }
@@ -2896,11 +2947,22 @@ class MainViewModel @Inject constructor(
 
             jobContext.ensureActive()
             stageConversionOutput(context, repacked, relativePath)
+            AppLog.i(
+                "ModJob",
+                "Job staged & completed",
+                traceId = trace,
+                fields = mapOf(
+                    "relativePath" to relativePath,
+                    "outBytes" to repacked.length(),
+                    "totalMs" to (System.currentTimeMillis() - jobStartMs),
+                ),
+            )
             updateJobStatus(installJob.jobId, JobStatus.Finished(relativePath))
         } catch (cancelled: CancellationException) {
+            AppLog.i("ModJob", "Job cancelled by user", traceId = trace, fields = mapOf("elapsedMs" to (System.currentTimeMillis() - jobStartMs)))
             throw cancelled
         } catch (e: Exception) {
-            Log.w("MainViewModel", "转换任务失败：$hashedName", e)
+            AppLog.e("ModJob", "转换任务失败：$hashedName", e, traceId = trace, fields = mapOf("elapsedMs" to (System.currentTimeMillis() - jobStartMs)))
             val fullError = e.message?.takeIf { it.isNotBlank() } ?: "发生未知错误"
             val displayError = summarizeJobErrorHeadline(fullError)
             updateJobStatus(installJob.jobId, JobStatus.Failed(displayMessage = displayError, detailedLog = fullError))

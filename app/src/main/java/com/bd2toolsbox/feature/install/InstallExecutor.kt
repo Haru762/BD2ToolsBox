@@ -1,9 +1,9 @@
 package com.bd2toolsbox.feature.install
 
-import android.util.Log
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
 import com.bd2toolsbox.core.fileaccess.TargetWritePreflight
 import com.bd2toolsbox.core.i18n.I18n
+import com.bd2toolsbox.core.log.AppLog
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.model.OperationId
@@ -43,19 +43,40 @@ class InstallExecutor @Inject constructor(
         restoredTargets: Set<String>
     ): MoveExecutionResult {
         repository.checkSubmitAllowed()?.let {
+            AppLog.w(
+                "InstallExecutor",
+                "Submit blocked before staging",
+                traceId = id.value,
+                fields = mapOf("kind" to it.kind, "reason" to it.message),
+            )
             return MoveExecutionResult(ConvertedSubmitResult(false, it, it.message, repository.submitBlockRequiresRecovery(it)))
         }
+        AppLog.i(
+            "InstallExecutor",
+            "Starting move commit",
+            traceId = id.value,
+            fields = mapOf("targets" to targets.size, "restores" to restoredTargets.size),
+        )
         val notices = mutableListOf<LedgerNotice>()
         val connection = access.acquire()
         try {
             val prepared = MoveInstallStaging(stagingRoot).prepare(shared, targets)
             try {
                 prepared.verifyUnchanged()?.let {
+                    AppLog.e("InstallExecutor", "Staged source drifted before commit", traceId = id.value, fields = mapOf("error" to it.message))
                     return MoveExecutionResult(ConvertedSubmitResult(false, it, it.message, false))
                 }
                 val (writableTargets, skippedUnwritableTargets) = if (access is TargetWritePreflight) {
                     prepared.targets.partition { access.canWriteGameBundleTarget(it.bundleName, it.hashDir) }
                 } else prepared.targets to emptyList()
+                if (skippedUnwritableTargets.isNotEmpty()) {
+                    AppLog.w(
+                        "InstallExecutor",
+                        "Preflight skipped unwritable targets",
+                        traceId = id.value,
+                        fields = mapOf("skipped" to skippedUnwritableTargets.joinToString("|") { "${it.bundleName}/${it.hashDir}" }),
+                    )
+                }
                 if (writableTargets.isEmpty()) {
                     val first = skippedUnwritableTargets.first()
                     val label = first.recoveryFacts?.ledgerUpserts?.firstOrNull()?.modName
@@ -80,6 +101,17 @@ class InstallExecutor @Inject constructor(
                     },
                     commitLedger = { recordSuccessfulInstall(writableTargets, restoredTargets, notices) }
                 )
+                AppLog.i(
+                    "InstallExecutor",
+                    "Move commit finished",
+                    traceId = id.value,
+                    fields = mapOf(
+                        "ok" to submitted.completedSuccessfully,
+                        "writable" to writableTargets.size,
+                        "skipped" to skippedUnwritableTargets.size,
+                        "error" to (submitted.error?.message ?: "none"),
+                    ),
+                )
                 val result = if (submitted.completedSuccessfully) {
                     val warnings = prepared.cleanupSources(writableTargets.map { it.bundleName }.toSet())
                     val message = buildString {
@@ -102,7 +134,7 @@ class InstallExecutor @Inject constructor(
                 return MoveExecutionResult(result, notices.toList())
             } finally {
                 try { prepared.close() } catch (cleanup: Exception) {
-                    Log.w("InstallExecutor", "本次暂存清理失败，保留以便检查", cleanup)
+                    AppLog.w("InstallExecutor", "本次暂存清理失败，保留以便检查", cleanup, traceId = id.value)
                 }
             }
         } finally {

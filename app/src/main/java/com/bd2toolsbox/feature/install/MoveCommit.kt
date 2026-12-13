@@ -1,5 +1,6 @@
 package com.bd2toolsbox.feature.install
 
+import com.bd2toolsbox.core.log.AppLog
 import com.bd2toolsbox.core.storage.JournalTarget
 import com.bd2toolsbox.data.repository.ConvertedSubmitResult
 
@@ -69,14 +70,7 @@ class DirectMoveCommitHost(
             // 取消不是失败：如实向上传，别把它变成一条「装入失败」的用户提示
             throw cancelled
         } catch (e: Exception) {
-            // [MoveCommitHost.execute] 的契约是「要么 submission 非空，要么 failure 非空」。
-            // `InstallExecutor.move` 对**提交前**的校验失败（源文件已改变、目标路径无效、
-            // 没有可提交目标等）是抛 `IOException` 的，不接就会让本实现直接违约 ——
-            // `InstallService` 那边一直是接住的，这里此前没有。T56 端到端验收发现。
-            //
-            // 这里**不写日志**：feature 层不许依赖 `android.util.Log`（架构规则 R4）。
-            // 失败原因已经进 [MoveCommitResult.failure]，生产路径上的 `InstallService`
-            // 也会自己记一笔，不会丢。
+            AppLog.e("DirectMoveCommitHost", "Move commit failed before completion", e, traceId = request.id)
             MoveCommitResult(request.id, null, emptyList(), e.message ?: e.javaClass.simpleName)
         }
     }
