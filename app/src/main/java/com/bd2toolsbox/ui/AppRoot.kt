@@ -137,6 +137,8 @@ import com.bd2toolsbox.utils.SafManager
 class AppSystemHandoffs(
     /** 拉起系统安装器装已下载的更新包（要 Activity 的 startActivity 与授权页）。 */
     val installUpdateApk: () -> Unit,
+    /** 将已校验的更新包另存到系统公共 Download 目录（OEM 安装器受限时的兜底）。 */
+    val exportUpdateApk: () -> Unit = {},
     /** 重查 Shizuku 并给即时反馈（要 Toast 与 Shizuku 静态门面）。 */
     val recheckShizuku: () -> Unit,
 )
@@ -713,14 +715,15 @@ fun AppRoot(
                 // 检查更新：只在「设置 → 高级」里手动点，结果落在这一个弹窗上。
                 // 「去下载」跳系统浏览器到 release 页，App 自己不下载不安装。
                 val latestRelease by updateViewModel.latestRelease.collectAsStateWithLifecycle()
+                val updateDownloadProgress by updateViewModel.downloadProgress.collectAsStateWithLifecycle()
                 UpdateDialog(
                     release = latestRelease,
+                    downloadProgress = updateDownloadProgress,
                     onDownload = { release ->
-                        // 应用内下载：架构按本机自动选，进度看通知栏，
-                        // 完成后由下载广播接回并弹「安装」框
+                        // 应用进程内流式直下：实时展示进度条，完成后自动切到「安装」框
                         updateViewModel.downloadUpdate(release)
-                        updateViewModel.dismissUpdate()
                     },
+                    onCancelDownload = { updateViewModel.cancelUpdateDownload() },
                     onIgnore = { version -> updateViewModel.ignoreUpdateVersion(version) },
                     onDismiss = { updateViewModel.dismissUpdate() }
                 )
@@ -738,6 +741,7 @@ fun AppRoot(
                 UpdateReadyDialog(
                     apkName = updateApkReady,
                     onInstall = { handoffs.installUpdateApk() },
+                    onExportToDownloads = { handoffs.exportUpdateApk() },
                     onDismiss = { updateViewModel.dismissUpdateReady() }
                 )
 
@@ -836,6 +840,7 @@ fun AppRoot(
                 )
 
                 val showInstallDialog by viewModel.showInstallDialog.collectAsStateWithLifecycle()
+                val canCancelInstallBatch by viewModel.canCancelInstallBatch.collectAsStateWithLifecycle()
 
                 if (showInstallDialog && !showTaskCenter) {
                     ParallelInstallDialog(
@@ -845,7 +850,9 @@ fun AppRoot(
                         onMoveToGame = { viewModel.moveFilesToGame() },
                         onRecheckShizuku = { handoffs.recheckShizuku() },
                         onDismiss = { viewModel.closeInstallDialog() },
-                        onHideToBackground = { viewModel.hideInstallDialog() }
+                        onHideToBackground = { viewModel.hideInstallDialog() },
+                        canCancel = canCancelInstallBatch,
+                        onCancel = { viewModel.cancelInstallBatch() }
                     )
                 }
 
@@ -977,7 +984,9 @@ fun AppRoot(
                         onConfirmBundleScan = viewModel::confirmBundleScan,
                         onDismissBundleScan = viewModel::dismissBundleScan,
                         onCancelPrepack = viewModel::cancelPrepack,
-                        onDismissPreview = viewModel::dismissPreviewState
+                        onDismissPreview = viewModel::dismissPreviewState,
+                        canCancelInstall = canCancelInstallBatch,
+                        onCancelInstall = viewModel::cancelInstallBatch
                     )
                 }
             }

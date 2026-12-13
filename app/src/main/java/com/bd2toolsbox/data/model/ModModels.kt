@@ -335,7 +335,9 @@ data class ModInfo(
     /** 包内代表性预览图或主贴图相对路径（用于缩略图提取与图像对比）。 */
     val variantPreviewEntry: String? = null,
     /** 可选：装入重打包时烘焙进 `default` 的 Spine Skin 名称。 */
-    val bakedSpineSkin: String? = null
+    val bakedSpineSkin: String? = null,
+    /** 是否同时检测到 PC 端 BepInEx 代码插件（.dll）—— 骨骼贴图可重打包，但 DLL 交互控件仅限 PC。 */
+    val hasPcPluginDll: Boolean = false
 )
 
 @Serializable
@@ -362,7 +364,8 @@ data class ModCacheInfo(
     val variantGroupKey: String? = null,
     val variantEntryPaths: List<String> = emptyList(),
     val variantOrigin: String? = null,
-    val variantPreviewEntry: String? = null
+    val variantPreviewEntry: String? = null,
+    val hasPcPluginDll: Boolean = false
 )
 
 data class CharacterInfo(val character: String, val costume: String, val type: String, val hashedName: String)
@@ -388,7 +391,8 @@ data class ModDetails(
     /** .modfile 产生的目标名只用于解析，不能作为实际存在的文件展示。 */
     val resolverFileNames: List<String> = fileNames,
     /** 当单包内识别出 >= 2 个多形态分支时非空。 */
-    val variants: List<ModVariantCandidate> = emptyList()
+    val variants: List<ModVariantCandidate> = emptyList(),
+    val hasPcPluginDll: Boolean = false
 )
 
 data class RepackJob(val hashedName: String, val modsToInstall: List<ModInfo>)
@@ -412,7 +416,11 @@ sealed class JobStatus {
     data class Downloading(val progressMessage: String = "等待中...") : JobStatus()
     data class Installing(val progressMessage: String = "正在初始化...") : JobStatus()
     data class Finished(val relativePath: String) : JobStatus()
-    data class Failed(val displayMessage: String, val detailedLog: String) : JobStatus()
+    data class Failed(
+        val displayMessage: String,
+        val detailedLog: String,
+        val cancelled: Boolean = false
+    ) : JobStatus()
 }
 
 data class InstallJob(
@@ -463,6 +471,7 @@ data class FinalInstallResult(
     val command: String?,
     val elapsedTimeMs: Long = 0L,
     val failedJobDetails: List<FailedJobInfo> = emptyList(),
+    val cancelledJobs: Int = 0,
     /**
      * **本次任务里没做成的备份**（T07 二轮整改，裁定 3 附加）。
      *

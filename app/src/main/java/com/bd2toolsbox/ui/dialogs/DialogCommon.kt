@@ -3,6 +3,9 @@ package com.bd2toolsbox.ui.dialogs
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -24,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -339,8 +343,8 @@ internal fun MoveToGameSection(
                         if (failure == null) {
                             Text(
                                 tr(
-                                    "转换产物已保存到 Download/Shared，连接后即可继续，无需重新转换。",
-                                    "Converted bundles saved to Download/Shared. Connect Shizuku to continue without reconverting."
+                                    "转换产物已保存至应用暂存目录，连接 Shizuku 后即可直接装入，无需重新转换。",
+                                    "Converted bundles are staged in the app directory. Connect Shizuku to install directly without reconverting."
                                 ),
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -433,48 +437,134 @@ internal fun ManualInstallDetails(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val interactionSource = remember { MutableInteractionSource() }
 
-    GlassSurface(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        shape = moveCardShape,
-        color = colors.surface,
-        contentColor = colors.onSurface
+        horizontalAlignment = Alignment.Start
     ) {
-        Column {
-            TextButton(
-                onClick = { expanded = !expanded },
-                modifier = Modifier.fillMaxWidth().bouncyPress(interactionSource, pressedScale = 0.95f),
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(role = androidx.compose.ui.semantics.Role.Button) { expanded = !expanded }
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (expanded) {
+                    tr("收起手动装入说明", "Hide manual install")
+                } else {
+                    tr("手动装入（Root）", "Manual install (Root)")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant.copy(alpha = 0.56f)
+            )
+            Icon(
+                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant.copy(alpha = 0.50f),
+                modifier = Modifier.size(14.dp)
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(6.dp))
+            GlassSurface(
+                modifier = Modifier.fillMaxWidth(),
                 shape = moveCardShape,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                interactionSource = interactionSource
+                color = colors.surface,
+                contentColor = colors.onSurface
             ) {
-                Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(tr("手动装入方法（需 root）", "Manual Install (Root Required)"), modifier = Modifier.weight(1f))
-                Icon(
-                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            if (expanded) {
+                val isDark = colors.surface.luminance() < 0.5f
+                val warnInk = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
                 Column(
-                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(manualCommandShape)
+                            .background(Color(0xFFF59E0B).copy(alpha = if (isDark) 0.12f else 0.10f), manualCommandShape)
+                            .border(0.8.dp, warnInk.copy(alpha = 0.35f), manualCommandShape)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = warnInk,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = tr("操作风险与免责声明", "Risk Warning & Disclaimer"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = warnInk
+                            )
+                        }
+                        Text(
+                            text = tr(
+                                "手动覆盖游戏目录属于高风险操作，将绕过本工具的完整性校验与自动备份保护。请确认您熟悉 Root 文件管理或终端操作后再行尝试，切勿盲目执行；因手动操作不当引发的游戏异常、崩溃或数据损坏均由操作者自行承担，与本工具箱无关。",
+                                "Manually overwriting game files bypasses built-in integrity checks and automatic backup protection. Proceed only if you are experienced with root file operations; BD2 ToolsBox assumes no responsibility for game crashes, malfunctions, or data corruption resulting from manual modifications."
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
                     Text(
                         tr(
-                            "把 Download/Shared 里的内容合并到游戏目录：\n" +
-                                "Android/data/com.neowizgames.game.browndust2/files/UnityCache/Shared/\n\n" +
-                                "可用 MT 管理器等 root 文件管理器操作，或在 root shell 中执行：",
-                            "Merge files from Download/Shared into the game directory:\n" +
-                                "Android/data/com.neowizgames.game.browndust2/files/UnityCache/Shared/\n\n" +
-                                "Use a root file manager, or execute in a root shell:"
+                            "使用 MT 管理器等 Root 文件管理器将源目录内容合并覆盖至目标目录，或在 Root 终端中执行下方命令：",
+                            "Merge files from the source directory into the target directory with a root file manager, or run the command below in a root shell:"
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
+                    GlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = manualCommandShape,
+                        color = colors.surfaceContainerLow,
+                        contentColor = colors.onSurface
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    tr("暂存源目录", "Staging Source"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primary
+                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = "Android/data/com.bd2toolsbox/files/staged_shared/",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    tr("游戏目标目录", "Game Target"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.tertiary
+                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = "Android/data/com.neowizgames.game.browndust2/files/UnityCache/Shared/",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
                     GlassSurface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = manualCommandShape,
@@ -488,8 +578,8 @@ internal fun ManualInstallDetails(
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                                     .horizontalScroll(rememberScrollState())
-                                    .padding(12.dp)
                             )
                         }
                     }

@@ -438,7 +438,9 @@ fun ParallelInstallDialog(
     onMoveToGame: () -> Unit,
     onRecheckShizuku: () -> Unit,
     onDismiss: () -> Unit,
-    onHideToBackground: () -> Unit = onDismiss
+    onHideToBackground: () -> Unit = onDismiss,
+    canCancel: Boolean = false,
+    onCancel: (() -> Unit)? = null
 ) {
     GlassAlertDialog(
         onDismissRequest = { if (finalResult != null) onDismiss() else onHideToBackground() },
@@ -452,6 +454,10 @@ fun ParallelInstallDialog(
             Text(
                 when {
                     finalResult == null -> tr("正在处理", "Processing")
+                    finalResult.successfulJobs == 0 && finalResult.failedJobs == 0 && finalResult.cancelledJobs > 0 ->
+                        tr("任务已终止", "Task Stopped")
+                    finalResult.successfulJobs == 0 && finalResult.failedJobs > 0 ->
+                        tr("转换未完成", "Conversion Failed")
                     installJobs.size <= 1 -> tr("装入完成", "Install Complete")
                     else -> tr("批量转换完成", "Batch Conversion Complete")
                 },
@@ -462,8 +468,9 @@ fun ParallelInstallDialog(
         text = {
             if (finalResult == null) {
                 val successfulJobs = installJobs.count { it.status is JobStatus.Finished }
-                val failedJobs = installJobs.count { it.status is JobStatus.Failed }
-                val remaining = installJobs.size - successfulJobs - failedJobs
+                val cancelledJobs = installJobs.count { (it.status as? JobStatus.Failed)?.cancelled == true }
+                val failedJobs = installJobs.count { (it.status as? JobStatus.Failed)?.cancelled == false }
+                val remaining = installJobs.size - successfulJobs - failedJobs - cancelledJobs
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -471,6 +478,7 @@ fun ParallelInstallDialog(
                     InstallOutcomeChips(
                         successfulJobs = successfulJobs,
                         failedJobs = failedJobs,
+                        cancelledJobs = cancelledJobs,
                         extraLabel = tr("待完成 $remaining 个", "$remaining Pending")
                     )
                     LazyColumn(
@@ -500,13 +508,21 @@ fun ParallelInstallDialog(
                     } else {
                         null
                     }
-                    val resultSummary = tr(
-                        "结果：成功 ${finalResult.successfulJobs} 个，失败 ${finalResult.failedJobs} 个。",
-                        "Result: ${finalResult.successfulJobs} succeeded, ${finalResult.failedJobs} failed."
-                    )
+                    val resultSummary = if (finalResult.cancelledJobs > 0 && finalResult.failedJobs == 0) {
+                        tr(
+                            "结果：成功 ${finalResult.successfulJobs} 个，已终止 ${finalResult.cancelledJobs} 个。",
+                            "Result: ${finalResult.successfulJobs} succeeded, ${finalResult.cancelledJobs} stopped."
+                        )
+                    } else {
+                        tr(
+                            "结果：成功 ${finalResult.successfulJobs} 个，失败 ${finalResult.failedJobs} 个。",
+                            "Result: ${finalResult.successfulJobs} succeeded, ${finalResult.failedJobs} failed."
+                        )
+                    }
                     InstallOutcomeChips(
                         successfulJobs = finalResult.successfulJobs,
                         failedJobs = finalResult.failedJobs,
+                        cancelledJobs = finalResult.cancelledJobs,
                         extraLabel = elapsedLabel,
                         modifier = Modifier.clearAndSetSemantics {
                             text = AnnotatedString(
@@ -523,7 +539,7 @@ fun ParallelInstallDialog(
                                 anyInstalled = finalResult.successfulJobs > 0
                             )
                         }
-                    } else {
+                    } else if (finalResult.successfulJobs > 0 || moveState !is MoveState.Idle) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally
@@ -537,6 +553,8 @@ fun ParallelInstallDialog(
                                 showLaunchGameOnSuccess = true
                             )
                         }
+                    } else if (finalResult.cancelledJobs > 0 && finalResult.failedJobs == 0) {
+                        CancelledBatchNotice()
                     }
                     if (finalResult.failedJobDetails.isNotEmpty()) {
                         FailedJobList(finalResult.failedJobDetails)
@@ -552,9 +570,16 @@ fun ParallelInstallDialog(
             if (finalResult != null) {
                 GlassPrimaryButton(onClick = onDismiss) { Text(tr("确定", "OK")) }
             } else {
-                GlassSecondaryButton(onClick = onHideToBackground) { Text(tr("后台运行", "Run in Background")) }
+                GlassPrimaryButton(onClick = onHideToBackground) { Text(tr("后台运行", "Run in Background")) }
             }
-        }
+        },
+        dismissButton = if (finalResult == null && canCancel && onCancel != null) {
+            {
+                GlassSecondaryButton(onClick = onCancel) {
+                    Text(tr("终止任务", "Stop Task"), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        } else null
     )
 }
 
@@ -564,7 +589,8 @@ internal fun InstallOutcomeChips(
     successfulJobs: Int,
     failedJobs: Int,
     extraLabel: String?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cancelledJobs: Int = 0
 ) {
     val colors = MaterialTheme.colorScheme
     FlowRow(
@@ -577,15 +603,55 @@ internal fun InstallOutcomeChips(
             tint = colors.tertiaryContainer,
             contentColor = colors.onTertiaryContainer
         )
-        InstallStatChip(
-            label = tr("失败 $failedJobs 个", "$failedJobs Failed"),
-            tint = if (failedJobs > 0) colors.errorContainer else Color.Unspecified,
-            contentColor = if (failedJobs > 0) colors.onErrorContainer else colors.onSurfaceVariant
-        )
+        if (failedJobs > 0 || cancelledJobs == 0) {
+            InstallStatChip(
+                label = tr("失败 $failedJobs 个", "$failedJobs Failed"),
+                tint = if (failedJobs > 0) colors.errorContainer else Color.Unspecified,
+                contentColor = if (failedJobs > 0) colors.onErrorContainer else colors.onSurfaceVariant
+            )
+        }
+        if (cancelledJobs > 0) {
+            InstallStatChip(
+                label = tr("已终止 $cancelledJobs 个", "$cancelledJobs Stopped"),
+                tint = colors.surfaceContainerHigh,
+                contentColor = colors.onSurfaceVariant
+            )
+        }
         if (extraLabel != null) {
             InstallStatChip(
                 label = extraLabel,
                 contentColor = colors.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CancelledBatchNotice() {
+    val colors = MaterialTheme.colorScheme
+    GlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = dialogPanelContainerColor(colors.surfaceContainerHigh),
+        contentColor = colors.onSurfaceVariant
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.RemoveCircleOutline,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = colors.onSurfaceVariant
+            )
+            Text(
+                text = tr("任务已终止，游戏目录未做任何改动。", "Task stopped. Game directory was not modified."),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
             )
         }
     }

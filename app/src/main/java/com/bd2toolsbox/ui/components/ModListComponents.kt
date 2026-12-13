@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -80,13 +81,13 @@ fun InstallJobRow(installJob: InstallJob, trailing: (@Composable () -> Unit)? = 
         is JobStatus.Downloading -> Icons.Default.Download to trRuntime(status.progressMessage)
         is JobStatus.Installing -> Icons.Default.Build to trRuntime(status.progressMessage)
         is JobStatus.Finished -> Icons.Default.CheckCircle to tr("转换成功！", "Converted")
-        is JobStatus.Failed -> Icons.Default.Error to trRuntime(status.displayMessage)
+        is JobStatus.Failed -> (if (status.cancelled) Icons.Default.RemoveCircleOutline else Icons.Default.Error) to trRuntime(status.displayMessage)
     }
     val statusTint = when (status) {
         is JobStatus.Pending -> colors.onSurfaceVariant
         is JobStatus.Downloading, is JobStatus.Installing -> colors.primary
         is JobStatus.Finished -> colors.tertiary
-        is JobStatus.Failed -> colors.error
+        is JobStatus.Failed -> if (status.cancelled) colors.onSurfaceVariant else colors.error
     }
     LiquidGlassCard(
         modifier = Modifier
@@ -122,7 +123,9 @@ fun InstallJobRow(installJob: InstallJob, trailing: (@Composable () -> Unit)? = 
                         "Bundle ${installJob.job.hashedName.take(10)}… · $progressMessage"
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis
                 )
                 if (status is JobStatus.Downloading || status is JobStatus.Installing) {
                     LinearProgressIndicator(

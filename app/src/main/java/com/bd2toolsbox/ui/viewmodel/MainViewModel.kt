@@ -214,18 +214,17 @@ class MainViewModel @Inject constructor(
         /**
          * 无 Shizuku 时的手动装入命令（需要 root shell）。
          *
-         * 必须是「合并」语义而不是 `mv`：游戏跑过一次就会在 UnityCache 下生成
-         * 非空的 Shared 目录，此时 `mv src/Shared dst/` 会因目标已存在而直接失败
-         * （`Directory not empty`），一个文件都不会被装入。`cp -rf src/. dst/`
-         * 才是把内容逐个合并进去。
+         * 转换产物统一暂存于应用专属外置目录 `Android/data/com.bd2toolsbox/files/staged_shared/`
+         * （无 Shizuku 时亦会同步导出至 `Download/Shared`）。使用 `cp -rf src/. dst/` 合并覆盖，
+         * 完成后一并清理暂存目录与可能残留的 `Download/Shared`。
          */
         /** 系统拒绝启动前台服务时给用户的话（T15）。任务没开跑，所以只需让用户回到前台重试。 */
         const val FGS_REFUSED_MESSAGE = "系统不允许在后台启动任务，请回到应用界面后重试"
 
         const val MANUAL_INSTALL_COMMAND =
-            "cp -rf /storage/emulated/0/Download/Shared/. " +
+            "cp -rf /storage/emulated/0/Android/data/com.bd2toolsbox/files/staged_shared/. " +
             "/storage/emulated/0/Android/data/com.neowizgames.game.browndust2/files/UnityCache/Shared/ " +
-            "&& rm -rf /storage/emulated/0/Download/Shared"
+            "&& rm -rf /storage/emulated/0/Android/data/com.bd2toolsbox/files/staged_shared /storage/emulated/0/Download/Shared"
 
         /** UnityFS bundle 文件头的魔数（"UnityFS" + 结尾 NUL，共 8 字节），产物 __data 的损坏判定用。
          *  用字节字面量而不是字符串：源码字符串里的裸 NUL 既看不见也容易被编辑工具吞掉。 */
@@ -614,6 +613,13 @@ class MainViewModel @Inject constructor(
 
     private val _isConversionQueueOpen = MutableStateFlow(false)
     val isConversionQueueOpen: StateFlow<Boolean> = _isConversionQueueOpen.asStateFlow()
+
+    /** 当前转换/下载阶段是否允许安全终止（进入最终游戏目录原子写入临界区前为 true）。 */
+    private val _canCancelInstallBatch = MutableStateFlow(false)
+    val canCancelInstallBatch: StateFlow<Boolean> = _canCancelInstallBatch.asStateFlow()
+    private val userCancelledInstallBatch = AtomicBoolean(false)
+    @Volatile
+    private var activeInstallBatchJob: Job? = null
 
     private val repackQueueLock = Any()
     private var activeRepackSession: LiveRepackSession? = null
@@ -2472,6 +2478,7 @@ class MainViewModel @Inject constructor(
             return
         }
         if (!tryAcquireBundleWrite(context)) return
+        userCancelledInstallBatch.set(false)
         val session = synchronized(repackQueueLock) {
             val live = if (allowLiveAppend) LiveRepackSession(jobs) else null
             showInstallBatch(jobs, showModal)
@@ -2479,12 +2486,14 @@ class MainViewModel @Inject constructor(
             _isConversionQueueOpen.value = live != null
             live
         }
-        installScope.launch(Dispatchers.Main.immediate) {
+        _canCancelInstallBatch.value = true
+        val batchJob = installScope.launch(Dispatchers.Main.immediate) {
             val svcCtx = appContext
             var foreground = false
             var installConnectionToken: Any? = null
             try {
                 if (!InstallService.start(svcCtx, _installJobs.value.size)) {
+                    _canCancelInstallBatch.value = false
                     closeRepackSession(session)
                     failAllJobsForRefusedForegroundService()
                     summarizeResults()
@@ -2520,6 +2529,8 @@ class MainViewModel @Inject constructor(
                         }
                     }
                 }
+                // Conversion phase finished; disable cancellation before entering atomic game commit.
+                _canCancelInstallBatch.value = false
                 summarizeResults()
                 // Keep the original FGS alive through SHA calculation and the service commit.
                 if (_finalInstallResult.value?.successfulJobs?.let { it > 0 } == true &&
@@ -2527,25 +2538,49 @@ class MainViewModel @Inject constructor(
                     submitMoveToGame()
                 }
             } catch (cancelled: CancellationException) {
+                _canCancelInstallBatch.value = false
                 closeRepackSession(session)
-                failUnfinishedJobs("转换已取消")
+                failUnfinishedJobs("转换已取消", cancelled = true)
+                if (userCancelledInstallBatch.get()) {
+                    summarizeResults()
+                    return@launch
+                }
                 throw cancelled
             } catch (failure: Exception) {
+                _canCancelInstallBatch.value = false
                 closeRepackSession(session)
                 Log.e("MainViewModel", "转换失败", failure)
                 failUnfinishedJobs(failure.message ?: "转换失败")
                 summarizeResults()
             } finally {
+                _canCancelInstallBatch.value = false
                 closeRepackSession(session)
                 if (foreground) InstallService.stop(svcCtx)
                 installConnectionToken?.let(ShizukuManager::releaseConnection)
                 notifyBackgroundRepackResult(svcCtx)
             }
-        }.invokeOnCompletion {
+        }
+        activeInstallBatchJob = batchJob
+        batchJob.invokeOnCompletion {
             // A scope cancelled before launch starts never enters the coroutine's finally.
+            _canCancelInstallBatch.value = false
+            if (activeInstallBatchJob === batchJob) activeInstallBatchJob = null
             closeRepackSession(session)
             bundleWriteActive.set(false)
         }
+    }
+
+    /**
+     * 安全终止当前正在进行的转换/下载批次（仅在写入游戏目录前生效，绝不产生半截游戏文件）。
+     */
+    fun cancelInstallBatch() {
+        if (!_canCancelInstallBatch.value) return
+        userCancelledInstallBatch.set(true)
+        _canCancelInstallBatch.value = false
+        closeRepackSession(activeRepackSession)
+        failUnfinishedJobs("转换已取消", cancelled = true)
+        summarizeResults()
+        activeInstallBatchJob?.cancel(CancellationException("转换已取消"))
     }
 
     private fun ensureRepackWorkersLocked(session: LiveRepackSession) {
@@ -2742,7 +2777,10 @@ class MainViewModel @Inject constructor(
                     updateJobStatus(installJob.jobId, JobStatus.Downloading("开始下载..."))
                     val (ok, result) = modEngine.downloadBundle(
                         hashedName, selectedQuality.value, context.cacheDir.absolutePath, cacheKey
-                    ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Downloading(progress)) }
+                    ) { progress ->
+                        jobContext.ensureActive()
+                        updateJobStatus(installJob.jobId, JobStatus.Downloading(progress))
+                    }
                     if (!ok) throw IOException("官方原版基底下载失败：$result")
                     result
                 }
@@ -2813,7 +2851,10 @@ class MainViewModel @Inject constructor(
                     modEngine.applyPcExclusiveBundle(
                         base.absolutePath,
                         repacked.absolutePath,
-                    ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Installing(progress)) }
+                    ) { progress ->
+                        jobContext.ensureActive()
+                        updateJobStatus(installJob.jobId, JobStatus.Installing(progress))
+                    }
                 }
                 if (!ok) throw Exception("PC 独占资源转换失败: $message")
                 if (message == "NOOP") {
@@ -2837,7 +2878,10 @@ class MainViewModel @Inject constructor(
                         modEngine.repackBundle(
                             base.absolutePath, assets.absolutePath,
                             repacked.absolutePath, useAstc.value
-                        ) { progress -> updateJobStatus(installJob.jobId, JobStatus.Installing(progress)) }
+                        ) { progress ->
+                            jobContext.ensureActive()
+                            updateJobStatus(installJob.jobId, JobStatus.Installing(progress))
+                        }
                     } finally {
                         runCatching { assets.deleteRecursively() }
                     }
@@ -4161,20 +4205,23 @@ class MainViewModel @Inject constructor(
     private fun summarizeResults() {
         val jobs = _installJobs.value
         val successful = jobs.filter { it.status is JobStatus.Finished }
-        val failed = jobs.filter { it.status is JobStatus.Failed }
+        val allFailed = jobs.filter { it.status is JobStatus.Failed }
+        val cancelled = allFailed.filter { (it.status as JobStatus.Failed).cancelled }
+        val realFailed = allFailed.filterNot { (it.status as JobStatus.Failed).cancelled }
 
         _finalInstallResult.value = FinalInstallResult(
             successfulJobs = successful.size,
-            failedJobs = failed.size,
+            failedJobs = realFailed.size,
             command = if (successful.isNotEmpty()) MANUAL_INSTALL_COMMAND else null,
             elapsedTimeMs = System.currentTimeMillis() - batchStartTimeMs,
-            failedJobDetails = failed.map {
+            failedJobDetails = realFailed.map {
                 FailedJobInfo(
                     hashedName = it.job.hashedName,
                     error = (it.status as JobStatus.Failed).detailedLog,
                     displayLabel = it.readableTitle()
                 )
             },
+            cancelledJobs = cancelled.size,
             // 备份失败的单独一节（T07 整改裁定 3 附加）：不改变 success/failed 计数，
             // 只告诉用户「这些 bundle 没做成备份，卸载时要重新下载」。
             unfinishedBackups = unfinishedBackupsSnapshot(),
@@ -4187,10 +4234,15 @@ class MainViewModel @Inject constructor(
     private fun failAllJobsForRefusedForegroundService() =
         failUnfinishedJobs(FGS_REFUSED_MESSAGE, notifyService = false)
 
-    private fun failUnfinishedJobs(message: String, targetUnchanged: Boolean = true, notifyService: Boolean = true) {
+    private fun failUnfinishedJobs(
+        message: String,
+        targetUnchanged: Boolean = true,
+        notifyService: Boolean = true,
+        cancelled: Boolean = false
+    ) {
         val detail = if (targetUnchanged) "$message；目标未改动" else message
         _installJobs.value.forEach {
-            updateJobStatus(it.jobId, JobStatus.Failed(message, detail), notifyService)
+            updateJobStatus(it.jobId, JobStatus.Failed(message, detail, cancelled = cancelled), notifyService)
         }
     }
 

@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.Badge
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,6 +69,7 @@ data class TaskCenterSummary(
     val installRunning: Int,
     val installPending: Int,
     val installFailed: Int,
+    val installCancelled: Int,
     val isMoving: Boolean,
     val installActive: Boolean,
     val awaitingManualMove: Boolean,
@@ -106,7 +108,8 @@ fun rememberTaskCenterSummary(
         val installDone = installJobs.count { it.status is JobStatus.Finished || it.status is JobStatus.Failed }
         val installRunning = installJobs.count { it.status is JobStatus.Downloading || it.status is JobStatus.Installing }
         val installPending = installJobs.count { it.status is JobStatus.Pending }
-        val installFailed = installJobs.count { it.status is JobStatus.Failed }
+        val installCancelled = installJobs.count { (it.status as? JobStatus.Failed)?.cancelled == true }
+        val installFailed = installJobs.count { (it.status as? JobStatus.Failed)?.cancelled == false }
         val isMoving = moveState is MoveState.Moving
         val installActive = (installTotal > 0 && finalResult == null) || isMoving
         val awaitingManualMove = finalResult != null && !finalResult.alreadyInGame &&
@@ -146,11 +149,12 @@ fun rememberTaskCenterSummary(
             awaitingManualMove || uninstallPendingMove -> if (isEn) "Ready to Install" else "待装入游戏"
             scanConfirm -> if (isEn) "Index Required" else "索引待确认"
             needsAttention -> if (isEn) "Needs Attention" else "有任务待处理"
+            installCancelled > 0 && installDone == installCancelled -> if (isEn) "Task Stopped" else "任务已终止"
             hasCompletedHistory -> if (isEn) "Tasks Completed" else "任务已完成"
             else -> if (isEn) "Task Center" else "后台任务"
         }
         TaskCenterSummary(
-            installTotal, installDone, installRunning, installPending, installFailed,
+            installTotal, installDone, installRunning, installPending, installFailed, installCancelled,
             isMoving, installActive, awaitingManualMove, uninstallActive, uninstallPendingMove,
             scanActive, scanConfirm, prepackActive, modScanActive, previewActive,
             isRunning, needsAttention, hasCompletedHistory, badgeText, shortStatus
@@ -278,7 +282,9 @@ fun TaskCenterSheet(
     onConfirmBundleScan: () -> Unit,
     onDismissBundleScan: () -> Unit,
     onCancelPrepack: () -> Unit,
-    onDismissPreview: () -> Unit
+    onDismissPreview: () -> Unit,
+    canCancelInstall: Boolean = false,
+    onCancelInstall: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
     val showInstall = installJobs.isNotEmpty() || finalResult != null || moveState !is MoveState.Idle
@@ -359,10 +365,27 @@ fun TaskCenterSheet(
 
                     if (showInstall) {
                         val isEn = isEnUi()
-                        TaskCenterSection(tr("Mod 转换与装入队列", "Conversion & Install Queue"), Icons.AutoMirrored.Filled.PlaylistAddCheck) {
+                        TaskCenterSection(
+                            title = tr("Mod 转换与装入队列", "Conversion & Install Queue"),
+                            icon = Icons.AutoMirrored.Filled.PlaylistAddCheck,
+                            trailing = if (finalResult == null && canCancelInstall && onCancelInstall != null) {
+                                {
+                                    LiquidGlassPill(
+                                        onClick = onCancelInstall,
+                                        tint = colors.errorContainer.copy(alpha = 0.45f),
+                                        contentColor = colors.error,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Text(tr("终止任务", "Stop Task"), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            } else null
+                        ) {
                             InstallOutcomeChips(
-                                successfulJobs = finalResult?.successfulJobs ?: (summary.installDone - summary.installFailed),
+                                successfulJobs = finalResult?.successfulJobs ?: (summary.installDone - summary.installFailed - summary.installCancelled),
                                 failedJobs = finalResult?.failedJobs ?: summary.installFailed,
+                                cancelledJobs = finalResult?.cancelledJobs ?: summary.installCancelled,
                                 extraLabel = if (finalResult != null && finalResult.elapsedTimeMs > 0) {
                                     if (isEn) String.format(Locale.US, "%.1f s", finalResult.elapsedTimeMs / 1000.0)
                                     else String.format(Locale.US, "耗时 %.1f 秒", finalResult.elapsedTimeMs / 1000.0)
@@ -379,7 +402,7 @@ fun TaskCenterSheet(
                                             anyInstalled = finalResult.successfulJobs > 0
                                         )
                                     }
-                                } else {
+                                } else if (finalResult.successfulJobs > 0 || moveState !is MoveState.Idle) {
                                     MoveToGameSection(
                                         command = finalResult.command,
                                         shizukuAvailable = finalResult.shizukuAvailable,
@@ -388,6 +411,8 @@ fun TaskCenterSheet(
                                         onRecheckShizuku = onRecheckShizuku,
                                         showLaunchGameOnSuccess = true
                                     )
+                                } else if (finalResult.cancelledJobs > 0 && finalResult.failedJobs == 0) {
+                                    CancelledBatchNotice()
                                 }
                                 if (finalResult.failedJobDetails.isNotEmpty()) FailedJobList(finalResult.failedJobDetails)
                                 if (finalResult.unfinishedBackups.isNotEmpty()) UnfinishedBackupList(finalResult.unfinishedBackups)
@@ -500,14 +525,25 @@ fun TaskCenterSheet(
                     }
 
                     if (prepackProgress != null) {
-                        TaskCenterSection(tr("批量预解包", "Batch Pre-unpack"), Icons.Default.Unarchive) {
+                        TaskCenterSection(
+                            title = tr("批量预解包", "Batch Pre-unpack"),
+                            icon = Icons.Default.Unarchive,
+                            trailing = {
+                                LiquidGlassPill(
+                                    onClick = onCancelPrepack,
+                                    tint = colors.errorContainer.copy(alpha = 0.45f),
+                                    contentColor = colors.error,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Text(tr("停止预解包", "Stop"), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        ) {
                             Text("${prepackProgress.done} / ${prepackProgress.total}", style = MaterialTheme.typography.labelLarge)
                             TaskCenterProgress(prepackProgress.done, prepackProgress.total)
                             TaskCenterDetail(trRuntime(prepackProgress.current))
                             TaskCenterDetail(trRuntime(prepackProgress.detail))
-                            GlassSecondaryButton(onClick = onCancelPrepack) {
-                                Text(tr("停止预解包", "Stop Pre-unpack"), color = colors.error)
-                            }
                         }
                     }
 
@@ -553,7 +589,12 @@ fun TaskCenterSheet(
 }
 
 @Composable
-private fun TaskCenterSection(title: String, icon: ImageVector, content: @Composable ColumnScope.() -> Unit) {
+private fun TaskCenterSection(
+    title: String,
+    icon: ImageVector,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
     Column(
         modifier = Modifier.fillMaxWidth()
             .workbenchGlassSurface(RoundedCornerShape(20.dp))
@@ -561,12 +602,21 @@ private fun TaskCenterSection(title: String, icon: ImageVector, content: @Compos
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
-            modifier = Modifier.semantics(mergeDescendants = true) { heading() },
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics(mergeDescendants = true) { heading() },
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
+            trailing?.invoke()
         }
         content()
     }

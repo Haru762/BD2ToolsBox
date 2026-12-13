@@ -209,6 +209,8 @@ object I18n {
         "转换已取消" to "Conversion cancelled",
         "转换失败" to "Conversion failed",
         "直接装入失败" to "Direct install failed",
+        "这是纯 PC 端 BepInEx 代码插件（.dll），不含可替换资源，无法在安卓端运行" to
+            "PC-only BepInEx code plugin (.dll) with no replaceable game assets; cannot run on Android",
         "直装已取消，请先核对装入记录" to "Direct install cancelled; please verify install ledger",
         "等待中" to "Pending",
         "等待中..." to "Pending...",

@@ -196,6 +196,12 @@ object ModContentInspector {
             )
         }
         if (names.any { it.endsWith(".png") && looksLikeBd2AssetName(it) }) return null
+        if (names.any { it.endsWith(".dll") }) {
+            return StructureDefect(
+                ModDefect.NOT_MOD_CONTENT,
+                "这是纯 PC 端 BepInEx 代码插件（.dll），不含可替换资源，无法在安卓端运行"
+            )
+        }
         return StructureDefect(
             ModDefect.NOT_MOD_CONTENT,
             "仅检测到 ${sampleFiles(fileNames)}，未发现 Spine 骨骼图集（.skel/.atlas）或符合 BD2 命名规范的贴图"

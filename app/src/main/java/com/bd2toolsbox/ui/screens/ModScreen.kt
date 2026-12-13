@@ -9,6 +9,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -38,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -81,6 +83,7 @@ import com.bd2toolsbox.ui.components.StatusTone
 import com.bd2toolsbox.ui.components.bouncyPress
 import com.bd2toolsbox.ui.components.liquidGlass
 import com.bd2toolsbox.ui.dialogs.GlassAlertDialog
+import com.bd2toolsbox.ui.dialogs.PcPluginInfoDialog
 import com.bd2toolsbox.ui.i18n.isEnUi
 import com.bd2toolsbox.ui.i18n.tr
 import com.bd2toolsbox.ui.i18n.trModName
@@ -1384,6 +1387,54 @@ fun ModCard(
                     maxLines = 1,
                     overflow = if (sharedBundle) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis
                 )
+                if (modInfo.hasPcPluginDll) {
+                    var showPcPluginInfo by remember { mutableStateOf(false) }
+                    if (showPcPluginInfo) {
+                        PcPluginInfoDialog(onDismiss = { showPcPluginInfo = false })
+                    }
+                    val isDarkSurface = colors.surface.luminance() < 0.5f
+                    val amberFg = if (isDarkSurface) Color(0xFFFBBF24) else Color(0xFFB45309)
+                    val badgeShape = RoundedCornerShape(5.dp)
+                    Row(
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button) { showPcPluginInfo = true },
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(badgeShape)
+                                .background(Color(0xFFF59E0B).copy(alpha = if (isDarkSurface) 0.16f else 0.13f), badgeShape)
+                                .border(0.8.dp, amberFg.copy(alpha = 0.35f), badgeShape)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = tr("PC 插件", "PC Plugin"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = amberFg,
+                                maxLines = 1
+                            )
+                            Icon(
+                                Icons.Default.Info,
+                                contentDescription = null,
+                                tint = amberFg.copy(alpha = 0.88f),
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                        Text(
+                            text = tr("仅骨骼与贴图生效", "Spine & textures only"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = amberFg.copy(alpha = 0.90f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 if (modInfo.resolutionState == ResolutionState.INVALID && !errorReason.isNullOrBlank()) {
                     Text(
                         text = trRuntime(errorReason),

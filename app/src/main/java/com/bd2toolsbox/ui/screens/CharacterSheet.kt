@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Checkbox
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -81,6 +83,7 @@ import com.bd2toolsbox.ui.dialogs.GlassBadge
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSecondaryButton
 import com.bd2toolsbox.ui.dialogs.GlassSheetDragHandle
+import com.bd2toolsbox.ui.dialogs.PcPluginInfoDialog
 import com.bd2toolsbox.ui.i18n.isEnUi
 import com.bd2toolsbox.ui.i18n.tr
 import com.bd2toolsbox.ui.i18n.trRuntime
@@ -679,27 +682,40 @@ private fun SkinEntryCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SkinEntryDetails(
-                    entry = entry,
-                    activeVariant = activeVariant,
-                    onZoomThumbnail = onZoomThumbnail,
-                    fastCachedUris = fastCachedUris,
-                    checked = checked,
-                    isQueued = isQueued,
-                    onCheckboxClick = if (!entry.installed && !isQueued && entry.hasMultipleVariants) {
-                        { onCheckedChange(!checked) }
-                    } else null,
-                    modifier = Modifier.weight(1f)
-                )
-                if (inlineActions) {
+            SkinEntryHeader(
+                entry = entry,
+                activeVariant = activeVariant,
+                onZoomThumbnail = onZoomThumbnail,
+                checked = checked,
+                isQueued = isQueued,
+                onCheckboxClick = if (!entry.installed && !isQueued && entry.hasMultipleVariants) {
+                    { onCheckedChange(!checked) }
+                } else null,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (inlineActions) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SkinEntryBadges(
+                        entry = entry,
+                        currentPrimary = targetMod,
+                        fastCachedUris = fastCachedUris,
+                        isQueued = isQueued,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
                     SkinEntryActions(actionMode, isQueued, onPreview, onInstall, onRemove)
                 }
-            }
-            if (!inlineActions) {
+            } else {
+                SkinEntryBadges(
+                    entry = entry,
+                    currentPrimary = targetMod,
+                    fastCachedUris = fastCachedUris,
+                    isQueued = isQueued,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 SkinEntryActions(
                     actionMode = actionMode,
                     isQueued = isQueued,
@@ -723,13 +739,11 @@ private fun SkinEntryCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SkinEntryDetails(
+private fun SkinEntryHeader(
     entry: SkinEntry,
     activeVariant: SkinVariant?,
     onZoomThumbnail: (String, ImageBitmap) -> Unit,
-    fastCachedUris: Set<String>,
     checked: Boolean,
     isQueued: Boolean,
     onCheckboxClick: (() -> Unit)?,
@@ -770,7 +784,7 @@ private fun SkinEntryDetails(
             }
             Box(
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(52.dp)
                     .clip(thumbShape)
                     .background(colors.surfaceContainerHigh, thumbShape)
                     .border(1.dp, colors.primary.copy(alpha = 0.45f), thumbShape)
@@ -800,10 +814,10 @@ private fun SkinEntryDetails(
                 }
             }
         } else {
-            SkinThumbnail(fileId = fileId, size = 52.dp, cornerRadius = 12.dp)
+            SkinThumbnail(fileId = fileId, size = 50.dp, cornerRadius = 12.dp)
         }
 
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             val costumeDisplay = when {
                 isEn -> entry.costume
                 costumeCn.isNotBlank() -> "$costumeCn · ${entry.costume}"
@@ -811,9 +825,9 @@ private fun SkinEntryDetails(
             }
             Text(
                 costumeDisplay,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             val subtitle = if (entry.hasMultipleVariants) {
@@ -827,39 +841,65 @@ private fun SkinEntryDetails(
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.onSurfaceVariant,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.MiddleEllipsis
             )
-            if (isQueued) {
-                SheetPill(tr("队列中", "Queued"), colors.primary, luminous = true)
-            } else if (entry.hasMultipleVariants) {
-                val installedVar = entry.variants.firstOrNull { it.installed }
-                val cachedCount = entry.variants.count { v ->
-                    v.hasConverted || v.primary.uri.toString() in fastCachedUris
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (installedVar != null) {
-                        val installedLabel = trVariant(installedVar.label)
-                        SheetPill(
-                            tr("● 生效：$installedLabel", "● Active: $installedLabel"),
-                            colors.primary,
-                            luminous = true
-                        )
-                    } else {
-                        SheetPill(tr("未装入", "Not Installed"), colors.outline)
-                    }
-                    if (cachedCount > 0) {
-                        SheetPill(
-                            tr("已缓存 $cachedCount/${entry.variants.size}", "Cached $cachedCount/${entry.variants.size}"),
-                            colors.tertiary
-                        )
-                    }
-                }
-            } else {
-                StatusTag(entry, isFastCached = entry.primary.uri.toString() in fastCachedUris)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkinEntryBadges(
+    entry: SkinEntry,
+    currentPrimary: ModInfo,
+    fastCachedUris: Set<String>,
+    isQueued: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val amberAccent = Color(0xFFF59E0B)
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (isQueued) {
+            SheetPill(tr("队列中", "Queued"), colors.primary, luminous = true)
+        } else if (entry.hasMultipleVariants) {
+            val installedVar = entry.variants.firstOrNull { it.installed }
+            val cachedCount = entry.variants.count { v ->
+                v.hasConverted || v.primary.uri.toString() in fastCachedUris
             }
+            if (installedVar != null) {
+                val installedLabel = trVariant(installedVar.label)
+                SheetPill(
+                    tr("● 生效：$installedLabel", "● Active: $installedLabel"),
+                    colors.primary,
+                    luminous = true
+                )
+            } else {
+                SheetPill(tr("未装入", "Not Installed"), colors.outline)
+            }
+            if (cachedCount > 0) {
+                SheetPill(
+                    tr("已缓存 $cachedCount/${entry.variants.size}", "Cached $cachedCount/${entry.variants.size}"),
+                    colors.tertiary
+                )
+            }
+        } else {
+            StatusTag(entry, isFastCached = entry.primary.uri.toString() in fastCachedUris)
+        }
+        if (currentPrimary.hasPcPluginDll || entry.variants.any { it.primary.hasPcPluginDll }) {
+            var showPcPluginInfo by remember { mutableStateOf(false) }
+            if (showPcPluginInfo) {
+                PcPluginInfoDialog(onDismiss = { showPcPluginInfo = false })
+            }
+            SheetPill(
+                label = tr("PC 插件 · 仅资源生效", "PC Plugin · Assets Only"),
+                accent = amberAccent,
+                trailingIcon = Icons.Default.Info,
+                onClick = { showPcPluginInfo = true }
+            )
         }
     }
 }
@@ -1638,18 +1678,43 @@ private fun StatusTag(entry: SkinEntry, isFastCached: Boolean = false) {
 }
 
 @Composable
-private fun SheetPill(label: String, accent: Color, luminous: Boolean = false) {
+private fun SheetPill(
+    label: String,
+    accent: Color,
+    luminous: Boolean = false,
+    trailingIcon: ImageVector? = null,
+    onClick: (() -> Unit)? = null
+) {
     val colors = MaterialTheme.colorScheme
+    val contentTint = lerp(colors.onSurface, accent, 0.35f)
     GlassBadge(
-        modifier = if (luminous) Modifier.sheetGlow(CircleShape, accent) else Modifier,
+        modifier = Modifier
+            .then(if (luminous) Modifier.sheetGlow(CircleShape, accent) else Modifier)
+            .then(
+                if (onClick != null) Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
+                else Modifier
+            ),
         color = glassCardContainerColor(colors, tint = lerp(colors.surfaceContainerHigh, accent, 0.16f)),
-        contentColor = lerp(colors.onSurface, accent, 0.35f)
+        contentColor = contentTint
     ) {
-        Text(
-            label,
+        Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            style = MaterialTheme.typography.labelSmall
-        )
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall
+            )
+            if (trailingIcon != null) {
+                Icon(
+                    trailingIcon,
+                    contentDescription = null,
+                    tint = contentTint.copy(alpha = 0.88f),
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
     }
 }
 

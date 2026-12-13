@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -20,7 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Warning
@@ -41,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -447,7 +452,7 @@ private fun dirLabel(uri: Uri): String {
         .ifEmpty { uri.toString() }
 }
 
-internal enum class GlassDetailTone { Neutral, Accent, Success, Danger }
+internal enum class GlassDetailTone { Neutral, Accent, Success, Warning, Danger }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -572,14 +577,15 @@ internal fun GlassDetailAction(
     icon: ImageVector? = null,
     prominent: Boolean = true,
     tone: GlassDetailTone = GlassDetailTone.Accent,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
 ) {
     val colors = MaterialTheme.colorScheme
     val content: @Composable RowScope.() -> Unit = {
         if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(5.dp))
         }
-        Text(text)
+        Text(text, maxLines = 1, softWrap = false)
     }
     when {
         prominent && tone == GlassDetailTone.Danger -> {
@@ -592,6 +598,7 @@ internal fun GlassDetailAction(
                 Button(
                     onClick = onClick,
                     shape = CircleShape,
+                    contentPadding = contentPadding,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.Transparent,
                         contentColor = colors.onError,
@@ -600,8 +607,17 @@ internal fun GlassDetailAction(
                 )
             }
         }
-        prominent -> GlassPrimaryButton(onClick = onClick, modifier = modifier, content = content)
-        else -> GlassSecondaryButton(onClick = onClick, modifier = modifier) {
+        prominent -> GlassPrimaryButton(
+            onClick = onClick,
+            modifier = modifier,
+            contentPadding = contentPadding,
+            content = content
+        )
+        else -> GlassSecondaryButton(
+            onClick = onClick,
+            modifier = modifier,
+            contentPadding = contentPadding
+        ) {
             if (tone == GlassDetailTone.Danger) {
                 CompositionLocalProvider(LocalContentColor provides colors.error) { content() }
             } else {
@@ -614,10 +630,85 @@ internal fun GlassDetailAction(
 @Composable
 private fun GlassDetailTone.badgeColors(): Pair<Color, Color> {
     val colors = MaterialTheme.colorScheme
+    val isDark = colors.surface.luminance() < 0.5f
     return when (this) {
         GlassDetailTone.Neutral -> colors.surfaceContainerHigh to colors.onSurfaceVariant
         GlassDetailTone.Accent -> colors.primaryContainer to colors.onPrimaryContainer
         GlassDetailTone.Success -> colors.tertiaryContainer to colors.onTertiaryContainer
+        GlassDetailTone.Warning -> Color(0xFFF59E0B).copy(alpha = if (isDark) 0.22f else 0.16f) to
+            (if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309))
         GlassDetailTone.Danger -> colors.errorContainer to colors.onErrorContainer
+    }
+}
+
+@Composable
+internal fun PcPluginInfoDialog(onDismiss: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val isDark = colors.surface.luminance() < 0.5f
+    val amberInk = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    GlassDetailDialog(
+        title = tr("包含桌面端插件 (.dll)", "Desktop Plugin Detected (.dll)"),
+        subtitle = tr("跨平台兼容性说明", "Cross-Platform Compatibility"),
+        icon = Icons.Default.Extension,
+        tone = GlassDetailTone.Warning,
+        onDismissRequest = onDismiss,
+        actions = {
+            GlassDetailAction(tr("确定", "OK"), onClick = onDismiss)
+        }
+    ) {
+        GlassDetailPanel {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = colors.tertiary
+                )
+                Text(
+                    text = tr("美术资源正常生效", "Visual Assets Work Normally"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface
+                )
+            }
+            Text(
+                text = tr(
+                    "该模组内的立绘、Spine 骨骼及贴图资源仍可正常转换并载入游戏，替换原有画面与动作的内容不受影响；骨骼文件中附带的扩展动作亦可在内置预览器中直接查看。",
+                    "Illustrations, Spine skeletons, and textures in this mod can still be repacked and loaded into the game as usual. Any extended animations bundled in the skeleton file can also be viewed directly in the built-in Spine Previewer."
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+        }
+        GlassDetailPanel {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Info,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = amberInk
+                )
+                Text(
+                    text = tr("桌面端组件不受支持", "Desktop Binaries Not Supported"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface
+                )
+            }
+            Text(
+                text = tr(
+                    "包内的 .dll 文件系基于 Windows 平台与 BepInEx 框架编译的桌面端程序模块，用于在桌面版客户端中提供附加交互控件。受操作系统与运行环境限制，Android 平台无法加载或执行该模块，相关扩展交互功能不会在移动端生效。",
+                    "The bundled .dll module is a desktop binary compiled for Windows and the BepInEx framework to provide custom in-game UI controls on PC. Due to operating system and runtime constraints, Android cannot load or execute this module, so its extended interactive controls will not take effect on mobile."
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+        }
     }
 }
