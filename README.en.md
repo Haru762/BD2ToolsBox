@@ -21,7 +21,7 @@
 
 ## Features
 
-*   **On-Device Repacking**: Reads folders and `.zip` / `.rar` / `.7z` archives directly on Android, handling texture conversion, multi-page atlas merging, and bundle repacking locally.
+*   **On-Device Repacking**: Reads folders and `.zip` archives directly on Android, handling texture conversion, multi-page atlas merging, and bundle repacking locally.
 *   **Multi-Variant & Live Preview**: Manage multiple variants per costume with cached fast switching, and preview Spine animations or static illustrations before installing.
 *   **Official PC Assets (`_v3`)**: Apply or restore official PC-exclusive cutscenes and assets in one tap via the built-in catalog.
 *   **Rootless Install via Shizuku**: Verifies and atomically installs bundles into the game directory, backs up originals automatically, and restores them anytime.
