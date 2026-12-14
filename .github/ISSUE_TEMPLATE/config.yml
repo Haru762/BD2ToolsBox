@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 常见问题排查 / Troubleshooting & FAQ
+    url: https://github.com/Haru762/BD2ToolsBox/wiki/%E5%B8%B8%E8%A7%81%E9%97%AE%E9%A2%98%E6%8E%92%E6%9F%A5
+    about: 提 Issue 前请先查阅常见问题（.rar/.7z 解压、未识别建索引、Shizuku 权限、未下载资源跳过等）
+  - name: 讨论与问答 / Discussions
+    url: https://github.com/Haru762/BD2ToolsBox/discussions
+    about: 使用交流、一般性提问与想法讨论请发往 Discussions

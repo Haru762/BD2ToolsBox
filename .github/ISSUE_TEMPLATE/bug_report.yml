@@ -1,0 +1,68 @@
+name: 反馈问题 / Bug Report
+description: 反馈闪退、转换失败、识别异常或功能故障
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先查看 [常见问题排查 Wiki](https://github.com/Haru762/BD2ToolsBox/wiki/%E5%B8%B8%E8%A7%81%E9%97%AE%E9%A2%98%E6%8E%92%E6%9F%A5)。
+        导出诊断日志时无需附带 Mod 原包，日志已包含纯文本结构摘要。
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 问题类型 / Category
+      options:
+        - Mod 扫描或未识别 / Scanning & Recognition
+        - 转换重打包失败 / Conversion & Repacking
+        - Shizuku 授权或装入失败 / Shizuku & Installation
+        - Spine 预览或界面显示 / Preview & UI
+        - Wiki 攻略或兑换码 / Wiki & Coupons
+        - 应用闪退或其他 / Crash & Other
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: 应用版本 / App Version
+      placeholder: 填写「设置 → 关于」中的版本号 / Version in Settings → About
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: 设备与系统 / Device & Android Version
+      placeholder: 例如：小米 14 (HyperOS / Android 15) 或 MuMu 模拟器 (x86_64)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: shizuku
+    attributes:
+      label: Shizuku 状态 / Shizuku Mode
+      options:
+        - 无线调试（非 Root）/ Wireless Debugging
+        - Root 模式 / Root
+        - 未启用 / Not Enabled
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Description & Steps
+      placeholder: 简述进行了什么操作、出现了什么提示或现象
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 诊断日志 / Diagnostic Log (推荐提供)
+      description: 在应用内打开「设置 → 导出日志」，将生成的 .txt 文件直接拖入此框（无需上传 Mod 文件）。
+      placeholder: 将导出的诊断日志 .txt 拖放到此处，或粘贴关键报错片段
+    validations:
+      required: false
