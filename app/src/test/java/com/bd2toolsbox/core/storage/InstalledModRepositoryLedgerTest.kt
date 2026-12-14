@@ -86,6 +86,12 @@ class InstalledModRepositoryLedgerTest {
 
     @After
     fun tearDown() {
+        if (::filesDir.isInitialized) {
+            filesDir.setWritable(true)
+        }
+        if (::repo.isInitialized && repo.file().exists()) {
+            repo.file().setWritable(true)
+        }
         unmockkAll()
     }
 
@@ -196,10 +202,11 @@ class InstalledModRepositoryLedgerTest {
     fun whenTheCorruptOriginalCannotBePreservedTheWriteIsRefused() {
         repo.file().writeText("""{"uri-old":半截""")
         val before = repo.file().readText()
-        // 让改名**一定失败**：宿主上持有一个打开的写句柄时 `renameTo` 返回 false
-        // （**实测**，见 T08.md 的探针输出）。父目录设只读在 Windows 上不起作用
-        // —— 探针实测 `setWritable(false)` 对目录直接返回 false。
+        // 跨平台让同目录改名一定失败：
+        // - Windows：打开的写句柄阻止 `Files.move`；
+        // - Linux/POSIX：打开句柄不拦 rename，需将父目录设为只读（r-x，可读原文件但不可改名/建新文件）。
         val hold = java.io.FileOutputStream(repo.file(), true)
+        filesDir.setWritable(false)
         try {
             val result = repo.put(installed(URI_A))
             assertTrue(
@@ -211,6 +218,7 @@ class InstalledModRepositoryLedgerTest {
                 before, repo.file().readText()
             )
         } finally {
+            filesDir.setWritable(true)
             hold.close()
         }
     }
@@ -364,6 +372,7 @@ class InstalledModRepositoryLedgerTest {
     fun takingARecordFromALedgerThatCannotBeWrittenReportsTheFailureAndKeepsTheRecord() {
         assertEquals("前提：先写进去一条", LedgerWrite.Written, repo.put(installed(URI_A)))
         assertTrue("前提：账本目标真的变成只读", repo.file().setWritable(false))
+        filesDir.setWritable(false)
         try {
             val take = repo.removeAndReturn(URI_A)
 
@@ -373,6 +382,7 @@ class InstalledModRepositoryLedgerTest {
             )
             assertNull("被拒绝时没有记录被销掉，不该交出可复原的记录", take.record)
 
+            filesDir.setWritable(true)
             repo.file().setWritable(true)
             assertEquals(
                 "销账失败后账本里那条记录必须还在（调用方以为销了才是真问题）",
@@ -380,6 +390,7 @@ class InstalledModRepositoryLedgerTest {
             )
             assertTrue("那条记录必须还是原来那条", repo.load().containsKey(URI_A))
         } finally {
+            filesDir.setWritable(true)
             repo.file().setWritable(true)
         }
     }
@@ -464,9 +475,10 @@ class InstalledModRepositoryLedgerTest {
         repo.beginSubmit("op-1", listOf(JournalTarget("bundle-a", "hash-a", 10L, listOf(URI_A))))
         repo.markTargetReplaced()
 
-        // 让账本文件无法被写入（只读目标 + ATOMIC_MOVE，宿主实测抛 AccessDeniedException）。
+        // 让账本文件无法被写入（Windows 靠目标文件只读拦 ATOMIC_MOVE；Linux/POSIX 靠父目录只读拦建暂存件与 rename）。
         repo.file().writeText("""{"schemaVersion":1,"records":{}}""")
         assertTrue("前提：账本目标真的变成只读", repo.file().setWritable(false))
+        filesDir.setWritable(false)
         try {
             val ledgerResult = repo.putAll(listOf(installed(URI_A)))
             assertTrue("只读账本的写入必须失败", ledgerResult is LedgerWrite.Failed)
@@ -488,6 +500,7 @@ class InstalledModRepositoryLedgerTest {
                 repo.checkRecovery() is OperationJournalStore.RecoveryVerdict.PendingReconciliation
             )
         } finally {
+            filesDir.setWritable(true)
             repo.file().setWritable(true)
         }
     }
