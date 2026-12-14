@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main, beta]
+    paths-ignore:
+      - "README*.md"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
+  pull_request:
+    branches: [main, beta]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  architecture-and-python:
+    name: Architecture & Python Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "app/requirements-android.txt"
+
+      - name: Install Python test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install Pillow lz4 brotli fsspec attrs requests beautifulsoup4 protobuf
+
+      - name: Architecture layer check (R1-R7)
+        run: python tools/check_architecture.py --root .
+
+      - name: Run Python unit tests
+        run: |
+          python - <<'PY'
+          import os, sys, unittest
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite()
+          # Skip manifest/APK hash checks that require local prebuilt release APKs
+          skip_files = {"test_verify_manifests.py", "test_apk_identity.py"}
+          for name in sorted(os.listdir("tests")):
+              if name.startswith("test_") and name.endswith(".py") and name not in skip_files:
+                  suite.addTests(loader.discover("tests", pattern=name))
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(0 if result.wasSuccessful() else 1)
+          PY
+
+  android-unit-tests:
+    name: Android JVM Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python 3.11 for Chaquopy
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Run JVM unit tests (arm64Debug)
+        env:
+          CHAQUOPY_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+        run: ./gradlew --no-daemon testArm64DebugUnitTest
