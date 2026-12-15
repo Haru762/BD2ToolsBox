@@ -71,6 +71,36 @@ class PrefixBridgeCrossBundleTest(unittest.TestCase):
         result = resolver.resolve_mod_folder(["charx.png"], local)
         self.assertEqual("z-direct", result["targetHash"])
 
+    def test_catalog_direct_idle_bundle_wins_over_local_cutscene_bridge(self):
+        """真机回归（char067804 立绘 Mod 误装进技能动画包）：
+        本地部分扫描索引只扫到了技能包 cutscene_char067804，未扫到立绘包 char067804；
+        catalog 补表里有精确同名 char067804 → 立绘包。必须命中立绘包，绝不能被本地
+        表的 cutscene_ 猜测截胡错配进技能动画包。
+        """
+        local = {
+            "assetToBundles": {
+                "cutscene_char067804.atlas": ["d6cfba984c838b488c9390f82f20d9b7"],
+                "cutscene_char067804.png": ["d6cfba984c838b488c9390f82f20d9b7"],
+                "cutscene_char067804.skel": ["d6cfba984c838b488c9390f82f20d9b7"],
+            },
+            "catalogAssetToBundle": {
+                "char067804.atlas": ["998d1fcf2bcead4b8d50cd36b8e5bad0"],
+                "char067804.png": ["998d1fcf2bcead4b8d50cd36b8e5bad0"],
+                "char067804.skel": ["998d1fcf2bcead4b8d50cd36b8e5bad0"],
+                "cutscene_char067804.atlas": ["d6cfba984c838b488c9390f82f20d9b7"],
+                "cutscene_char067804.png": ["d6cfba984c838b488c9390f82f20d9b7"],
+                "cutscene_char067804.skel": ["d6cfba984c838b488c9390f82f20d9b7"],
+            },
+        }
+        files = ["char067804.atlas", "char067804.png", "char067804.skel"]
+        result = resolver.resolve_mod_folder(files, local)
+        self.assertEqual("KNOWN", result["resolutionState"])
+        self.assertEqual("998d1fcf2bcead4b8d50cd36b8e5bad0", result["targetHash"])
+        self.assertEqual(
+            {"char067804.atlas", "char067804.png", "char067804.skel"},
+            {t["resolvedAssetKey"] for t in result["resolvedTargets"]},
+        )
+
 
 class MultiBundleDisambiguationTest(unittest.TestCase):
     """案例 2：同名资产多包，优先「与兄弟文件同在」的包。"""

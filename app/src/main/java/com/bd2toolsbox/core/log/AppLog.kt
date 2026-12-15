@@ -231,6 +231,7 @@ class RollingFileLogStore(
     val crashFile: File = File(logDir, "last_crash.log")
 
     private val writeLock = Any()
+    private val wakeLock = Object()
     private val queue = LinkedBlockingQueue<String>(4096)
     private val closed = AtomicBoolean(false)
 
@@ -238,11 +239,21 @@ class RollingFileLogStore(
         val batch = ArrayList<String>(64)
         while (!closed.get() || queue.isNotEmpty()) {
             try {
-                val first = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
-                batch.clear()
-                batch.add(first)
-                queue.drainTo(batch, 63)
-                writeBatch(batch, forceSync = false)
+                if (queue.isEmpty()) {
+                    synchronized(wakeLock) {
+                        if (queue.isEmpty() && !closed.get()) {
+                            wakeLock.wait(500L)
+                        }
+                    }
+                }
+                if (queue.isEmpty()) continue
+                synchronized(writeLock) {
+                    batch.clear()
+                    queue.drainTo(batch, 64)
+                    if (batch.isNotEmpty()) {
+                        writeBatch(batch, forceSync = false)
+                    }
+                }
             } catch (_: InterruptedException) {
                 if (closed.get()) break
             } catch (_: Throwable) {
@@ -266,12 +277,19 @@ class RollingFileLogStore(
         val entry = formatLine(timestampMs, level, tag, traceId, threadName, message, throwableText)
         if (level == LogLevel.ERROR) {
             // 错误级先把队列中已有上下文刷出，再强制 sync 当前错误，确保崩溃前顺序不断裂
-            drainQueueSync()
-            writeBatch(listOf(entry), forceSync = true)
-        } else if (!queue.offer(entry)) {
-            // 极端日志风暴队列满时丢弃最旧一条，绝不阻塞业务线程
-            queue.poll()
-            queue.offer(entry)
+            synchronized(writeLock) {
+                drainQueueSync()
+                writeBatch(listOf(entry), forceSync = true)
+            }
+        } else {
+            if (!queue.offer(entry)) {
+                // 极端日志风暴队列满时丢弃最旧一条，绝不阻塞业务线程
+                queue.poll()
+                queue.offer(entry)
+            }
+            synchronized(wakeLock) {
+                wakeLock.notifyAll()
+            }
         }
     }
 
@@ -345,16 +363,21 @@ class RollingFileLogStore(
 
     fun closeForTest() {
         closed.set(true)
+        synchronized(wakeLock) {
+            wakeLock.notifyAll()
+        }
         worker.interrupt()
         runCatching { worker.join(1_000L) }
         drainQueueSync()
     }
 
     private fun drainQueueSync() {
-        val pending = ArrayList<String>()
-        queue.drainTo(pending)
-        if (pending.isNotEmpty()) {
-            writeBatch(pending, forceSync = true)
+        synchronized(writeLock) {
+            val pending = ArrayList<String>()
+            queue.drainTo(pending)
+            if (pending.isNotEmpty()) {
+                writeBatch(pending, forceSync = true)
+            }
         }
     }
 

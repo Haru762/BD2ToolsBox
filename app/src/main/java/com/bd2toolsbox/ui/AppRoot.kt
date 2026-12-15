@@ -319,6 +319,10 @@ fun AppRoot(
                 LaunchedEffect(initDone) {
                     if (initDone) updateViewModel.checkForUpdates(auto = true)
                 }
+                val hotfixAppliedSeq by updateViewModel.hotfixAppliedSeq.collectAsStateWithLifecycle()
+                LaunchedEffect(hotfixAppliedSeq) {
+                    if (hotfixAppliedSeq > 0) viewModel.rescanAllModSources()
+                }
                 LaunchedEffect(Unit) {
                     com.bd2toolsbox.feature.preview.PreviewVariantBridge.installRequests.collect { req ->
                         ensureNotificationPermission()

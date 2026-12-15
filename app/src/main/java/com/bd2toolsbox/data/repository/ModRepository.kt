@@ -62,7 +62,7 @@ class ModRepository(
 
         /** mod 解析缓存的文件名与结构版本。 */
         private const val MOD_CACHE_FILENAME = "mod_cache.json"
-        private const val MOD_CACHE_SCHEMA = 8
+        private const val MOD_CACHE_SCHEMA = 9
 
         /**
          * 递归查找 mod 的最大深度（相对所选目录）。实测用户收藏里有 mod 位于
@@ -925,7 +925,8 @@ class ModRepository(
                 (root["indexStamp"] as? JsonPrimitive)?.content?.toLongOrNull() != key.indexStamp ||
                 (root["quality"] as? JsonPrimitive)?.content != key.quality ||
                 (root["catalogStamp"] as? JsonPrimitive)?.content != key.catalogStamp ||
-                (root["charactersStamp"] as? JsonPrimitive)?.content != key.charactersStamp
+                (root["charactersStamp"] as? JsonPrimitive)?.content != key.charactersStamp ||
+                (root["pyPatchStamp"] as? JsonPrimitive)?.content.orEmpty() != key.pyPatchStamp
             ) return emptyMap()
             val entries = root["entries"] as? JsonObject ?: return emptyMap()
             json.decodeFromJsonElement(modCacheSerializer, entries)
@@ -943,6 +944,7 @@ class ModRepository(
                 put("quality", key.quality)
                 put("catalogStamp", key.catalogStamp)
                 put("charactersStamp", key.charactersStamp)
+                put("pyPatchStamp", key.pyPatchStamp)
                 put("entries", json.encodeToJsonElement(modCacheSerializer, cache))
             }
             AtomicFileWriter().write(modCacheFile()) { it.write(root.toString().toByteArray(Charsets.UTF_8)) }
@@ -1085,7 +1087,8 @@ internal data class ModCacheKey(
     val indexStamp: Long,
     val quality: String,
     val catalogStamp: String,
-    val charactersStamp: String = ""
+    val charactersStamp: String = "",
+    val pyPatchStamp: String = ""
 ) {
     companion object {
         fun from(filesDir: File, quality: String): ModCacheKey {
@@ -1096,7 +1099,8 @@ internal data class ModCacheKey(
             val characters = File(filesDir, "characters.json")
             val charactersStamp = characters.takeIf { it.isFile }
                 ?.let { "${it.length()}:${it.lastModified()}" }.orEmpty()
-            return ModCacheKey(index, normalized, catalogStamp, charactersStamp)
+            val pyPatchStamp = com.bd2toolsbox.core.python.PythonHotfixManager.activeStamp(filesDir)
+            return ModCacheKey(index, normalized, catalogStamp, charactersStamp, pyPatchStamp)
         }
     }
 }

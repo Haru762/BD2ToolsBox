@@ -140,8 +140,10 @@ object LogExporter {
         shizukuAccess: ShizukuGameFileAccess?,
     ): String {
         val pm = context.packageManager
+        var appVersionCode = -1L
         val appVersion = runCatching {
             val info = pm.getPackageInfo(context.packageName, 0)
+            appVersionCode = info.longVersionCode
             "${info.versionName} (versionCode=${info.longVersionCode})"
         }.getOrDefault("unknown")
 
@@ -225,6 +227,7 @@ object LogExporter {
         return buildString {
             appendLine("exportTime      = ${formatEpoch(System.currentTimeMillis())}")
             appendLine("appVersion      = $appVersion")
+            appendLine("pythonHotfix    = ${com.bd2toolsbox.core.python.PythonHotfixManager.diagnosticSummary(filesDir, appVersionCode)}")
             appendLine("processPid      = ${android.os.Process.myPid()}")
             appendLine("device          = ${Build.MANUFACTURER} ${Build.MODEL} (${Build.PRODUCT})")
             appendLine("android         = Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")

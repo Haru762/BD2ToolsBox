@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""打包并签名 BD2 ToolsBox Python 引擎热补丁（ECDSA P-256 / SHA256withECDSA）。
+
+产物命名：BD2-ToolsBox-pypatch-vc<targetVersionCode>-r<revision>.zip
+直接上传至对应版本的 GitHub Release 附件（`gh release upload v<ver> <zip> --clobber`），
+客户端启动检查更新或手动点「检查」时即可复用同一次 Release API 响应静默验签热更。
+
+示例：
+  # 1) 指定单个或多个相对 app/src/main/python/ 的脚本文件
+  python3 tools/pack_py_hotfix.py --version-code 45 --revision 1 resolver.py catalog_indexer.py
+
+  # 2) 自动对比某个 Git Tag 以来 app/src/main/python/ 下所有改动过的 .py 文件
+  python3 tools/pack_py_hotfix.py --version-code 45 --revision 1 --since-tag v0.5.0 --note "修复特殊图集解析"
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PYTHON_SRC_ROOT = REPO_ROOT / "app" / "src" / "main" / "python"
+DEFAULT_PRIV_KEY = REPO_ROOT / "local" / "signing" / "py_hotfix_ecdsa_p256.pem"
+DEFAULT_PUB_KEY = REPO_ROOT / "local" / "signing" / "py_hotfix_ecdsa_p256.pub.pem"
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def collect_changed_py_files(since_tag: str) -> list[str]:
+    cmd = [
+        "git", "-C", str(REPO_ROOT),
+        "diff", "--name-only", "--diff-filter=ACMR",
+        since_tag, "--", "app/src/main/python",
+    ]
+    out = subprocess.check_output(cmd, text=True)
+    prefix = "app/src/main/python/"
+    rels = []
+    for line in out.splitlines():
+        p = line.strip().replace("\\", "/")
+        if p.startswith(prefix) and p.endswith(".py"):
+            rel = p[len(prefix):]
+            if not rel.startswith("vendor/"):
+                rels.append(rel)
+    return sorted(set(rels))
+
+
+def sign_and_verify_openssl(payload: bytes, priv_key: Path, pub_key: Path | None) -> str:
+    if not priv_key.is_file():
+        raise FileNotFoundError(f"Signing private key not found: {priv_key}")
+    with tempfile.TemporaryDirectory() as tmp:
+        payload_p = Path(tmp) / "manifest.json"
+        sig_p = Path(tmp) / "manifest.sig.der"
+        payload_p.write_bytes(payload)
+        subprocess.check_call([
+            "openssl", "dgst", "-sha256",
+            "-sign", str(priv_key),
+            "-out", str(sig_p),
+            str(payload_p),
+        ])
+        if pub_key and pub_key.is_file():
+            subprocess.check_call(
+                [
+                    "openssl", "dgst", "-sha256",
+                    "-verify", str(pub_key),
+                    "-signature", str(sig_p),
+                    str(payload_p),
+                ],
+                stdout=subprocess.DEVNULL,
+            )
+        return base64.b64encode(sig_p.read_bytes()).decode("ascii")
+
+
+def build_hotfix_zip(
+    version_code: int,
+    revision: int,
+    rel_files: list[str],
+    out_dir: Path,
+    priv_key: Path = DEFAULT_PRIV_KEY,
+    pub_key: Path | None = DEFAULT_PUB_KEY,
+    source_root: Path = PYTHON_SRC_ROOT,
+    note: str = "",
+) -> Path:
+    if version_code <= 0:
+        raise ValueError("version_code must be > 0")
+    if revision <= 0:
+        raise ValueError("revision must be > 0")
+    if not rel_files:
+        raise ValueError("No Python files specified for hotfix")
+
+    file_blobs: dict[str, bytes] = {}
+    file_hashes: dict[str, str] = {}
+    for raw_rel in sorted(set(rel_files)):
+        rel = raw_rel.strip().replace("\\", "/").lstrip("/")
+        if not rel.endswith(".py") or ".." in rel.split("/") or rel.startswith("vendor/"):
+            raise ValueError(f"Disallowed hotfix relative path: {raw_rel}")
+        src = source_root / rel
+        if not src.is_file():
+            raise FileNotFoundError(f"Python source file missing: {src}")
+        data = src.read_bytes()
+        # 语法预检：拒绝把存在语法错误的脚本打进热补丁
+        compile(data, rel, "exec")
+        file_blobs[rel] = data
+        file_hashes[rel] = sha256_hex(data)
+
+    manifest = {
+        "schemaVersion": 1,
+        "targetVersionCode": version_code,
+        "revision": revision,
+        "createdAt": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "note": note,
+        "files": file_hashes,
+    }
+    manifest_bytes = (json.dumps(manifest, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    sig_b64 = sign_and_verify_openssl(manifest_bytes, priv_key, pub_key)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"BD2-ToolsBox-pypatch-vc{version_code}-r{revision}.zip"
+    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", manifest_bytes)
+        zf.writestr("manifest.sig", sig_b64 + "\n")
+        for rel, blob in file_blobs.items():
+            zf.writestr(f"files/{rel}", blob)
+    return out_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build & sign a BD2 ToolsBox Python hotfix archive")
+    parser.add_argument("--version-code", type=int, required=True, help="Target APK versionCode (e.g. 45)")
+    parser.add_argument("--revision", type=int, required=True, help="Monotonic patch revision >= 1")
+    parser.add_argument("--since-tag", default=None, help="Auto-collect modified .py files since git tag")
+    parser.add_argument("--out-dir", default=str(REPO_ROOT / "local" / "hotfix-out"), help="Output directory")
+    parser.add_argument("--priv-key", default=str(DEFAULT_PRIV_KEY), help="ECDSA P-256 private key PEM")
+    parser.add_argument("--pub-key", default=str(DEFAULT_PUB_KEY), help="ECDSA P-256 public key PEM")
+    parser.add_argument("--note", default="", help="Short patch summary note")
+    parser.add_argument("files", nargs="*", help="Relative paths under app/src/main/python/")
+    args = parser.parse_args(argv)
+
+    rels = list(args.files)
+    if args.since_tag:
+        rels.extend(collect_changed_py_files(args.since_tag))
+    rels = sorted(set(rels))
+    if not rels:
+        sys.stderr.write("ERROR: No modified .py files found to package.\n")
+        return 1
+
+    out_zip = build_hotfix_zip(
+        version_code=args.version_code,
+        revision=args.revision,
+        rel_files=rels,
+        out_dir=Path(args.out_dir),
+        priv_key=Path(args.priv_key),
+        pub_key=Path(args.pub_key) if args.pub_key else None,
+        note=args.note,
+    )
+    print(f"Built & verified signed hotfix: {out_zip} ({os.path.getsize(out_zip)} bytes)")
+    print(f"Included files ({len(rels)}): {', '.join(rels)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

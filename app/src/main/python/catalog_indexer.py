@@ -241,10 +241,6 @@ def _address_aliases(segment):
     for registered, asset_name in _ADDRESS_EXT_ALIASES:
         if low.endswith(registered):
             aliases.add(low[:-len(registered)] + asset_name)
-    m = _ILLUST_CHAR_PREFAB.match(low)
-    if m:
-        cid = m.group(1)
-        aliases.update((f"char{cid}.skel", f"char{cid}.atlas"))
     m = _ILLUST_NPC_PREFAB.match(low)
     if m:
         nid = m.group(1)
@@ -285,6 +281,7 @@ def build_catalog_asset_index(catalog_content, wanted_keys=None):
     index = {}
     wanted = None if wanted_keys is None else set(wanted_keys)
     catalog = Catalog(catalog_content)
+    fallback_char_prefabs = []
     fallback_special_prefabs = []
     for i in range(len(catalog.entries)):
         entry_index = i
@@ -299,6 +296,9 @@ def build_catalog_asset_index(catalog_content, wanted_keys=None):
             continue
 
         addr_seg = address.rsplit('/', 1)[-1]
+        m_char_prefab = _ILLUST_CHAR_PREFAB.match(addr_seg.lower())
+        if m_char_prefab:
+            fallback_char_prefabs.append((m_char_prefab.group(1), bundle_name))
         m_prefab = _SPECIAL_ILLUST_PREFAB.match(addr_seg.lower())
         if m_prefab:
             fallback_special_prefabs.append((m_prefab.group(1), bundle_name))
@@ -330,6 +330,17 @@ def build_catalog_asset_index(catalog_content, wanted_keys=None):
             bundles = index.setdefault(alias, [])
             if bundle_name not in bundles:
                 bundles.append(bundle_name)
+
+    # 仅当某个角色既无独立 charXXXXXX.skel 也无 cutscene_charXXXXXX.skel 时才用 illust_char prefab 兜底，
+    # 避免 4KB 纯 UI Prefab 空壳包污染真实 SkeletonData 骨骼包（或拦截无前缀过场 Mod 桥接）。
+    for cid, bundle_name in fallback_char_prefabs:
+        if f"char{cid}.skel" in index or f"cutscene_char{cid}.skel" in index:
+            continue
+        for alias in (f"char{cid}.skel", f"char{cid}.atlas"):
+            if wanted is not None and alias not in wanted:
+                continue
+            if alias not in index:
+                index[alias] = [bundle_name]
 
     # 仅当某个 SpecialIllustN 没有 .playable 条目（如 SpecialIllust181）时，
     # 才用其 .prefab 条目兜底补充 .skel/.atlas 键，避免与 .playable 产生双包歧义。

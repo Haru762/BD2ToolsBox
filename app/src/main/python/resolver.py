@@ -152,37 +152,35 @@ def asset_name_candidates(base_name, with_cutscene=True):
     return candidates
 
 
-def _expand_candidates(base_name):
-    """mod 文件名 → 索引里可能登记过的资产名列表（全部小写）。
+def _split_candidates(base_name):
+    """返回 (主候选列表, cutscene_前缀桥接兜底列表)。
 
-    桥接基于「复合扩展名的首段」：char000104.atlas.txt 的复合扩展名是
-    .atlas.txt，剥掉它得词干 char000104，加回首段 .atlas → char000104.atlas。
-
-    PC mod 作者的文件名经常不带 cutscene_ 前缀（char066401.skel），而
-    catalog 地址末段带前缀（cutscene_char066401.skel.bytes）。对没有
-    前缀的候选补一个带前缀的变体，让这类 mod 也能在 catalog 里找到目标。
+    主候选（无 cutscene_ 前缀猜测）跨本地扫描索引与 catalog 表都优先于
+    cutscene_ 前缀桥接：若本地只扫到了过场包 cutscene_charXXXXXX 而未扫到
+    立绘包 charXXXXXX，catalog 表里的精确同名 charXXXXXX 必须胜出，绝不能被
+    本地表的 cutscene_ 猜测截胡错配进技能动画包。
     """
-    candidates = asset_name_candidates(base_name, with_cutscene=False)
-    expanded = asset_name_candidates(base_name)
-    # 约会 prefab 桥：illust_dating11.atlas → 也试 illust_dating11.prefab。
-    # catalog 里约会 spine 只登记为 prefab 地址（char/datingillust/
-    # illust_datingNN.prefab），atlas/skel/png 名一概没有 —— 没有本地扫描
-    # 索引时（「建立文件索引」未完成）约会 mod 全落 UNKNOWN，UI 上表现为
-    # 角色页的「心契之约」分区整体消失。限定 illust_dating 词干：通用的
-    # {stem}.prefab 桥会把立绘 mod 错配到 UI prefab 包（char020801.prefab
-    # 确实存在但属于立绘包，不是过场目标）。分页后缀（_2/_3）产生的
-    # prefab 变体在 catalog 里不存在，查不到就留在 unresolved，无害。
-    for c in candidates:
+    primary = list(asset_name_candidates(base_name, with_cutscene=False))
+    all_with_cutscene = asset_name_candidates(base_name, with_cutscene=True)
+    bridged = [c for c in all_with_cutscene if c not in primary]
+    # 约会 prefab 桥与好感插画桥均属于该资产自身的精确地址别名，归入主候选
+    for c in list(primary):
         stem = c.split('.', 1)[0]
         if stem.startswith('illust_dating'):
             prefab = stem + '.prefab'
-            if prefab not in expanded:
-                expanded.append(prefab)
+            if prefab not in primary:
+                primary.append(prefab)
         if c.endswith('.png') and stem in SPECIAL_ILLUST_ADDRESS_TO_ASSET:
             mapped = SPECIAL_ILLUST_ADDRESS_TO_ASSET[stem] + '.png'
-            if mapped not in expanded:
-                expanded.append(mapped)
-    return expanded
+            if mapped not in primary:
+                primary.append(mapped)
+    return primary, bridged
+
+
+def _expand_candidates(base_name):
+    """mod 文件名 → 索引里可能登记过的资产名列表（全部小写，主候选在前、桥接在后）。"""
+    primary, bridged = _split_candidates(base_name)
+    return primary + [c for c in bridged if c not in primary]
 
 
 def candidate_keys(file_names):
@@ -305,17 +303,26 @@ def resolve_mod_folder(mod_file_names, local_index):
     unresolved = []
     for file_name in mod_file_names or []:
         base_name = Path(file_name).name
-        candidates = _expand_candidates(base_name)
+        primary_cands, bridged_cands = _split_candidates(base_name)
+        candidates = primary_cands + [c for c in bridged_cands if c not in primary_cands]
 
         by_bundle = {}
         strategy = 'LOCAL_SCAN'
-        for index in (asset_to_bundles, catalog_asset_to_bundle):
-            for candidate in candidates:
-                for bundle in _as_bundle_names(index.get(candidate)):
-                    by_bundle.setdefault(bundle, candidate)
+        # 第一优先级：无前缀猜测的主候选（跨本地扫描表与 catalog 表）。
+        # 第二优先级：仅当主候选在两张表均未命中时，才回退尝试 cutscene_ 前缀桥接。
+        for tier in (primary_cands, bridged_cands):
+            if not tier:
+                continue
+            for idx_name, index in (('LOCAL_SCAN', asset_to_bundles),
+                                    ('CATALOG_ONLY', catalog_asset_to_bundle)):
+                for candidate in tier:
+                    for bundle in _as_bundle_names(index.get(candidate)):
+                        by_bundle.setdefault(bundle, candidate)
+                if by_bundle:
+                    strategy = idx_name
+                    break
             if by_bundle:
                 break
-            strategy = 'CATALOG_ONLY'
 
         if by_bundle:
             matches.append({

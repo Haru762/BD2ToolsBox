@@ -64,6 +64,10 @@ class UpdateViewModel @Inject constructor(
     private val _updateChecking = MutableStateFlow(false)
     val updateChecking: StateFlow<Boolean> = _updateChecking.asStateFlow()
 
+    private val _hotfixAppliedSeq = MutableStateFlow(0)
+    /** 每次后台成功应用一份新的 Python 引擎热补丁时递增，供界面联动刷新 Mod 解析缓存。 */
+    val hotfixAppliedSeq: StateFlow<Int> = _hotfixAppliedSeq.asStateFlow()
+
     private val _betaChannel = MutableStateFlow(repository.isBetaChannelEnabled())
     val betaChannel: StateFlow<Boolean> = _betaChannel.asStateFlow()
 
@@ -126,11 +130,30 @@ class UpdateViewModel @Inject constructor(
             try {
                 val release = repository.fetchLatest(channel)
                 if (generation != checkGeneration) return@launch
+                val appliedHotfixRev = if (release != null) {
+                    runCatching { repository.syncPythonHotfix(release) }.getOrDefault(0)
+                } else 0
+                if (appliedHotfixRev > 0) {
+                    _hotfixAppliedSeq.value += 1
+                }
+                if (generation != checkGeneration) return@launch
                 when {
                     release == null ->
                         if (!auto) toast(I18n.tr("检查更新失败：连不上 GitHub，请检查网络或代理", "Update check failed: cannot reach GitHub. Check network or proxy."))
                     !repository.isNewerThanInstalled(release.version) ->
-                        if (!auto) toast(I18n.tr("已是最新版本（当前 ${repository.installedVersion()}）", "Already up to date (${repository.installedVersion()})"))
+                        if (!auto) {
+                            if (appliedHotfixRev > 0) {
+                                toast(I18n.tr("已应用底层热更新 (r$appliedHotfixRev)", "Applied engine hotfix (r$appliedHotfixRev)"))
+                            } else {
+                                val activeRev = repository.activePythonHotfixRevision()
+                                val verLabel = if (activeRev > 0) {
+                                    "${repository.installedVersion()} · r$activeRev"
+                                } else {
+                                    repository.installedVersion()
+                                }
+                                toast(I18n.tr("已是最新版本（当前 $verLabel）", "Already up to date ($verLabel)"))
+                            }
+                        }
                     auto && (_updateApkReady.value != null || release.version == ignoredUpdateVersion()) -> Unit
                     else -> _latestRelease.value = release
                 }

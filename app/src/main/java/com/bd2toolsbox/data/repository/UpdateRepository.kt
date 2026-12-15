@@ -137,7 +137,9 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
         /** 这个 release 附带的全部 APK 资产。 */
         val apkAssets: List<ApkAsset> = emptyList(),
         /** 是否为 Beta 预发布版本。 */
-        val isPrerelease: Boolean = false
+        val isPrerelease: Boolean = false,
+        /** 随 Release 附带的 Python 签名热补丁包（按 targetVersionCode 精确匹配本机版本）。 */
+        val pyPatchAssets: List<com.bd2toolsbox.core.python.PythonHotfixManager.PatchAssetDescriptor> = emptyList()
     )
 
     /** release 里的一个 APK 资产。 */
@@ -203,11 +205,19 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
 
     internal fun parseReleaseList(body: String): Release? = try {
         val arr = Json.parseToJsonElement(body) as? JsonArray
-        arr?.mapNotNull { el ->
+        val parsed = arr?.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
             val isDraft = obj.bool("draft") == true
             if (isDraft) null else parseReleaseObject(obj)
-        }?.maxWithOrNull { a, b -> compare(a.version, b.version) }
+        }
+        val newest = parsed?.maxWithOrNull { a, b -> compare(a.version, b.version) }
+        if (newest == null) {
+            null
+        } else {
+            val allPatches = parsed.flatMap { it.pyPatchAssets }
+                .distinctBy { "${it.targetVersionCode}:${it.revision}" }
+            newest.copy(pyPatchAssets = allPatches)
+        }
     } catch (e: Exception) {
         Log.w(TAG, "releases 列表解析失败", e)
         null
@@ -234,7 +244,8 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
             htmlUrl = root.text("html_url")
                 ?.takeIf { it.startsWith("https://") } ?: RELEASES_PAGE,
             apkAssets = parseApkAssets(root),
-            isPrerelease = isPre
+            isPrerelease = isPre,
+            pyPatchAssets = parsePyPatchAssets(root)
         )
     }
 
@@ -689,6 +700,105 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
     } catch (e: Exception) {
         Log.w(TAG, "assets 解析失败", e)
         emptyList()
+    }
+
+    private fun parsePyPatchAssets(
+        root: JsonObject
+    ): List<com.bd2toolsbox.core.python.PythonHotfixManager.PatchAssetDescriptor> = try {
+        (root["assets"] as? JsonArray)
+            ?.mapNotNull { el ->
+                val a = el as? JsonObject ?: return@mapNotNull null
+                val name = a.text("name").orEmpty()
+                val url = a.text("browser_download_url")?.takeIf { it.startsWith("https://") }
+                    ?: return@mapNotNull null
+                com.bd2toolsbox.core.python.PythonHotfixManager.parsePatchAssetName(
+                    name = name,
+                    url = url,
+                    bytes = a.long("size") ?: 0L,
+                )
+            }.orEmpty()
+    } catch (e: Exception) {
+        Log.w(TAG, "pypatch assets 解析失败", e)
+        emptyList()
+    }
+
+    fun activePythonHotfixRevision(): Int {
+        val vc = installedVersionCode()
+        if (vc <= 0L) return 0
+        return com.bd2toolsbox.core.python.PythonHotfixManager.activeRevision(appContext.filesDir, vc)
+    }
+
+    /**
+     * 复用同一次 Release 查询结果，检查并静默安装适用于本机 `versionCode` 的最新签名 Python 热补丁。
+     * 返回新生效的补丁 `revision`（无可用新补丁或校验未过返回 `0`）。
+     */
+    suspend fun syncPythonHotfix(release: Release?): Int = withContext(Dispatchers.IO) {
+        if (release == null || release.pyPatchAssets.isEmpty()) return@withContext 0
+        val vc = installedVersionCode()
+        if (vc <= 0L) return@withContext 0
+        val filesDir = appContext.filesDir ?: return@withContext 0
+        val currentRev = com.bd2toolsbox.core.python.PythonHotfixManager.activeRevision(filesDir, vc)
+        val candidate = release.pyPatchAssets
+            .filter {
+                it.targetVersionCode == vc &&
+                    it.revision > currentRev &&
+                    !com.bd2toolsbox.core.python.PythonHotfixManager.isRevisionBroken(filesDir, vc, it.revision)
+            }
+            .maxByOrNull { it.revision }
+            ?: return@withContext 0
+
+        val tmpZip = File(appContext.cacheDir, "pypatch_dl_${vc}_r${candidate.revision}.zip")
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(candidate.url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 20000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", UA)
+            }
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                AppLog.w(TAG, "Python hotfix download non-200: ${conn.responseCode} (${candidate.name})")
+                return@withContext 0
+            }
+            val jobCtx = currentCoroutineContext()
+            AtomicFileWriter(canOverwriteInPlace = { true }).write(tmpZip) { out ->
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(8192)
+                    var total = 0L
+                    while (true) {
+                        jobCtx.ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > 4L * 1024L * 1024L) {
+                            throw IOException("Python hotfix exceeds 4 MiB limit")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            val installed = com.bd2toolsbox.core.python.PythonHotfixManager.installVerifiedArchive(
+                filesDir = filesDir,
+                zipFile = tmpZip,
+                currentVersionCode = vc,
+            )
+            com.bd2toolsbox.core.python.PythonRuntime.applyActiveHotfix(appContext, forceReload = true)
+            // 复核挂载后未被自检熔断回退
+            if (com.bd2toolsbox.core.python.PythonHotfixManager.activeRevision(filesDir, vc) == installed.revision) {
+                installed.revision
+            } else {
+                0
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, "Python hotfix sync skipped/failed (${candidate.name})", e)
+            0
+        } finally {
+            conn?.disconnect()
+            runCatching { tmpZip.delete() }
+        }
     }
 
 }
