@@ -866,4 +866,61 @@ class PcExclusiveInstallWiringTest {
         assertEquals(listOf("b_stand"), noCloud.missingInGameTargets.map { it.bundleName })
         assertEquals(listOf("b_conflict"), noCloud.effectiveTargets.map { it.bundleName })
     }
+
+    @Test
+    fun uninstalledModSharingBundleWithInstalledAppModStaysNotInstalledWhileUntrackedModifiedBundleReportsExternal() {
+        assertTrue(
+            repo.put(
+                InstalledModRecord(
+                    modUri = "content://mods/installed_mod_a",
+                    modName = "Installed Mod A",
+                    familyKey = "char000101",
+                    snapshotTargetHash = "shared_bundle",
+                    quality = "HIGH",
+                    usedAstc = true,
+                    installedAt = 100L,
+                )
+            ) !is com.bd2toolsbox.core.storage.LedgerWrite.Failed
+        )
+        setField(
+            "bundleCleanStates",
+            mapOf(
+                "shared_bundle" to BundleCleanState.MODIFIED,
+                "external_bundle" to BundleCleanState.MODIFIED,
+            ),
+        )
+
+        fun mod(uriStr: String, bundle: String) = ModInfo(
+            name = uriStr,
+            character = "Lathel",
+            costume = "Default",
+            type = "idle",
+            isEnabled = false,
+            uri = mockk<Uri>().also { every { it.toString() } returns uriStr },
+            targetHashedName = bundle,
+            isDirectory = true,
+            resolutionState = ResolutionState.KNOWN,
+        )
+
+        val applyMethod = MainViewModel::class.java.getDeclaredMethod("applyInstallState", List::class.java)
+            .apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val evaluated = applyMethod.invoke(
+            vm,
+            listOf(
+                mod("content://mods/installed_mod_a", "shared_bundle"),
+                mod("content://mods/uninstalled_mod_b", "shared_bundle"),
+                mod("content://mods/uninstalled_mod_c", "external_bundle"),
+            ),
+        ) as List<ModInfo>
+
+        assertEquals(
+            listOf(
+                ModInstallState.INSTALLED,
+                ModInstallState.NOT_INSTALLED,
+                ModInstallState.MODIFIED_BY_OTHER,
+            ),
+            evaluated.map { it.installState },
+        )
+    }
 }

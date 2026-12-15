@@ -6200,15 +6200,12 @@ class MainViewModel @Inject constructor(
      *
      * 记账里有 + bundle 已被修改 → 生效中
      * 记账里有 + bundle 是干净原版/版本不符 → 需重新应用（被还原过，或游戏更新了）
-     * 记账里没有 + bundle 已被修改 → 被其他工具改过（装入前会先取回官方原版做基底）
+     * 记账里没有 + bundle 已被本 app 其他装入记录修改 → 未装入（避免同包多角色/多套 Mod 误标「被其他工具修改」）
+     * 记账里没有且该 bundle 无本 app 任何装入记录 + bundle 已被修改 → 被其他工具修改（装入前会先取回官方原版做基底）
      */
     private fun applyInstallState(mods: List<ModInfo>): List<ModInfo> {
         val states = bundleCleanStates
-        val records = if (true) {
-            installedModRepository.load()
-        } else {
-            emptyMap()
-        }
+        val records = installedModRepository.load()
 
         if (states.isEmpty()) {
             // 无法校验：记账里有的标 UNVERIFIED，其余保持未装
@@ -6219,21 +6216,19 @@ class MainViewModel @Inject constructor(
             }
         }
 
+        val trackedTargetHashes: Set<String> =
+            records.values.mapTo(HashSet(records.size)) { it.snapshotTargetHash }
+
         return mods.map { mod ->
             val targetHash = mod.targetHash
-            // 账本按 mod uri 索引，直接命中即可。以前是拿 mod 自己的 familyKey 去查
-            // 「一包一条」的记录，同包第二个 mod 必然查不到，于是被误判成
-            // MODIFIED_BY_OTHER（界面上显示「被其他工具改过」）。
             val recorded = records.containsKey(mod.uri.toString())
             val clean = targetHash?.let { states[it] } ?: BundleCleanState.UNKNOWN
-            val modifiedByPcExclusiveOnly = targetHash != null &&
-                records.containsKey(pcExclusiveUriFor(targetHash)) &&
-                records.values.none { it.snapshotTargetHash == targetHash && !isPcExclusiveModUri(it.modUri) }
+            val modifiedByApp = targetHash != null && targetHash in trackedTargetHashes
 
             val state = when {
                 recorded && clean == BundleCleanState.MODIFIED -> ModInstallState.INSTALLED
                 recorded -> ModInstallState.STALE
-                clean == BundleCleanState.MODIFIED && modifiedByPcExclusiveOnly -> ModInstallState.NOT_INSTALLED
+                clean == BundleCleanState.MODIFIED && modifiedByApp -> ModInstallState.NOT_INSTALLED
                 clean == BundleCleanState.MODIFIED -> ModInstallState.MODIFIED_BY_OTHER
                 clean == BundleCleanState.UNKNOWN -> ModInstallState.UNVERIFIED
                 else -> ModInstallState.NOT_INSTALLED
