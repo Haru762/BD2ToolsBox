@@ -76,6 +76,9 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
         private const val KEY_DL_INTERNAL = "download_internal"
         private const val KEY_DL_INVALIDATED = "download_invalidated"
         private const val KEY_BETA_CHANNEL = "beta_channel_enabled"
+        /** 独立静态热更分支索引地址（走 raw.githubusercontent.com CDN，零 Release 污染且不占 GitHub API 60/h 配额）。 */
+        private const val HOTFIX_RAW_BASE = "https://raw.githubusercontent.com/Haru762/BD2ToolsBox/hotfix/"
+        private const val HOTFIX_INDEX_URL = "${HOTFIX_RAW_BASE}index.json"
         /** 应用进程内直连流式下载（不经过系统 DownloadManager，继承本应用代理并直接落入内部 filesDir/updates）。 */
         internal const val DIRECT_DOWNLOAD_ID = Long.MAX_VALUE - 1L
 
@@ -728,17 +731,52 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
         return com.bd2toolsbox.core.python.PythonHotfixManager.activeRevision(appContext.filesDir, vc)
     }
 
+    private fun fetchHotfixIndexPatches(): List<com.bd2toolsbox.core.python.PythonHotfixManager.PatchAssetDescriptor> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val bust = System.currentTimeMillis() / 60_000L
+            conn = (URL("$HOTFIX_INDEX_URL?t=$bust").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 10000
+                instanceFollowRedirects = true
+                useCaches = false
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Cache-Control", "no-cache")
+            }
+            when (conn.responseCode) {
+                HttpURLConnection.HTTP_OK -> {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    com.bd2toolsbox.core.python.PythonHotfixManager.parseHotfixIndex(body, HOTFIX_RAW_BASE)
+                }
+                HttpURLConnection.HTTP_NOT_FOUND -> emptyList()
+                else -> {
+                    AppLog.d(TAG, "Hotfix index HTTP ${conn.responseCode}")
+                    emptyList()
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     /**
-     * 复用同一次 Release 查询结果，检查并静默安装适用于本机 `versionCode` 的最新签名 Python 热补丁。
-     * 返回新生效的补丁 `revision`（无可用新补丁或校验未过返回 `0`）。
+     * 从独立 `hotfix` 静态分支拉取 `index.json`，检查并静默安装适用于本机 `versionCode` 的最新签名 Python 热补丁。
+     * 无需发布 GitHub Release，Release 下载页不挂载任何 `.zip`；返回新生效的补丁 `revision`（无新补丁返回 `0`）。
      */
-    suspend fun syncPythonHotfix(release: Release?): Int = withContext(Dispatchers.IO) {
-        if (release == null || release.pyPatchAssets.isEmpty()) return@withContext 0
+    suspend fun syncPythonHotfix(release: Release? = null): Int = withContext(Dispatchers.IO) {
         val vc = installedVersionCode()
         if (vc <= 0L) return@withContext 0
         val filesDir = appContext.filesDir ?: return@withContext 0
+        val branchPatches = fetchHotfixIndexPatches()
+        val allPatches = (branchPatches + release?.pyPatchAssets.orEmpty())
+            .distinctBy { "${it.targetVersionCode}:${it.revision}" }
+        if (allPatches.isEmpty()) return@withContext 0
+
         val currentRev = com.bd2toolsbox.core.python.PythonHotfixManager.activeRevision(filesDir, vc)
-        val candidate = release.pyPatchAssets
+        val candidate = allPatches
             .filter {
                 it.targetVersionCode == vc &&
                     it.revision > currentRev &&
@@ -755,13 +793,16 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
                 connectTimeout = 10000
                 readTimeout = 20000
                 instanceFollowRedirects = true
+                useCaches = false
                 setRequestProperty("User-Agent", UA)
+                setRequestProperty("Cache-Control", "no-cache")
             }
             if (conn.responseCode != HttpURLConnection.HTTP_OK) {
                 AppLog.w(TAG, "Python hotfix download non-200: ${conn.responseCode} (${candidate.name})")
                 return@withContext 0
             }
             val jobCtx = currentCoroutineContext()
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
             AtomicFileWriter(canOverwriteInPlace = { true }).write(tmpZip) { out ->
                 conn.inputStream.use { input ->
                     val buf = ByteArray(8192)
@@ -774,8 +815,15 @@ class UpdateRepository @Inject constructor(@ApplicationContext private val appCo
                         if (total > 4L * 1024L * 1024L) {
                             throw IOException("Python hotfix exceeds 4 MiB limit")
                         }
+                        digest.update(buf, 0, n)
                         out.write(buf, 0, n)
                     }
+                }
+            }
+            if (candidate.sha256.isNotEmpty()) {
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualSha.equals(candidate.sha256, ignoreCase = true)) {
+                    throw SecurityException("Hotfix outer zip SHA-256 mismatch for ${candidate.name}")
                 }
             }
             val installed = com.bd2toolsbox.core.python.PythonHotfixManager.installVerifiedArchive(

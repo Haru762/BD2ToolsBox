@@ -789,6 +789,52 @@ class RepackTest(unittest.TestCase):
         self.assertEqual((255, 0, 0, 255), written[0].getpixel((1, 1)))
         self.assertEqual((255, 255, 255, 255), written[0].getpixel((0, 1)))
 
+    def test_multi_pack_title_special_modfiles_with_bg_original_map_to_distinct_pack_sprites(self):
+        tex5 = FakeObject("Texture2D", "sactx-0-LocalPackTitle5_JP", image=Image.new("RGBA", (2, 2), "white"))
+        tex1003 = FakeObject("Texture2D", "sactx-0-LocalPackTitle1003_JP", image=Image.new("RGBA", (2, 2), "white"))
+        for sub, stem, png_name, color in (
+            ("mod_0", "pack5_title1", "wallpaper.png", "red"),
+            ("mod_1", "pack1003_title1", "custom_bg.png", "blue"),
+        ):
+            d = self.mod / sub
+            (d / "textures").mkdir(parents=True)
+            (d / f"{stem}.modfile").write_text(
+                json.dumps({
+                    "version": 2,
+                    "type": "special",
+                    "modify": [{"original": "bg", "assetName": png_name}],
+                }),
+                encoding="utf-8",
+            )
+            save_scrubbed_png(d / "textures" / png_name, (1, 1), color)
+
+        r5 = SimpleNamespace(texture=SimpleNamespace(deref=lambda: tex5),
+                             textureRect=SimpleNamespace(x=0, y=0, width=1, height=1))
+        r1003 = SimpleNamespace(texture=SimpleNamespace(deref=lambda: tex1003),
+                                textureRect=SimpleNamespace(x=1, y=0, width=1, height=1))
+        atlas5 = FakeObject(
+            "SpriteAtlas", "LocalPackTitle5_JP",
+            m_PackedSpriteNamesToIndex=["pack5_title1"],
+            m_RenderDataMap=[(("k5", 0), r5)],
+        )
+        atlas1003 = FakeObject(
+            "SpriteAtlas", "LocalPackTitle1003_JP",
+            m_PackedSpriteNamesToIndex=["pack1003_title1"],
+            m_RenderDataMap=[(("k1003", 0), r1003)],
+        )
+        self.base.objects.extend([
+            FakeObject("Sprite", "pack5_title1", m_RenderDataKey=("k5", 0)),
+            FakeObject("Sprite", "pack1003_title1", m_RenderDataKey=("k1003", 0)),
+            tex5, tex1003, atlas5, atlas1003,
+        ])
+        written = {}
+        with mock.patch.object(repacker, "_write_rgba_texture",
+                               side_effect=lambda obj, image: written.setdefault(obj.read().m_Name, image.copy())):
+            ok, msg = self.repack()
+        self.assertTrue(ok, msg)
+        self.assertEqual((255, 0, 0, 255), written["sactx-0-LocalPackTitle5_JP"].getpixel((0, 1)))
+        self.assertEqual((0, 0, 255, 255), written["sactx-0-LocalPackTitle1003_JP"].getpixel((1, 1)))
+
     def test_pot_rescaled_spine_texture_is_accepted_while_half_page_still_fails(self):
         self.write_atlas_pages([("hero.png", (1937, 1032))])
         Image.new("RGBA", (2048, 1024), "red").save(self.mod / "hero.png")

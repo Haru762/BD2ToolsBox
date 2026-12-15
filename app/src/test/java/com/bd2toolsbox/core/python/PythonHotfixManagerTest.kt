@@ -259,30 +259,85 @@ class PythonHotfixManagerTest {
         if (!privKey.isFile || !script.isFile) return // Skipped on CI where local/signing is absent
 
         val outDir = temp.newFolder("cli_out")
+        val hotfixBranchDir = temp.newFolder("hotfix_branch")
         val proc = ProcessBuilder(
             "python3",
             script.absolutePath,
-            "--version-code", "45",
+            "--version-code", "46",
             "--revision", "1",
             "--out-dir", outDir.absolutePath,
+            "--update-index", hotfixBranchDir.absolutePath,
             "--note", "cli-e2e-check",
             "resolver.py",
-            "catalog_indexer.py",
+            "repacker/repacker.py",
         ).redirectErrorStream(true).start()
         val output = proc.inputStream.bufferedReader().readText()
         assertEquals("CLI packer failed: $output", 0, proc.waitFor())
 
-        val produced = File(outDir, "BD2-ToolsBox-pypatch-vc45-r1.zip")
+        val indexFile = File(hotfixBranchDir, "index.json")
+        assertTrue(indexFile.isFile)
+        val parsedList = PythonHotfixManager.parseHotfixIndex(indexFile.readText())
+        assertEquals(1, parsedList.size)
+        val entry = parsedList.single()
+        assertEquals(46L, entry.targetVersionCode)
+        assertEquals(1, entry.revision)
+        assertEquals(
+            "https://raw.githubusercontent.com/Haru762/BD2ToolsBox/hotfix/patches/BD2-ToolsBox-pypatch-vc46-r1.zip",
+            entry.url,
+        )
+        assertEquals(64, entry.sha256.length)
+
+        val produced = File(hotfixBranchDir, "patches/BD2-ToolsBox-pypatch-vc46-r1.zip")
         assertTrue(produced.isFile)
+        assertEquals(sha256Hex(produced.readBytes()), entry.sha256)
+
         val filesDir = temp.newFolder("verify_prod_key")
         val installed = PythonHotfixManager.installVerifiedArchive(
             filesDir = filesDir,
             zipFile = produced,
-            currentVersionCode = 45L,
+            currentVersionCode = 46L,
             // Uses DEFAULT_PUBLIC_KEY_SPKI_BASE64 embedded in production APK!
         )
-        assertEquals(45L, installed.targetVersionCode)
+        assertEquals(46L, installed.targetVersionCode)
         assertEquals(1, installed.revision)
-        assertEquals(setOf("resolver.py", "catalog_indexer.py"), installed.relativeFiles)
+        assertEquals(setOf("resolver.py", "repacker/repacker.py"), installed.relativeFiles)
+    }
+
+    @Test
+    fun hotfixIndexParserEnforcesOfficialDomainAllowlistAndMetadataConsistency() {
+        val body = """
+            {
+              "schemaVersion": 1,
+              "patches": [
+                {
+                  "targetVersionCode": 46,
+                  "revision": 2,
+                  "name": "BD2-ToolsBox-pypatch-vc46-r2.zip",
+                  "url": "patches/BD2-ToolsBox-pypatch-vc46-r2.zip",
+                  "size": 18000,
+                  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                },
+                {
+                  "targetVersionCode": 46,
+                  "revision": 3,
+                  "name": "BD2-ToolsBox-pypatch-vc46-r3.zip",
+                  "url": "https://evil.example.com/BD2-ToolsBox-pypatch-vc46-r3.zip"
+                },
+                {
+                  "targetVersionCode": 99,
+                  "revision": 4,
+                  "name": "BD2-ToolsBox-pypatch-vc46-r4.zip",
+                  "url": "patches/BD2-ToolsBox-pypatch-vc46-r4.zip"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = PythonHotfixManager.parseHotfixIndex(body)
+        assertEquals(1, parsed.size)
+        assertEquals(2, parsed.single().revision)
+        assertEquals(
+            "https://raw.githubusercontent.com/Haru762/BD2ToolsBox/hotfix/patches/BD2-ToolsBox-pypatch-vc46-r2.zip",
+            parsed.single().url,
+        )
     }
 }

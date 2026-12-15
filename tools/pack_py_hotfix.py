@@ -2,15 +2,16 @@
 """打包并签名 BD2 ToolsBox Python 引擎热补丁（ECDSA P-256 / SHA256withECDSA）。
 
 产物命名：BD2-ToolsBox-pypatch-vc<targetVersionCode>-r<revision>.zip
-直接上传至对应版本的 GitHub Release 附件（`gh release upload v<ver> <zip> --clobber`），
-客户端启动检查更新或手动点「检查」时即可复用同一次 Release API 响应静默验签热更。
+分发方式：推送至仓库独立的 `hotfix` 静态分支（`index.json` + `patches/*.zip`），
+完全无需发布 GitHub Release，GitHub Releases 页面仅展示 `.apk` 安装包。
 
 示例：
-  # 1) 指定单个或多个相对 app/src/main/python/ 的脚本文件
-  python3 tools/pack_py_hotfix.py --version-code 45 --revision 1 resolver.py catalog_indexer.py
+  # 1) 打包签名并自动更新 hotfix 分支工作目录的 index.json 与 patches/
+  python3 tools/pack_py_hotfix.py --version-code 46 --revision 1 \
+      --update-index local/hotfix-branch --note "修复特殊图集解析" repacker/repacker.py
 
   # 2) 自动对比某个 Git Tag 以来 app/src/main/python/ 下所有改动过的 .py 文件
-  python3 tools/pack_py_hotfix.py --version-code 45 --revision 1 --since-tag v0.5.0 --note "修复特殊图集解析"
+  python3 tools/pack_py_hotfix.py --version-code 46 --revision 1 --since-tag v0.5.0-beta.4
 """
 from __future__ import annotations
 
@@ -133,12 +134,56 @@ def build_hotfix_zip(
     return out_path
 
 
+def update_hotfix_branch_index(hotfix_dir: Path, zip_path: Path, version_code: int, revision: int, note: str) -> Path:
+    patches_dir = hotfix_dir / "patches"
+    patches_dir.mkdir(parents=True, exist_ok=True)
+    dest_zip = patches_dir / zip_path.name
+    zip_bytes = zip_path.read_bytes()
+    if dest_zip.resolve() != zip_path.resolve():
+        dest_zip.write_bytes(zip_bytes)
+
+    index_path = hotfix_dir / "index.json"
+    existing_patches: list[dict] = []
+    if index_path.is_file():
+        try:
+            loaded = json.loads(index_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("patches"), list):
+                existing_patches = [p for p in loaded["patches"] if isinstance(p, dict)]
+        except Exception:
+            existing_patches = []
+
+    kept = [
+        p for p in existing_patches
+        if not (p.get("targetVersionCode") == version_code and p.get("revision") == revision)
+    ]
+    kept.append({
+        "targetVersionCode": version_code,
+        "revision": revision,
+        "name": zip_path.name,
+        "url": f"patches/{zip_path.name}",
+        "size": len(zip_bytes),
+        "sha256": sha256_hex(zip_bytes),
+        "note": note,
+        "updatedAt": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    })
+    kept.sort(key=lambda x: (int(x.get("targetVersionCode", 0)), int(x.get("revision", 0))))
+    doc = {
+        "schemaVersion": 1,
+        "patches": kept,
+    }
+    tmp_index = hotfix_dir / "index.json.tmp"
+    tmp_index.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp_index, index_path)
+    return index_path
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build & sign a BD2 ToolsBox Python hotfix archive")
-    parser.add_argument("--version-code", type=int, required=True, help="Target APK versionCode (e.g. 45)")
+    parser.add_argument("--version-code", type=int, required=True, help="Target APK versionCode (e.g. 46)")
     parser.add_argument("--revision", type=int, required=True, help="Monotonic patch revision >= 1")
     parser.add_argument("--since-tag", default=None, help="Auto-collect modified .py files since git tag")
     parser.add_argument("--out-dir", default=str(REPO_ROOT / "local" / "hotfix-out"), help="Output directory")
+    parser.add_argument("--update-index", default=None, help="Optional hotfix branch directory to update index.json & patches/")
     parser.add_argument("--priv-key", default=str(DEFAULT_PRIV_KEY), help="ECDSA P-256 private key PEM")
     parser.add_argument("--pub-key", default=str(DEFAULT_PUB_KEY), help="ECDSA P-256 public key PEM")
     parser.add_argument("--note", default="", help="Short patch summary note")
@@ -164,6 +209,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"Built & verified signed hotfix: {out_zip} ({os.path.getsize(out_zip)} bytes)")
     print(f"Included files ({len(rels)}): {', '.join(rels)}")
+    if args.update_index:
+        idx = update_hotfix_branch_index(
+            hotfix_dir=Path(args.update_index),
+            zip_path=out_zip,
+            version_code=args.version_code,
+            revision=args.revision,
+            note=args.note,
+        )
+        print(f"Updated hotfix branch index: {idx}")
     return 0
 
 

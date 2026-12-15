@@ -130,16 +130,20 @@ class UpdateViewModel @Inject constructor(
             try {
                 val release = repository.fetchLatest(channel)
                 if (generation != checkGeneration) return@launch
-                val appliedHotfixRev = if (release != null) {
-                    runCatching { repository.syncPythonHotfix(release) }.getOrDefault(0)
-                } else 0
+                val appliedHotfixRev = runCatching { repository.syncPythonHotfix(release) }.getOrDefault(0)
                 if (appliedHotfixRev > 0) {
                     _hotfixAppliedSeq.value += 1
                 }
                 if (generation != checkGeneration) return@launch
                 when {
                     release == null ->
-                        if (!auto) toast(I18n.tr("检查更新失败：连不上 GitHub，请检查网络或代理", "Update check failed: cannot reach GitHub. Check network or proxy."))
+                        if (!auto) {
+                            if (appliedHotfixRev > 0) {
+                                toast(I18n.tr("已应用底层热更新 (r$appliedHotfixRev)", "Applied engine hotfix (r$appliedHotfixRev)"))
+                            } else {
+                                toast(I18n.tr("检查更新失败：连不上 GitHub，请检查网络或代理", "Update check failed: cannot reach GitHub. Check network or proxy."))
+                            }
+                        }
                     !repository.isNewerThanInstalled(release.version) ->
                         if (!auto) {
                             if (appliedHotfixRev > 0) {

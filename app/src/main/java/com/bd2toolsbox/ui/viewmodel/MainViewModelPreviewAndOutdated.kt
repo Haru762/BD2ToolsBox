@@ -380,14 +380,27 @@ internal fun MainViewModel.saveFileToDownloadsImpl(context: Context, file: File,
     return null
 }
 
-internal fun MainViewModel.copyDirectoryToCache(context: Context, sourceDir: DocumentFile, destinationDir: File) {
+private val IGNORED_MOD_SUBDIRS = setOf("old", "backup", "backups", "bak", "备份", "__macosx")
+
+internal fun MainViewModel.copyDirectoryToCache(
+    context: Context,
+    sourceDir: DocumentFile,
+    destinationDir: File,
+    depth: Int = 0,
+) {
+    if (depth == 0 && !sourceDir.exists()) {
+        throw IOException("Mod 源文件夹不存在或已被移除：${sourceDir.name.orEmpty()}")
+    }
     if (!destinationDir.isDirectory && !destinationDir.mkdirs()) {
         throw IOException("无法创建 Mod 暂存目录：$destinationDir")
     }
     sourceDir.listFiles().forEach { file ->
         val fileName = file.name ?: return@forEach
-        if (file.isDirectory && fileName.equals("textures", ignoreCase = true)) {
-            copyDirectoryToCache(context, file, File(destinationDir, fileName))
+        if (file.isDirectory) {
+            if (depth < 4 && !fileName.startsWith(".") && fileName.lowercase() !in IGNORED_MOD_SUBDIRS) {
+                val subDest = SafeArchivePaths.resolveInside(destinationDir, fileName)
+                copyDirectoryToCache(context, file, subDest, depth + 1)
+            }
         } else if (file.isFile && (!shouldIgnoreModEntry(fileName) || fileName.endsWith(".modfile", ignoreCase = true))) {
             val destFile = SafeArchivePaths.resolveInside(destinationDir, fileName)
             val input = context.contentResolver.openInputStream(file.uri)

@@ -64,6 +64,7 @@ object PythonHotfixManager {
         val bytes: Long,
         val targetVersionCode: Long,
         val revision: Int,
+        val sha256: String = "",
     )
 
     data class InstalledHotfix(
@@ -78,11 +79,66 @@ object PythonHotfixManager {
 
     private val lock = Any()
 
-    fun parsePatchAssetName(name: String, url: String = "", bytes: Long = 0L): PatchAssetDescriptor? {
+    private val ALLOWED_PATCH_URL_PREFIXES = listOf(
+        "https://raw.githubusercontent.com/Haru762/BD2ToolsBox/",
+        "https://github.com/Haru762/BD2ToolsBox/",
+    )
+
+    fun parsePatchAssetName(
+        name: String,
+        url: String = "",
+        bytes: Long = 0L,
+        sha256: String = "",
+    ): PatchAssetDescriptor? {
         val match = PATCH_ASSET_REGEX.matchEntire(name.trim()) ?: return null
         val vc = match.groupValues[1].toLongOrNull()?.takeIf { it > 0L } ?: return null
         val rev = match.groupValues[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
-        return PatchAssetDescriptor(name.trim(), url, bytes, vc, rev)
+        val normSha = sha256.trim().lowercase(java.util.Locale.ROOT)
+        if (normSha.isNotEmpty() && !SHA256_HEX_REGEX.matches(normSha)) return null
+        return PatchAssetDescriptor(name.trim(), url, bytes, vc, rev, normSha)
+    }
+
+    /**
+     * 解析独立 `hotfix` 静态分支上的 `index.json`，仅放行本仓库官方域名下的签名补丁条目。
+     */
+    fun parseHotfixIndex(
+        body: String,
+        rawBaseUrl: String = "https://raw.githubusercontent.com/Haru762/BD2ToolsBox/hotfix/",
+    ): List<PatchAssetDescriptor> {
+        return try {
+        val root = Json.parseToJsonElement(body) as? JsonObject ?: return emptyList()
+        val schema = (root["schemaVersion"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 1
+        if (schema != SCHEMA_VERSION) return emptyList()
+        val arr = root["patches"] as? JsonArray ?: return emptyList()
+        val normalizedBase = if (rawBaseUrl.endsWith("/")) rawBaseUrl else "$rawBaseUrl/"
+        arr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val name = (obj["name"] as? JsonPrimitive)?.content?.trim().orEmpty()
+            val rawUrl = (obj["url"] as? JsonPrimitive)?.content?.trim().orEmpty()
+            val resolvedUrl = when {
+                rawUrl.isEmpty() -> "${normalizedBase}patches/$name"
+                rawUrl.startsWith("https://") -> rawUrl
+                !rawUrl.contains("://") && !rawUrl.startsWith("/") && ".." !in rawUrl.split("/") ->
+                    normalizedBase + rawUrl.trimStart('/')
+                else -> return@mapNotNull null
+            }
+            if (ALLOWED_PATCH_URL_PREFIXES.none { resolvedUrl.startsWith(it) }) {
+                return@mapNotNull null
+            }
+            val size = (obj["size"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+            val sha = (obj["sha256"] as? JsonPrimitive)?.content.orEmpty()
+            val parsed = parsePatchAssetName(name = name, url = resolvedUrl, bytes = size, sha256 = sha)
+                ?: return@mapNotNull null
+            val explicitVc = (obj["targetVersionCode"] as? JsonPrimitive)?.content?.toLongOrNull()
+            val explicitRev = (obj["revision"] as? JsonPrimitive)?.content?.toIntOrNull()
+            if (explicitVc != null && explicitVc != parsed.targetVersionCode) return@mapNotNull null
+            if (explicitRev != null && explicitRev != parsed.revision) return@mapNotNull null
+            parsed
+        }
+        } catch (e: Exception) {
+            AppLog.w(TAG, "Failed to parse hotfix index.json", e)
+            emptyList()
+        }
     }
 
     fun verifyEcdsaP256(

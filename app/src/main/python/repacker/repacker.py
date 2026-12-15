@@ -1041,15 +1041,38 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
 
         report("Scanning for moddable assets...")
         asset_map = {}
+        bundle_sprite_names = set()
+        sprite_atlas_objs = []
         for obj in env.objects:
-            if obj.type.name not in ("TextAsset", "Texture2D"):
+            tname = obj.type.name
+            if tname == "SpriteAtlas":
+                sprite_atlas_objs.append(obj)
+                continue
+            if tname not in ("TextAsset", "Texture2D", "Sprite"):
                 continue
             try:
                 name = _peek_name(obj)
                 if name:
-                    asset_map.setdefault(name.lower(), []).append(obj)
+                    low_name = name.strip().lower()
+                    if tname == "Sprite":
+                        bundle_sprite_names.add(low_name)
+                    else:
+                        asset_map.setdefault(low_name, []).append(obj)
             except Exception as e:
                 report(f"Could not read asset name: {e}")
+        if not bundle_sprite_names and sprite_atlas_objs:
+            for sa_obj in sprite_atlas_objs:
+                try:
+                    sa_data = sa_obj.read()
+                    pnames = getattr(sa_data, "m_PackedSpriteNamesToIndex", None)
+                    if pnames is None and hasattr(sa_obj, "read_typetree"):
+                        pnames = (sa_obj.read_typetree() or {}).get("m_PackedSpriteNamesToIndex")
+                    for raw_n in pnames or ():
+                        s = str(raw_n or "").strip().lower()
+                        if s:
+                            bundle_sprite_names.add(s)
+                except Exception:
+                    pass
 
         # ---- Spine 预处理：mod 页数超出原版时先合并 ----
         report("Building file index...")
@@ -1312,9 +1335,21 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
                     targets = []
                     for mf_stem, orig_sprite, asset_leaf in rules:
                         if asset_leaf == leaf_lower:
-                            targets.append(orig_sprite)
-                            if orig_sprite == 'bg' and mf_stem.endswith('_atlas_eventpackgui'):
-                                targets.append('bg_eventpack')
+                            if orig_sprite == 'bg':
+                                if mf_stem in bundle_sprite_names:
+                                    # 故事/外传/角色卡带合集包（LocalPackTitle*）中，68 个章节背景图
+                                    # 在 SpriteAtlas 内直接按 .modfile 词干（如 pack5_title1、pack1003_title1）
+                                    # 独立命名；映射到词干后单装与多章节合批重打包均能精准命中且互不冲突。
+                                    targets.append(mf_stem)
+                                elif mf_stem.endswith('_atlas_eventpackgui'):
+                                    targets.append('bg')
+                                    targets.append('bg_eventpack')
+                                elif mf_stem and mf_stem != 'bg' and 'bg' not in bundle_sprite_names:
+                                    targets.append(mf_stem)
+                                else:
+                                    targets.append('bg')
+                            else:
+                                targets.append(orig_sprite)
                     if targets:
                         return tuple(dict.fromkeys(targets))
                 if cur == mod_root:
