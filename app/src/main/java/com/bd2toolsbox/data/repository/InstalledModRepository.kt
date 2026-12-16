@@ -2,6 +2,7 @@ package com.bd2toolsbox.data.repository
 
 import android.content.Context
 import android.util.Log
+import com.bd2toolsbox.core.model.LocalizedBundleSiblings
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.storage.ContentAuditResult
@@ -231,10 +232,15 @@ class InstalledModRepository(private val context: Context) {
     private fun applyTargetOverwrites(
         current: Map<String, LedgerRecord>,
         overwrites: Map<String, List<LedgerRecord>>
-    ): Map<String, LedgerRecord> = current.filterValues {
-        it.snapshotTargetHash !in overwrites
-    }.toMutableMap().apply {
-        overwrites.values.flatten().forEach { put(it.modUri, it) }
+    ): Map<String, LedgerRecord> {
+        val clearedTargets = overwrites.keys.flatMapTo(HashSet(overwrites.size)) {
+            LocalizedBundleSiblings.groupOrSelf(it)
+        }
+        return current.filterValues {
+            it.snapshotTargetHash !in clearedTargets
+        }.toMutableMap().apply {
+            overwrites.values.flatten().forEach { put(it.modUri, it) }
+        }
     }
 
     /** 某个 bundle 上当前装着哪些 mod。装入时要把它们一起重新打包，否则会丢。 */

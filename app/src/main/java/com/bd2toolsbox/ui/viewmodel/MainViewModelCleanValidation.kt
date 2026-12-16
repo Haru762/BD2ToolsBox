@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.lifecycle.viewModelScope
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
 import com.bd2toolsbox.core.model.PcExclusiveTarget
+import com.bd2toolsbox.core.model.LocalizedBundleSiblings
 import com.bd2toolsbox.core.storage.CatalogAnchor
 import com.bd2toolsbox.core.storage.CatalogSeedInstaller
 import com.bd2toolsbox.core.storage.PristineVerifier
@@ -131,7 +132,8 @@ internal suspend fun MainViewModel.statPcExclusiveBundles(
     }
     val snapshot = BundleCleanSnapshot(
         states = if (local != null) {
-            val activeInstalledTargets = installedModRepository.load().values.map { it.snapshotTargetHash }.toSet()
+            val activeInstalledTargets = installedModRepository.load().values
+                .flatMapTo(HashSet()) { LocalizedBundleSiblings.groupOrSelf(it.snapshotTargetHash) }
             classifyBundleListings(local, anchors, activeInstalledTargets)
         } else emptyMap(),
         hashes = local?.mapValues { it.value.first }.orEmpty(),
@@ -163,7 +165,8 @@ internal suspend fun MainViewModel.populateBundleCleanStates(
 
     // 空表和「检测失败」必须分开：拿不到实际值就不做判断，而非假定干净。
     val states = if (local != null && meta != null) {
-        val activeInstalledTargets = installedModRepository.load().values.map { it.snapshotTargetHash }.toSet()
+        val activeInstalledTargets = installedModRepository.load().values
+            .flatMapTo(HashSet()) { LocalizedBundleSiblings.groupOrSelf(it.snapshotTargetHash) }
         classifyBundleListings(local, meta, activeInstalledTargets)
     } else emptyMap()
     val error = when {
@@ -606,25 +609,46 @@ internal fun MainViewModel.applyInstallState(mods: List<ModInfo>) : List<ModInfo
         }
     }
 
-    val trackedTargetHashes: Set<String> =
-        records.values.mapTo(HashSet(records.size)) { it.snapshotTargetHash }
+    val trackedTargetHashes: Set<String> = records.values
+        .flatMapTo(HashSet(records.size)) { LocalizedBundleSiblings.groupOrSelf(it.snapshotTargetHash) }
 
     return mods.map { mod ->
         val targetHash = mod.targetHash
         val record = records[mod.uri.toString()]
         val recorded = record != null
-        val recordedOnTarget = record != null &&
-            (record.snapshotTargetHash.isBlank() || record.snapshotTargetHash == targetHash)
-        val clean = targetHash?.let { states[it] } ?: BundleCleanState.UNKNOWN
-        val modifiedByApp = targetHash != null && targetHash in trackedTargetHashes
-
-        val state = when {
-            recordedOnTarget && clean == BundleCleanState.MODIFIED -> ModInstallState.INSTALLED
-            recorded -> ModInstallState.STALE
-            clean == BundleCleanState.MODIFIED && modifiedByApp -> ModInstallState.NOT_INSTALLED
-            clean == BundleCleanState.MODIFIED -> ModInstallState.MODIFIED_BY_OTHER
-            clean == BundleCleanState.UNKNOWN -> ModInstallState.UNVERIFIED
-            else -> ModInstallState.NOT_INSTALLED
+        val localizedGroup = LocalizedBundleSiblings.groupOf(targetHash)
+        val state = if (localizedGroup != null) {
+            val recordedOnTarget = record != null &&
+                (record.snapshotTargetHash.isBlank() || record.snapshotTargetHash in localizedGroup)
+            val presentStates = localizedGroup.mapNotNull { hash ->
+                states[hash]?.takeIf { it != BundleCleanState.ABSENT }
+            }
+            val allPresentModified = presentStates.isNotEmpty() &&
+                presentStates.all { it == BundleCleanState.MODIFIED }
+            val anyPresentModified = presentStates.any { it == BundleCleanState.MODIFIED }
+            val anyPresentUnknown = presentStates.isEmpty() || presentStates.any { it == BundleCleanState.UNKNOWN }
+            val modifiedByApp = localizedGroup.any { it in trackedTargetHashes }
+            when {
+                recordedOnTarget && allPresentModified -> ModInstallState.INSTALLED
+                recorded -> ModInstallState.STALE
+                anyPresentModified && modifiedByApp -> ModInstallState.NOT_INSTALLED
+                anyPresentModified -> ModInstallState.MODIFIED_BY_OTHER
+                anyPresentUnknown -> ModInstallState.UNVERIFIED
+                else -> ModInstallState.NOT_INSTALLED
+            }
+        } else {
+            val recordedOnTarget = record != null &&
+                (record.snapshotTargetHash.isBlank() || record.snapshotTargetHash == targetHash)
+            val clean = targetHash?.let { states[it] } ?: BundleCleanState.UNKNOWN
+            val modifiedByApp = targetHash != null && targetHash in trackedTargetHashes
+            when {
+                recordedOnTarget && clean == BundleCleanState.MODIFIED -> ModInstallState.INSTALLED
+                recorded -> ModInstallState.STALE
+                clean == BundleCleanState.MODIFIED && modifiedByApp -> ModInstallState.NOT_INSTALLED
+                clean == BundleCleanState.MODIFIED -> ModInstallState.MODIFIED_BY_OTHER
+                clean == BundleCleanState.UNKNOWN -> ModInstallState.UNVERIFIED
+                else -> ModInstallState.NOT_INSTALLED
+            }
         }
         mod.copy(installState = state)
     }

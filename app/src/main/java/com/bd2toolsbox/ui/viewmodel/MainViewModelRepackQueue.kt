@@ -12,6 +12,7 @@ import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
 import com.bd2toolsbox.core.fileaccess.decideBackupGate
 import com.bd2toolsbox.core.log.AppLog
 import com.bd2toolsbox.core.model.InstalledModRef
+import com.bd2toolsbox.core.model.LocalizedBundleSiblings
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.core.model.PC_EXCLUSIVE_URI_PREFIX
@@ -147,22 +148,32 @@ internal fun MainViewModel.buildRepackJobs(selected: List<ModInfo>) : List<Repac
     if (selected.isEmpty()) return emptyList()
 
     val byUri = (_modsList.value + selected).associateBy { it.uri.toString() }
-    val installed = if (true) {
-        // 按**本次涉及的** bundle 取记账：计划不会去动本次没装的包。
-        selected.mapNotNull { it.targetHash }.distinct().flatMap { hash ->
-            installedModRepository.listByTargetHash(hash)
-                .map { InstalledModRef(it.modUri, hash, it.modName) }
+    // Pull ledger rows from every language sibling, then let the plan see one logical bundle.
+    val installed = selected.mapNotNull { it.targetHash }
+        .flatMap(LocalizedBundleSiblings::groupOrSelf)
+        .distinct()
+        .flatMap(installedModRepository::listByTargetHash)
+        .distinctBy { it.modUri }
+        .map {
+            InstalledModRef(
+                it.modUri,
+                LocalizedBundleSiblings.canonicalPrimary(it.snapshotTargetHash),
+                it.modName,
+            )
         }
-    } else {
-        emptyList()
-    }
 
     val availableByUri = byUri.values
         .filter { !it.targetHash.isNullOrBlank() }
-        .associate { it.uri.toString() to it.toPlannedMod() }
+        .associate {
+            it.uri.toString() to it.toPlannedMod().copy(
+                targetHash = LocalizedBundleSiblings.canonicalPrimary(requireNotNull(it.targetHash))
+            )
+        }
 
     val plan = RepackPlanBuilder.build(
-        selected = selected.map { it.toPlannedMod() },
+        selected = selected.map {
+            it.toPlannedMod().copy(targetHash = LocalizedBundleSiblings.canonicalPrimary(requireNotNull(it.targetHash)))
+        },
         installed = installed,
         availableByUri = availableByUri
     )
@@ -183,7 +194,9 @@ internal fun MainViewModel.buildRepackJobs(selected: List<ModInfo>) : List<Repac
         )
     }
 
-    val pickedPerHash = selected.groupingBy { it.targetHash }.eachCount()
+    val pickedPerHash = selected.groupingBy {
+        LocalizedBundleSiblings.canonicalPrimary(requireNotNull(it.targetHash))
+    }.eachCount()
     for (job in plan.jobs) {
         val picked = pickedPerHash[job.targetHash] ?: 0
         if (job.mods.size > picked) {
@@ -196,6 +209,17 @@ internal fun MainViewModel.buildRepackJobs(selected: List<ModInfo>) : List<Repac
 
     // 计划只带领域标识：按 uri 反查回 ModInfo（计划模型不带 android.net.Uri）。
     return plan.jobs.map { it.toRepackJob(byUri) }
+}
+
+internal fun MainViewModel.expandLocalizedSiblingJobs(repackJob: RepackJob): List<InstallJob> {
+    val targets = LocalizedBundleSiblings.targetsFor(
+        repackJob.hashedName,
+        gameBundleHashes.keys,
+        catalogBundleMeta?.keys.orEmpty(),
+    )
+    return targets.mapIndexed { index, hash ->
+        InstallJob(RepackJob(hash, repackJob.modsToInstall), ledgerMirror = index > 0)
+    }
 }
 
 /** `ModInfo` → 计划里的领域引用。计划模型刻意不依赖 `android.net.Uri`。 */
@@ -231,18 +255,24 @@ internal fun MainViewModel.buildInstallJobsForSelection(
     val valid = mods.filter(::isInstallableSelection)
     val converted = valid.filter { it.kind == ModKind.CONVERTED_BUNDLE }
     if (converted.distinctBy { it.targetHash }.size != converted.size) return emptyList()
-    return valid.groupBy { requireNotNull(it.targetHash) }.flatMap { (hash, selected) ->
+    return valid.groupBy {
+        LocalizedBundleSiblings.canonicalPrimary(requireNotNull(it.targetHash))
+    }.flatMap { (groupHash, selected) ->
         val newPcMods = selected.filter { it.kind == ModKind.PC_SOURCE }
-        val existingPcMods = existingSessionJobs.filter { it.job.hashedName == hash }
-            .flatMap { it.job.modsToInstall }.filter { it.kind == ModKind.PC_SOURCE }
+        val existingPcMods = existingSessionJobs
+            .filter { LocalizedBundleSiblings.sameGroup(it.job.hashedName, groupHash) }
+            .flatMap { it.job.modsToInstall }
+            .filter { it.kind == ModKind.PC_SOURCE }
+            .distinctBy { it.uri.toString() }
         if (newPcMods.isNotEmpty() || existingPcMods.isNotEmpty()) {
             // Re-selecting a source moves it last, so the most recent choice wins conflicts.
             val newUris = newPcMods.map { it.uri.toString() }.toSet()
             buildRepackJobs(existingPcMods.filterNot { it.uri.toString() in newUris } + newPcMods)
-                .map { InstallJob(it) }
+                .flatMap(::expandLocalizedSiblingJobs)
         } else {
-            selected.lastOrNull { it.kind == ModKind.CONVERTED_BUNDLE }
-                ?.let { listOf(InstallJob(RepackJob(hash, listOf(it)))) }.orEmpty()
+            selected.filter { it.kind == ModKind.CONVERTED_BUNDLE }
+                .groupBy { requireNotNull(it.targetHash) }
+                .map { (exactHash, list) -> InstallJob(RepackJob(exactHash, listOf(list.last()))) }
         }
     }
 }
@@ -274,7 +304,9 @@ internal fun MainViewModel.startRepackFor(context: Context, mods: List<ModInfo>,
             selected.all { it.kind == ModKind.CONVERTED_BUNDLE }
         }.keys
         val existing = if (replaceConvertedTargets) {
-            _installJobs.value.filterNot { it.job.hashedName in convertedOnlyHashes }
+            _installJobs.value.filterNot { job ->
+                convertedOnlyHashes.any { h -> LocalizedBundleSiblings.sameGroup(job.job.hashedName, h) }
+            }
         } else _installJobs.value
         val nextJobs = buildInstallJobsForSelection(
             valid, existing
@@ -329,6 +361,47 @@ internal fun MainViewModel.processInstallJobs(context: Context, jobs: List<Insta
 
 internal fun MainViewModel.bridged_processInstallJobs(context: Context, jobs: List<InstallJob>) = processInstallJobs(context, jobs)
 
+internal fun pruneLocalizedSiblingJobs(
+    jobs: List<InstallJob>,
+    localGameBundles: Set<String>,
+): List<InstallJob> {
+    if (localGameBundles.isEmpty()) return jobs
+    val localNorm = localGameBundles.mapTo(HashSet(localGameBundles.size)) { it.lowercase() }
+    fun isLocal(hash: String) = hash.lowercase() in localNorm
+    fun pureRestore(job: InstallJob) = job.job.modsToInstall.isEmpty() && !job.pcExclusive
+
+    // Only prune an absent sibling when at least one OTHER job of the same group in THIS batch is local.
+    val presentGroups = jobs.mapNotNull { job ->
+        val group = LocalizedBundleSiblings.groupOf(job.job.hashedName)
+        if (group != null && isLocal(job.job.hashedName)) group else null
+    }.distinct()
+    if (presentGroups.isEmpty()) return jobs
+
+    val removed = jobs.filter { job ->
+        val group = LocalizedBundleSiblings.groupOf(job.job.hashedName)
+        group != null && group in presentGroups && !isLocal(job.job.hashedName)
+    }
+    if (removed.isEmpty()) return jobs
+
+    val removedIds = removed.mapTo(HashSet()) { it.jobId }
+    val remaining = jobs.filterNot { it.jobId in removedIds }.toMutableList()
+    for (group in presentGroups) {
+        val droppedOwner = removed.any {
+            LocalizedBundleSiblings.sameGroup(it.job.hashedName, group.first()) &&
+                !it.ledgerMirror && !pureRestore(it)
+        }
+        if (!droppedOwner) continue
+        val siblingIndexes = remaining.indices.filter {
+            LocalizedBundleSiblings.sameGroup(remaining[it].job.hashedName, group.first())
+        }
+        if (siblingIndexes.isNotEmpty() && siblingIndexes.none { !remaining[it].ledgerMirror }) {
+            val first = siblingIndexes.first()
+            remaining[first] = remaining[first].copy(ledgerMirror = false)
+        }
+    }
+    return remaining
+}
+
 internal fun MainViewModel.processInstallJobs(
     context: Context,
     jobs: List<InstallJob>,
@@ -352,6 +425,7 @@ internal fun MainViewModel.processInstallJobs(
     _canCancelInstallBatch.value = true
     val batchJob = installScope.launch(Dispatchers.Main.immediate) {
         val svcCtx = appContext
+        var batchJobs = jobs
         var foreground = false
         var installConnectionToken: Any? = null
         try {
@@ -369,6 +443,36 @@ internal fun MainViewModel.processInstallJobs(
                 refreshBundleCleanStates()
             }
 
+            val scannedGameBundles = gameBundleHashes.keys
+            if (scannedGameBundles.isNotEmpty()) {
+                synchronized(repackQueueLock) {
+                    if (session != null) {
+                        val before = session.pendingQueue.toList()
+                        val after = pruneLocalizedSiblingJobs(before, scannedGameBundles)
+                        val beforeIds = before.mapTo(HashSet()) { it.jobId }
+                        val afterById = after.associateBy { it.jobId }
+                        session.pendingQueue.clear()
+                        session.pendingQueue.addAll(after)
+                        _installJobs.update { displayed ->
+                            displayed.mapNotNull { current ->
+                                if (current.jobId !in beforeIds) current
+                                else afterById[current.jobId]?.let { current.copy(ledgerMirror = it.ledgerMirror) }
+                            }
+                        }
+                    } else {
+                        val beforeIds = batchJobs.mapTo(HashSet()) { it.jobId }
+                        batchJobs = pruneLocalizedSiblingJobs(batchJobs, scannedGameBundles)
+                        val afterById = batchJobs.associateBy { it.jobId }
+                        _installJobs.update { displayed ->
+                            displayed.mapNotNull { current ->
+                                if (current.jobId !in beforeIds) current
+                                else afterById[current.jobId]?.let { current.copy(ledgerMirror = it.ledgerMirror) }
+                            }
+                        }
+                    }
+                }
+            }
+
             val batchCacheKey = jobs.first().jobId
             val baseFetch = Semaphore(6)
             val pythonRepack = Semaphore(2)
@@ -382,10 +486,10 @@ internal fun MainViewModel.processInstallJobs(
                     }
                 } else {
                     // Bound the number of downloaded bundles waiting to be repacked.
-                    repeat(minOf(jobs.size, 8)) {
+                    repeat(minOf(batchJobs.size, 8)) {
                         launch(Dispatchers.IO) {
                             while (isActive) {
-                                val installJob = jobs.getOrNull(nextJob.getAndIncrement()) ?: break
+                                val installJob = batchJobs.getOrNull(nextJob.getAndIncrement()) ?: break
                                 processSingleJob(svcCtx, installJob, batchCacheKey, baseFetch, pythonRepack)
                             }
                         }
@@ -1149,7 +1253,9 @@ internal fun MainViewModel.journalTargetsForJobs(
 ) : List<JournalTarget> = jobs.map { installJob ->
     val hashedName = installJob.job.hashedName
     val relative = (installJob.status as JobStatus.Finished).relativePath
-    val upserts = if (installJob.pcExclusive) {
+    val upserts = if (installJob.ledgerMirror) {
+        emptyList()
+    } else if (installJob.pcExclusive) {
         val modUri = pcExclusiveUriFor(hashedName)
         val label = installJob.pcExclusiveLabel?.takeIf { it.isNotBlank() } ?: "[PC独占] $hashedName"
         listOf(
@@ -1194,12 +1300,17 @@ internal fun MainViewModel.removeSingleModImpl(context: Context, mod: ModInfo) {
 internal fun MainViewModel.removeModUrisFromBundleImpl(context: Context, targetHash: String, urisToRemove: Set<String>) {
     if (urisToRemove.isEmpty() || rejectActiveInstall(context)) return
     val byUri = _modsList.value.associateBy { it.uri.toString() }
-    val rawRemaining = uninstallExecutor.planRemoval(targetHash, urisToRemove) ?: return
+    val installed = LocalizedBundleSiblings.groupOrSelf(targetHash)
+        .flatMap(installedModRepository::listByTargetHash)
+        .distinctBy { it.modUri }
+    if (installed.none { it.modUri in urisToRemove }) return
+    val rawRemaining = installed.filterNot { it.modUri in urisToRemove }
     // 若同包旧账本记录在升级重扫后已解析到另一个 targetHash（历史错配残留），一并从本包剥离，不阻塞本包还原
     val remaining = rawRemaining.filterNot { record ->
         val current = byUri[record.modUri]
         current != null && current.resolutionState == ResolutionState.KNOWN &&
-            !current.targetHash.isNullOrBlank() && current.targetHash != targetHash
+            !current.targetHash.isNullOrBlank() &&
+            !LocalizedBundleSiblings.sameGroup(current.targetHash, targetHash)
     }
     val ordinary = remaining.filterNot { isPcExclusiveModUri(it.modUri) }
     val pcExclusive = remaining.firstOrNull { it.modUri == pcExclusiveUriFor(targetHash) }
@@ -1209,7 +1320,7 @@ internal fun MainViewModel.removeModUrisFromBundleImpl(context: Context, targetH
     }
     val keep = ordinary.mapNotNull { record ->
         byUri[record.modUri]?.takeIf {
-            it.kind == ModKind.PC_SOURCE && it.targetHash == targetHash &&
+            it.kind == ModKind.PC_SOURCE && LocalizedBundleSiblings.sameGroup(it.targetHash, targetHash) &&
                 it.resolutionState == ResolutionState.KNOWN && it.defect == null && it.outdatedCurrentHash == null
         }
     }
@@ -1219,16 +1330,27 @@ internal fun MainViewModel.removeModUrisFromBundleImpl(context: Context, targetH
     }
     // Only the commit for this replacement may remove the old ledger rows.
     val keepPcExclusive = keep.isEmpty() && pcExclusive != null
-    processInstallJobs(context, listOf(InstallJob(
+    val replacement = InstallJob(
         RepackJob(targetHash, keep), pcExclusive = keepPcExclusive,
         pcExclusiveLabel = pcExclusive?.modName?.takeIf { keepPcExclusive }
-    )))
+    )
+    val jobs = if (keep.isNotEmpty() && !keepPcExclusive) {
+        expandLocalizedSiblingJobs(replacement.job)
+    } else listOf(replacement)
+    processInstallJobs(context, jobs)
 }
 
 /** Restore one bundle using the same backup and journal path as batch uninstall. */
 internal fun MainViewModel.initiateUninstallImpl(context: Context, hashedName: String) {
     if (rejectActiveInstall(context)) return
-    processInstallJobs(context, listOf(InstallJob(RepackJob(hashedName, emptyList()))))
+    val targets = LocalizedBundleSiblings.restoreTargetsFor(
+        hashedName = hashedName,
+        modifiedBundles = bundleCleanStates.filterValues { it == BundleCleanState.MODIFIED }.keys,
+        localGameBundles = gameBundleHashes.keys,
+        catalogBundles = catalogBundleMeta?.keys.orEmpty(),
+        hasCleanStates = bundleCleanStates.isNotEmpty(),
+    )
+    processInstallJobs(context, targets.map { InstallJob(RepackJob(it, emptyList())) })
 }
 
 internal fun MainViewModel.resetUninstallStateImpl() {

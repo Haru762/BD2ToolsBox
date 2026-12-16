@@ -335,3 +335,33 @@ object ModContentInspector {
         }
     }
 }
+
+/**
+ * Include `.modfile` target names in resolver inputs when asset names do not already
+ * identify a character or a special illustration. Paths are retained so callers can
+ * use this for both ZIP entries and folder contents.
+ */
+internal fun buildModfileResolverFileNames(
+    assetFileNames: List<String>,
+    modfileStems: List<String>,
+    existingFileId: String?,
+): List<String> {
+    if (modfileStems.isEmpty()) return assetFileNames
+
+    val primaryStem = modfileStems.first()
+    if (primaryStem.endsWith("_atlas_eventpackgui", ignoreCase = true) ||
+        Regex("^pack\\d+_title\\d+$", RegexOption.IGNORE_CASE).matches(primaryStem)
+    ) {
+        return listOf("$primaryStem.png")
+    }
+
+    if (existingFileId != null) return assetFileNames
+
+    val hasSpecialIllustTexture = assetFileNames.any { name ->
+        val leaf = name.substringAfterLast('/').substringAfterLast('\\')
+        leaf.startsWith("specialillust", ignoreCase = true) ||
+            leaf.startsWith("sepcialillust", ignoreCase = true)
+    }
+    return if (hasSpecialIllustTexture) assetFileNames
+    else assetFileNames + modfileStems.map { "$it.png" }
+}

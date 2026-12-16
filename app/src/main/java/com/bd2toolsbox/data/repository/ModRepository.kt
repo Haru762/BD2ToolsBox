@@ -62,7 +62,7 @@ class ModRepository(
 
         /** mod 解析缓存的文件名与结构版本。 */
         private const val MOD_CACHE_FILENAME = "mod_cache.json"
-        private const val MOD_CACHE_SCHEMA = 9
+        private const val MOD_CACHE_SCHEMA = 10
 
         /**
          * 递归查找 mod 的最大深度（相对所选目录）。实测用户收藏里有 mod 位于
@@ -332,20 +332,8 @@ class ModRepository(
                 val texFiles = texChildren.filter { !it.isDirectory && !shouldIgnoreModEntry(it.name) && isModAssetFile(it.name) }
                 if (texFiles.isNotEmpty()) {
                     val texNames = texFiles.map { it.name }
-                    val primaryStem = modfileStems.first()
-                    val combinedNames = if (
-                        primaryStem.endsWith("_atlas_eventpackgui") ||
-                        primaryStem.matches(Regex("^pack\\d+_title\\d+$"))
-                    ) {
-                        listOf("$primaryStem.png")
-                    } else {
-                        buildList {
-                            addAll(texNames)
-                            if (texNames.none { it.startsWith("specialillust", ignoreCase = true) || it.startsWith("sepcialillust", ignoreCase = true) }) {
-                                modfileStems.forEach { add("$it.png") }
-                            }
-                        }
-                    }
+                    val existingFileId = texNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
+                    val combinedNames = buildModfileResolverFileNames(texNames, modfileStems, existingFileId)
                     found.add(
                         DiscoveredMod(
                             uri = DocumentsContract.buildDocumentUriUsingTree(treeRootUri, docId),
@@ -433,7 +421,11 @@ class ModRepository(
                             !shouldIgnoreModEntry(it.name) || it.name.endsWith(".modfile", ignoreCase = true)
                         }),
                         hasModfile = hasModfile,
-                        resolverFileNames = ownFileNames.filterNot { isNonAssetPluginAuxiliaryFile(it) } + modfileStems.map { "$it.png" },
+                        resolverFileNames = buildModfileResolverFileNames(
+                            ownFileNames.filterNot { isNonAssetPluginAuxiliaryFile(it) },
+                            modfileStems,
+                            ownFileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) },
+                        ),
                         hasPcPluginDll = hasDllInTree
                     )
                 )
@@ -984,30 +976,19 @@ class ModRepository(
         val fileNames = inspection.fileNames
         val hasPcPluginDll = fileNames.any { it.endsWith(".dll", ignoreCase = true) }
         val modfileStems = inspection.modfileStems
-        val resolverFileNames = fileNames.filterNot(::isNonAssetPluginAuxiliaryFile).toMutableList()
-        var fileId = resolverFileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
+        val assetResolverFileNames = fileNames.filterNot(::isNonAssetPluginAuxiliaryFile)
+        var fileId = assetResolverFileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
+        val resolverFileNames = buildModfileResolverFileNames(assetResolverFileNames, modfileStems, fileId)
         if (modfileStems.isNotEmpty() && fileId == null) {
-            val primaryStem = modfileStems.first()
-            if (primaryStem.endsWith("_atlas_eventpackgui") || primaryStem.matches(Regex("^pack\\d+_title\\d+$"))) {
-                resolverFileNames.clear()
-                resolverFileNames.add("$primaryStem.png")
-            } else {
-                modfileStems.forEach { resolverFileNames.add("$it.png") }
-            }
             fileId = modfileStems.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
         }
         val variantCandidates = if (inspection.defect == null) {
             ModVariantScanner.analyzeEntries(fileNames.filterNot(::isNonAssetPluginAuxiliaryFile), inspection.modfilePaths).map { slice ->
-                val vResolverFiles = slice.fileNames.toMutableList()
                 var vFileId = slice.fileNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
+                val vResolverFiles = buildModfileResolverFileNames(
+                    slice.fileNames, slice.modfileStems, vFileId
+                )
                 if (slice.modfileStems.isNotEmpty() && vFileId == null) {
-                    val primaryStem = slice.modfileStems.first()
-                    if (primaryStem.endsWith("_atlas_eventpackgui") || primaryStem.matches(Regex("^pack\\d+_title\\d+$"))) {
-                        vResolverFiles.clear()
-                        vResolverFiles.add("$primaryStem.png")
-                    } else {
-                        slice.modfileStems.forEach { vResolverFiles.add("$it.png") }
-                    }
                     vFileId = slice.modfileStems.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
                 }
                 ModVariantCandidate(

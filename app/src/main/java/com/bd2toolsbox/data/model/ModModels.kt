@@ -2,6 +2,7 @@ package com.bd2toolsbox.data.model
 
 import android.net.Uri
 import com.bd2toolsbox.core.i18n.I18n
+import com.bd2toolsbox.core.model.LocalizedBundleSiblings
 import com.bd2toolsbox.core.model.RepackPlanJob
 import kotlinx.serialization.Serializable
 
@@ -437,26 +438,32 @@ data class InstallJob(
     /** PC 独占任务写入账本时使用的可读名称。 */
     val pcExclusiveLabel: String? = null,
     val jobId: String = java.util.UUID.randomUUID().toString(),
+    /** Localized sibling writes after the first share output but must not own ledger rows. */
+    val ledgerMirror: Boolean = false,
 )
 
 fun InstallJob.readableTitle(): String {
-    if (!pcExclusiveLabel.isNullOrBlank()) return I18n.localizeRuntimeNonNull(pcExclusiveLabel)
-    val mods = job.modsToInstall
-    val mod = mods.firstOrNull()
-        ?: return I18n.tr(
+    val title = when {
+        !pcExclusiveLabel.isNullOrBlank() -> I18n.localizeRuntimeNonNull(pcExclusiveLabel)
+        job.modsToInstall.isEmpty() -> I18n.tr(
             "原版还原 · ${job.hashedName.take(12)}…",
             "Restore Pristine · ${job.hashedName.take(12)}…"
         )
-    val firstLabel = when {
-        mod.character.isNotBlank() && mod.costume.isNotBlank() -> "${mod.character} · ${mod.costume}"
-        mod.character.isNotBlank() -> "${mod.character} · ${mod.name}"
-        else -> mod.name
+        else -> {
+            val mods = job.modsToInstall
+            val mod = mods.first()
+            val firstLabel = when {
+                mod.character.isNotBlank() && mod.costume.isNotBlank() -> "${mod.character} · ${mod.costume}"
+                mod.character.isNotBlank() -> "${mod.character} · ${mod.name}"
+                else -> mod.name
+            }
+            if (mods.size > 1) {
+                I18n.tr("$firstLabel 等 ${mods.size} 项", "$firstLabel + ${mods.size - 1} more")
+            } else firstLabel
+        }
     }
-    return if (mods.size > 1) {
-        I18n.tr("$firstLabel 等 ${mods.size} 项", "$firstLabel + ${mods.size - 1} more")
-    } else {
-        firstLabel
-    }
+    val langLabel = LocalizedBundleSiblings.localizedLanguageLabel(job.hashedName)
+    return if (langLabel == null) title else "$title [$langLabel]"
 }
 
 data class FailedJobInfo(

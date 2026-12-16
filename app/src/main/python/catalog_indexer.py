@@ -231,7 +231,10 @@ _ILLUST_TALK_PREFAB = re.compile(r'^illust_talk_?(\w+)\.prefab$')
 _SPECIAL_ILLUST_PLAYABLE = re.compile(r'^specialillust(\d+)\.playable$')
 _SPECIAL_ILLUST_PREFAB = re.compile(r'^specialillust(\d+)\.prefab$')
 _EVENTPACK_ATLAS = re.compile(r'^(p\d+_ui/[^/]+/atlas/eventpackgui)\.spriteatlasv2$', re.IGNORECASE)
-_LOCALPACK_TITLE = re.compile(r'^localpacktitle/localpacktitle(\d+)\.spriteatlasv2$', re.IGNORECASE)
+_LOCALPACK_TITLE = re.compile(
+    r'^localpacktitle(?:_[a-z]{2})?/localpacktitle(\d+)(?:_[a-z]{2})?\.spriteatlasv2$',
+    re.IGNORECASE,
+)
 
 
 def _address_aliases(segment):

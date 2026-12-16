@@ -21,6 +21,7 @@ import com.bd2toolsbox.core.storage.BaselineSource
 import com.bd2toolsbox.core.storage.ConvertedInstallPreparation
 import com.bd2toolsbox.core.storage.ConvertedInstallStaging
 import com.bd2toolsbox.core.storage.JournalMoveFacts
+import com.bd2toolsbox.core.model.LocalizedBundleSiblings
 import com.bd2toolsbox.core.storage.LedgerRecord
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.OperationJournalStore
@@ -521,11 +522,15 @@ internal fun MainViewModel.installConvertedBundlesImpl(context: Context, mods: L
         val casualties = LinkedHashMap<String, List<String>>()
         val recoverable = HashSet<String>()
         for (hash in targets.mapNotNull { it.targetHash }.distinct()) {
-            val victims = installedModRepository.listByTargetHash(hash)
+            val victims = LocalizedBundleSiblings.groupOrSelf(hash)
+                .flatMap(installedModRepository::listByTargetHash)
+                .distinctBy { it.modUri }
                 .filterNot { it.modUri in selectedUris || isPcExclusiveModUri(it.modUri) }
                 .associate { it.modUri to it.modName }.toMutableMap()
             if (isConversionQueueOpen.value) {
-                _installJobs.value.filter { it.job.hashedName == hash }
+                _installJobs.value.filter {
+                    LocalizedBundleSiblings.sameGroup(it.job.hashedName, hash)
+                }
                     .flatMap { it.job.modsToInstall }
                     .filter { it.kind == ModKind.PC_SOURCE && it.uri.toString() !in selectedUris }
                     .forEach { victims[it.uri.toString()] = it.name }

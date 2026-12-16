@@ -14,10 +14,12 @@ prefab 骨架类）为准，贴图分页缺失或歧义就让它 unresolved。
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "python"))
 
 import resolver
+import catalog_indexer
 
 
 class PrefixBridgeCrossBundleTest(unittest.TestCase):
@@ -127,6 +129,7 @@ class MultiBundleDisambiguationTest(unittest.TestCase):
                          "同名多包应收窄到与兄弟文件同在的包: %s" % r["errorReason"])
         self.assertEqual("A", r["targetHash"])
 
+
     def test_true_multi_bundle_mod_still_invalid(self):
         """对照：主文件（skel/atlas）真的分家时仍须 INVALID，不许放宽。"""
         local = {
@@ -182,6 +185,49 @@ class MultiBundleDisambiguationTest(unittest.TestCase):
         result = resolver.resolve_mod_folder(["charx.json", "charx.atlas"], local)
         self.assertEqual("B", result["targetHash"])
         self.assertEqual("CATALOG_FILTERED", result["resolvedTargets"][1]["matchStrategy"])
+
+
+class LocalPackTitleCatalogFanoutTest(unittest.TestCase):
+    def test_language_catalog_entries_index_to_one_wallpaper_and_resolve(self):
+        bundle_names = [
+            "32299504ae004449fef2559a11f47d12",
+            "37800ef6dc4a49f7c19d6bdf7200e560",
+            "40094fcd40478cdd642b76a1514375db",
+            "b2079afd5dbe2e40c29225144e058b1c",
+            "e0dd9a1f0c1be9a8301ee9fddee1c38c",
+        ]
+        addresses = [
+            "LocalPackTitle/localpacktitle5.spriteatlasv2",
+            "LocalPackTitle_CN/localpacktitle5_CN.spriteatlasv2",
+            "LocalPackTitle_TW/localpacktitle5_TW.spriteatlasv2",
+            "LocalPackTitle_JP/localpacktitle5_JP.spriteatlasv2",
+            "LocalPackTitle_EN/localpacktitle5_EN.spriteatlasv2",
+        ]
+
+        class FakeCatalog:
+            def __init__(self, _content):
+                self.entries = list(range(len(addresses)))
+                self.bundles = {}
+
+            def primary_key_of(self, index):
+                return addresses[index]
+
+            def bundle_of(self, index):
+                return {"bundle_name": bundle_names[index]}
+
+            def internal_id_of(self, _index):
+                return None
+
+        with mock.patch.object(catalog_indexer, "Catalog", FakeCatalog):
+            index = catalog_indexer.build_catalog_asset_index({}, {"pack5_title1.png"})
+
+        self.assertEqual(bundle_names, index["pack5_title1.png"])
+        result = resolver.resolve_mod_folder(
+            ["pack5_title1.png"], {"assetToBundles": {}, "catalogAssetToBundle": index}
+        )
+        self.assertEqual("KNOWN", result["resolutionState"])
+        self.assertIn(result["targetHash"], bundle_names)
+        self.assertEqual("pack5_title1.png", result["resolvedTargets"][0]["resolvedAssetKey"])
 
 
 if __name__ == "__main__":

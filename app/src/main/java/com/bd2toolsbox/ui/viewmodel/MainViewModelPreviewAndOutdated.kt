@@ -22,6 +22,7 @@ import com.bd2toolsbox.core.model.HashRenameResult
 import com.bd2toolsbox.core.model.PreviewAssets
 import com.bd2toolsbox.core.model.isPcExclusiveModUri
 import com.bd2toolsbox.core.storage.JournalMoveFacts
+import com.bd2toolsbox.core.model.LocalizedBundleSiblings
 import com.bd2toolsbox.core.model.ThemeMode
 import com.bd2toolsbox.data.model.*
 import com.bd2toolsbox.feature.preview.PreparedPreviewPaths
@@ -522,10 +523,14 @@ internal fun MainViewModel.installSingleImpl(context: Context, converted: ModInf
         val hash = (converted ?: source)?.targetHash
         if (converted != null && isInstallableConverted(converted)) {
             val hasOtherMods = hash != null && (
-                installedModRepository.listByTargetHash(hash).any {
+                LocalizedBundleSiblings.groupOrSelf(hash)
+                    .flatMap(installedModRepository::listByTargetHash)
+                    .distinctBy { it.modUri }
+                    .any {
                     it.modUri != converted.uri.toString() && !isPcExclusiveModUri(it.modUri)
                 } || _installJobs.value.any {
-                    it.job.hashedName == hash && it.job.modsToInstall.any { mod -> mod.kind == ModKind.PC_SOURCE }
+                    LocalizedBundleSiblings.sameGroup(it.job.hashedName, hash) &&
+                        it.job.modsToInstall.any { mod -> mod.kind == ModKind.PC_SOURCE }
                 }
             )
             if (hasOtherMods && source != null) startRepackFor(context, listOf(source))
