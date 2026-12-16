@@ -109,6 +109,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bd2toolsbox.core.i18n.AppLanguage
 import com.bd2toolsbox.core.i18n.I18n
+import com.bd2toolsbox.core.model.ActiveAccessBackend
 import com.bd2toolsbox.core.model.CachePurge
 import com.bd2toolsbox.core.model.ThemeMode
 import com.bd2toolsbox.feature.settings.LicensesScreen
@@ -127,6 +128,7 @@ import com.bd2toolsbox.ui.components.WorkbenchIconBadge
 import com.bd2toolsbox.ui.components.WorkbenchIconSize
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.components.glassSheetRim
+import com.bd2toolsbox.ui.components.rememberAccessReadyState
 import com.bd2toolsbox.ui.components.rememberShizukuStepState
 import com.bd2toolsbox.ui.dialogs.GlassAlertDialog
 import com.bd2toolsbox.ui.dialogs.GlassPrimaryButton
@@ -174,7 +176,7 @@ fun WorkbenchSheet(
     val context = LocalContext.current
     val updateChecking by updateViewModel.updateChecking.collectAsStateWithLifecycle()
     val betaChannel by updateViewModel.betaChannel.collectAsStateWithLifecycle()
-    val stepState by rememberShizukuStepState()
+    val accessState by rememberAccessReadyState()
     var showShizukuWizard by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var showLicenses by rememberSaveable { mutableStateOf(false) }
@@ -458,13 +460,14 @@ fun WorkbenchSheet(
                 }
                 SettingsDivider()
                 MaintenanceGrid(
-                    shizukuReady = stepState == ShizukuStepState.READY,
-                    onConnectShizuku = {
-                        if (stepState == ShizukuStepState.READY) onRecheckShizuku()
-                        else showShizukuWizard = true
+                    accessReady = accessState.ready,
+                    activeBackend = accessState.backend,
+                    onConnectAccess = {
+                        showShizukuWizard = true
+                        if (accessState.ready) onRecheckShizuku()
                     },
                     onRebuildIndex = {
-                        if (stepState == ShizukuStepState.READY) {
+                        if (accessState.ready) {
                             onDismiss()
                             viewModel.requestGameScan()
                         } else {
@@ -920,22 +923,31 @@ private fun ThemeSwatches(selectedTheme: AppTheme, onSelect: (AppTheme) -> Unit)
 
 @Composable
 private fun MaintenanceGrid(
-    shizukuReady: Boolean,
-    onConnectShizuku: () -> Unit,
+    accessReady: Boolean,
+    activeBackend: ActiveAccessBackend,
+    onConnectAccess: () -> Unit,
     onRebuildIndex: () -> Unit,
     onUnpackTool: () -> Unit,
     onClearWikiCache: (() -> Unit)?,
 ) {
     val spacing = Arrangement.spacedBy(8.dp)
+    val connectLabel = when {
+        accessReady && activeBackend == ActiveAccessBackend.LOCAL_ADB ->
+            tr("无线调试已就绪", "Wireless ADB Ready")
+        accessReady ->
+            tr("Shizuku 已就绪", "Shizuku Ready")
+        else ->
+            tr("连接游戏目录", "Connect Access")
+    }
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = spacing,
     ) {
         Row(horizontalArrangement = spacing) {
             MaintenanceTile(
-                if (shizukuReady) tr("Shizuku 已就绪", "Shizuku Ready") else tr("连接 Shizuku", "Connect Shizuku"),
-                if (shizukuReady) Icons.Default.Check else Icons.Default.Sync,
-                onConnectShizuku,
+                connectLabel,
+                if (accessReady) Icons.Default.Check else Icons.Default.Sync,
+                onConnectAccess,
                 Modifier.weight(1f)
             )
             MaintenanceTile(tr("重建资源索引", "Rebuild Bundle Index"), Icons.Default.FindInPage, onRebuildIndex, Modifier.weight(1f))
@@ -970,7 +982,13 @@ private fun MaintenanceTile(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-            Text(label, style = MaterialTheme.typography.labelLarge)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

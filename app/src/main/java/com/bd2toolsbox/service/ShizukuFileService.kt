@@ -9,6 +9,7 @@ import android.util.Log
 import com.bd2toolsbox.IFileService
 import com.bd2toolsbox.core.fileaccess.AtomicFileWriter
 import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
+import com.bd2toolsbox.core.fileaccess.localadb.LocalAdbBridgePolicy
 import com.bd2toolsbox.feature.mods.BundleEntry
 import com.bd2toolsbox.feature.mods.BundleListingSnapshot
 import org.json.JSONArray
@@ -19,6 +20,7 @@ import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * 经 Shizuku 跑在 shell 权限里的文件服务（AIDL 实现）。
@@ -43,6 +45,25 @@ class ShizukuFileService @JvmOverloads constructor(context: Context? = null) : I
         val joined = remoteLogRing.joinToString("\n")
         remoteLogRing.clear()
         joined
+    }
+
+    override fun isPackageRunning(packageName: String?): Boolean {
+        if (!LocalAdbBridgePolicy.isValidPackageName(packageName)) return false
+        val pkg = requireNotNull(packageName)
+        return checkPackageRunning(pkg).also { running ->
+            if (running) recordRemoteLog('I', "isPackageRunning($pkg)=true")
+        }
+    }
+
+    override fun forceStopPackage(packageName: String?): Boolean {
+        if (!LocalAdbBridgePolicy.isAllowedForceStopPackage(packageName)) {
+            recordRemoteLog('W', "forceStopPackage rejected non-allowlisted pkg=$packageName")
+            return false
+        }
+        val pkg = requireNotNull(packageName)
+        val ok = runForceStopPackage(pkg)
+        recordRemoteLog(if (ok) 'I' else 'W', "forceStopPackage($pkg)=$ok")
+        return ok
     }
 
     private fun recordRemoteLog(level: Char, message: String, error: Throwable? = null) {
@@ -404,4 +425,75 @@ internal fun decidePostChownAction(
     val isDirectory = (actualMode and 0xf000) == 0x4000
     val chmodMode = (actualMode and 0x1ff) or (if (isDirectory) 0b000_101_101 else 0b000_100_100)
     return PostChownAction.EnsureReadableByGame(chmodMode, isDirectory)
+}
+
+internal fun checkPackageRunning(packageName: String): Boolean {
+    if (!LocalAdbBridgePolicy.isValidPackageName(packageName)) return false
+    // Fast path: `pidof <pkg>` works cleanly under uid=2000 (shell) and uid=0 (root).
+    val pidofResult = runShellCommandWithOutput(arrayOf("pidof", packageName), timeoutMs = 2_500L)
+    if (pidofResult != null) {
+        val (exitCode, output) = pidofResult
+        if (exitCode == 0 && output.trim().any { it.isDigit() }) return true
+        if (exitCode == 1) return false
+    }
+    // Fallback for ROMs without `pidof`: inspect `ps -A -o NAME` / `ps`.
+    val psResult = runShellCommandWithOutput(arrayOf("ps", "-A", "-o", "NAME"), timeoutMs = 3_000L)
+    if (psResult != null && psResult.first == 0) {
+        return psResult.second.lineSequence().any { line ->
+            val trimmed = line.trim()
+            trimmed == packageName || trimmed.startsWith("$packageName:")
+        }
+    }
+    return false
+}
+
+internal fun runForceStopPackage(packageName: String): Boolean {
+    if (!LocalAdbBridgePolicy.isAllowedForceStopPackage(packageName)) return false
+    val result = runShellCommandWithOutput(arrayOf("am", "force-stop", packageName), timeoutMs = 4_000L)
+        ?: return false
+    if (result.first != 0) return false
+    // Give ActivityManager a brief moment to tear down the process.
+    repeat(8) {
+        if (!checkPackageRunning(packageName)) return true
+        runCatching { Thread.sleep(150L) }
+    }
+    return !checkPackageRunning(packageName)
+}
+
+private fun runShellCommandWithOutput(command: Array<String>, timeoutMs: Long): Pair<Int, String>? {
+    var process: Process? = null
+    return try {
+        process = ProcessBuilder(*command)
+            .redirectErrorStream(true)
+            .start()
+        val output = StringBuilder()
+        val reader = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().use { br ->
+                    val buf = CharArray(1024)
+                    while (true) {
+                        val n = br.read(buf)
+                        if (n < 0) break
+                        synchronized(output) {
+                            if (output.length < 32_768) output.append(buf, 0, n)
+                        }
+                    }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            return null
+        }
+        reader.join(500L)
+        process.exitValue() to synchronized(output) { output.toString() }
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { process?.destroy() }
+    }
 }

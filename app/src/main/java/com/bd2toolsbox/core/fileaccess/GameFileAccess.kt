@@ -1,5 +1,6 @@
 package com.bd2toolsbox.core.fileaccess
 
+import com.bd2toolsbox.core.fileaccess.localadb.LocalAdbBridgePolicy
 import com.bd2toolsbox.data.model.BundleCheckResult
 
 enum class RecoveryReadOutcome { COPIED, CONFIRMED_ABSENT, READ_FAILED }
@@ -7,6 +8,12 @@ enum class RecoveryReadOutcome { COPIED, CONFIRMED_ABSENT, READ_FAILED }
 /** Optional capability so legacy access implementations need no write preflight. */
 interface TargetWritePreflight {
     suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean
+}
+
+/** Optional capability for detecting and optionally closing the running game before writing UnityCache. */
+interface GameProcessProbe {
+    suspend fun isGameRunning(packageName: String = LocalAdbBridgePolicy.GAME_PACKAGE): Boolean
+    suspend fun forceStopGame(packageName: String = LocalAdbBridgePolicy.GAME_PACKAGE): Boolean
 }
 
 /**
@@ -94,15 +101,17 @@ interface GameFileAccess {
     fun markScanRunning(running: Boolean)
 
     companion object {
-        private val default: GameFileAccess by lazy { ShizukuGameFileAccess() }
+        private val default: CompositeGameFileAccess by lazy { CompositeGameFileAccess() }
 
         /**
          * 进程内唯一实例。与 [com.bd2toolsbox.core.engine.ModEngine.get] 同样的理由：
          * 旧静态门面 [com.bd2toolsbox.service.ShizukuManager] 与 Hilt 提供的实例必须是同一个，
-         * 否则两边各自认为自己是唯一持有者，占用计数/连接状态分裂。构造 [ShizukuGameFileAccess]
+         * 否则两边各自认为自己是唯一持有者，占用计数/连接状态分裂。构造 [CompositeGameFileAccess]
          * 不做 Android/Shizuku 初始化，零副作用，静态门面可以安全持有它。
          */
         @JvmStatic
         fun get(): GameFileAccess = default
+
+        internal fun router(): CompositeGameFileAccess = default
     }
 }

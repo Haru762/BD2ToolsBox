@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.ConvertedOverwritePlan
+import com.bd2toolsbox.core.model.GameRunningWarning
 import com.bd2toolsbox.core.model.PrepackPlan
 import com.bd2toolsbox.data.model.*
 import com.bd2toolsbox.service.PrepackService
@@ -46,6 +47,7 @@ import com.bd2toolsbox.ui.components.InstallJobRow
 import com.bd2toolsbox.ui.components.SelectionRow
 import com.bd2toolsbox.ui.components.ShizukuStepState
 import com.bd2toolsbox.ui.components.ShizukuWizardSheet
+import com.bd2toolsbox.ui.components.rememberAccessReadyState
 import com.bd2toolsbox.ui.components.rememberShizukuStepState
 import com.bd2toolsbox.ui.i18n.isEnUi
 import com.bd2toolsbox.ui.i18n.tr
@@ -871,8 +873,8 @@ fun BundleScanDialog(
     val colors = MaterialTheme.colorScheme
     var showShizukuWizard by rememberSaveable { mutableStateOf(false) }
     val showConnectionHelp = if (state is BundleScanState.Failed) {
-        val step by rememberShizukuStepState()
-        state.error.isShizukuConnectionError() || step != ShizukuStepState.READY
+        val access by rememberAccessReadyState()
+        state.error.isShizukuConnectionError() || !access.ready
     } else {
         false
     }
@@ -1003,7 +1005,7 @@ fun BundleScanDialog(
                         )
                         if (showConnectionHelp) {
                             GlassSecondaryButton(onClick = { showShizukuWizard = true }) {
-                                Text(tr("打开 Shizuku 连接向导", "Open Shizuku Setup Wizard"), textAlign = TextAlign.Center)
+                                Text(tr("打开连接向导（无线调试 / Shizuku）", "Open Connection Wizard"), textAlign = TextAlign.Center)
                             }
                         }
                     }
@@ -1029,4 +1031,105 @@ fun BundleScanDialog(
         }
     )
     if (showShizukuWizard) ShizukuWizardSheet(onDismiss = { showShizukuWizard = false })
+}
+
+@Composable
+fun GameRunningWarningDialog(
+    warning: GameRunningWarning?,
+    onForceStopAndProceed: () -> Unit,
+    onProceedAnyway: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (warning == null) return
+    val colors = MaterialTheme.colorScheme
+    GlassAlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { InstallDialogIcon(Icons.Default.Warning, contentDescription = tr("游戏运行中", "Game running"), isError = true) },
+        title = { Text(tr("《棕色尘埃2》正在运行", "Brown Dust 2 Is Running")) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    if (warning.isRestore) {
+                        tr(
+                            "游戏正在运行，此时还原资源可能因内存缓存未刷新而失效。",
+                            "The game is currently running. Restoring assets now may be masked by cached data."
+                        )
+                    } else {
+                        tr(
+                            "游戏正在运行，此时装入 Mod 不会立即生效，并可能导致贴图异常。",
+                            "The game is currently running. Installing mods now will not reload assets and may cause texture glitches."
+                        )
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                InstallPanel(
+                    tint = colors.primaryContainer,
+                    contentColor = colors.onPrimaryContainer,
+                ) {
+                    Text(
+                        tr(
+                            "建议先关闭游戏再继续。",
+                            "Close the game before continuing."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (warning.canForceStop) {
+                    GlassPrimaryButton(
+                        onClick = onForceStopAndProceed,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            tr("关闭游戏并继续", "Close & Continue"),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassSecondaryButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            tr("取消", "Cancel"),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    GlassSecondaryButton(
+                        onClick = onProceedAnyway,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            tr("仍要继续", "Continue"),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        },
+    )
 }

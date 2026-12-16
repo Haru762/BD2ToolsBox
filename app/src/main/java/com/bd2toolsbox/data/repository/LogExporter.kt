@@ -9,6 +9,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
 import android.util.Log
+import com.bd2toolsbox.core.fileaccess.CompositeGameFileAccess
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
 import com.bd2toolsbox.core.fileaccess.ShizukuGameFileAccess
 import com.bd2toolsbox.core.i18n.I18n
@@ -36,12 +37,18 @@ object LogExporter {
 
     fun collect(context: Context): File {
         AppLog.i(TAG, "Collecting diagnostic report...")
-        val shizukuAccess = GameFileAccess.get() as? ShizukuGameFileAccess
-        val liveRemoteLogs = runCatching { shizukuAccess?.drainBoundRemoteLogs().orEmpty() }.getOrDefault("")
+        val access = GameFileAccess.get()
+        val liveRemoteLogs = runCatching {
+            when (access) {
+                is CompositeGameFileAccess -> access.drainBoundRemoteLogs()
+                is ShizukuGameFileAccess -> access.drainBoundRemoteLogs()
+                else -> ""
+            }
+        }.getOrDefault("")
         AppLog.flush()
 
         val store = AndroidLogBootstrap.storeOrNull()
-        val envSection = buildEnvironmentSnapshot(context, shizukuAccess)
+        val envSection = buildEnvironmentSnapshot(context, access)
         val crashSection = buildExitAndCrashSection(context, store?.readCrashHistory().orEmpty())
         val remoteSection = if (liveRemoteLogs.isNotBlank()) {
             liveRemoteLogs
@@ -137,7 +144,7 @@ object LogExporter {
 
     private fun buildEnvironmentSnapshot(
         context: Context,
-        shizukuAccess: ShizukuGameFileAccess?,
+        access: GameFileAccess,
     ): String {
         val pm = context.packageManager
         var appVersionCode = -1L
@@ -167,6 +174,8 @@ object LogExporter {
             StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes / (1024 * 1024)
         }.getOrDefault(-1L)
 
+        val composite = access as? CompositeGameFileAccess
+        val shizukuAccess = composite?.shizuku ?: (access as? ShizukuGameFileAccess)
         val shizukuRunning = runCatching { shizukuAccess?.isRunning() == true }.getOrDefault(false)
         val shizukuGranted = runCatching { shizukuAccess?.hasPermission() == true }.getOrDefault(false)
         val shizukuUid = shizukuAccess?.connectedRemoteUidOrNull()?.let { uid ->
@@ -176,12 +185,20 @@ object LogExporter {
                 else -> uid.toString()
             }
         } ?: "not_bound"
+        val localAdbStatus = composite?.localAdbController?.status?.value
+        val accessBackendLine = if (composite != null) {
+            "mode=${composite.transportMode.value}, active=${composite.activeBackend()}, " +
+                "localAdbPhase=${localAdbStatus?.phase}, paired=${localAdbStatus?.paired}, " +
+                "bridgeUid=${localAdbStatus?.bridgeUid ?: "not_bound"}"
+        } else {
+            "mode=LEGACY"
+        }
 
         val prefs = runCatching {
             context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
         }.getOrNull()
         val quality = prefs?.getString(SettingsRepository.KEY_SELECTED_QUALITY, "HD") ?: "?"
-        val useAstc = prefs?.getBoolean(SettingsRepository.KEY_USE_ASTC, true)
+        val useAstc = prefs?.getBoolean(SettingsRepository.KEY_USE_ASTC, false)
         val lang = prefs?.getString(SettingsRepository.KEY_APP_LANGUAGE, "SYSTEM") ?: "?"
         val channel = prefs?.getString("update_channel", "STABLE") ?: "?"
         val modFolderRaw = prefs?.getString(SettingsRepository.KEY_MOD_SOURCE_DIRS, null)
@@ -236,6 +253,7 @@ object LogExporter {
             appendLine("storage         = internalFree=${internalFreeMb}MB / ${internalTotalMb}MB | externalFree=${externalFreeMb}MB")
             appendLine("gameClient      = $gameStatus")
             appendLine("shizuku         = running=$shizukuRunning, granted=$shizukuGranted, remoteServiceUid=$shizukuUid")
+            appendLine("accessTransport = $accessBackendLine")
             appendLine("settings        = quality=$quality, useAstc=$useAstc, lang=$lang, updateChannel=$channel, modFolders=$modFolderCount")
             appendLine("localBundleIdx  = $indexStatus")
             appendLine("cachedCatalogs  = ${if (catalogFiles.isEmpty()) "none" else catalogFiles.joinToString(", ")}")

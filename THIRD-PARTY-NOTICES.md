@@ -59,7 +59,9 @@ Jetpack Compose（BOM 2025.08.00，含 Material 3 与 material-icons-extended）
 [kotlinx.serialization](https://github.com/Kotlin/kotlinx.serialization)（Apache-2.0）、
 [AboutLibraries](https://github.com/mikepenz/AboutLibraries)（Apache-2.0）、
 [Shizuku](https://github.com/RikkaApps/Shizuku) api + provider 13.1.5、
-[compose-shimmer](https://github.com/valentinilk/compose-shimmer) 1.2.0。
+[compose-shimmer](https://github.com/valentinilk/compose-shimmer) 1.2.0、
+[libadb-android](https://github.com/MuntashirAkon/libadb-android) 3.1.1（GPL-3.0-or-later OR Apache-2.0，含 `spake2-android` 与 BouncyCastle `bcprov-jdk15to18` [MIT]）、
+[Conscrypt](https://github.com/google/conscrypt) `conscrypt-android` 2.10.0（Apache-2.0）。
 
 > T35/T36（2026-10-11）已移除 Gson：持久化与网络 JSON 改用 kotlinx.serialization。
 > 完整的自动收集依赖清单随 APK 分发（`res/raw/aboutlibraries.json`），

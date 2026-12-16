@@ -61,6 +61,8 @@ androidxTestJunit = "1.2.1"
 espresso = "3.6.1"
 shimmer = "1.2.0"
 shizuku = "13.1.5"
+libadb = "3.1.1"                  # 内置无线调试直连（免装 Shizuku），经 JitPack 限定组解析
+conscrypt = "2.10.0"              # TLS 1.3 + exportKeyingMaterial（16 KB 对齐原生库）
 androidxHilt = "1.3.0"            # hilt-lifecycle-viewmodel-compose（T13 验证）
 serialization = "1.9.0"           # kotlinx-serialization-json（T35 引入；T13 探针已验证）
 aboutLibraries = "13.1.0"          # AboutLibraries 插件与 Compose M3 组件（T13 探针已验证）
@@ -78,6 +80,8 @@ aboutlibraries-compose-m3 = { module = "com.mikepenz:aboutlibraries-compose-m3",
 shimmer-compose = { module = "com.valentinilk.shimmer:compose-shimmer", version.ref = "shimmer" }
 shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
 shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
+libadb-android = { module = "com.github.MuntashirAkon:libadb-android", version.ref = "libadb" }
+conscrypt-android = { module = "org.conscrypt:conscrypt-android", version.ref = "conscrypt" }
 
 # ---- Hilt 依赖注入（T16；compiler 走 KSP）----
 hilt-android = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }

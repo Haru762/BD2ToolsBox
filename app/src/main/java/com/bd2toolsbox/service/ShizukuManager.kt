@@ -2,7 +2,10 @@ package com.bd2toolsbox.service
 
 import com.bd2toolsbox.core.fileaccess.DirectoryListingResult
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
+import com.bd2toolsbox.core.fileaccess.GameProcessProbe
 import com.bd2toolsbox.core.fileaccess.RecoveryReadOutcome
+import com.bd2toolsbox.core.fileaccess.localadb.LocalAdbBridgePolicy
+import com.bd2toolsbox.core.model.ActiveAccessBackend
 import com.bd2toolsbox.data.model.BundleCheckResult
 
 /**
@@ -49,6 +52,13 @@ object ShizukuManager {
     fun isRunning(): Boolean = delegate.isRunning()
     fun hasPermission(): Boolean = delegate.hasPermission()
     fun requestPermission(requestCode: Int) = delegate.requestPermission(requestCode)
+    fun activeBackend(): ActiveAccessBackend = GameFileAccess.router().activeBackend()
+
+    suspend fun isGameRunning(packageName: String = LocalAdbBridgePolicy.GAME_PACKAGE): Boolean =
+        (delegate as? GameProcessProbe)?.isGameRunning(packageName) ?: false
+
+    suspend fun forceStopGame(packageName: String = LocalAdbBridgePolicy.GAME_PACKAGE): Boolean =
+        (delegate as? GameProcessProbe)?.forceStopGame(packageName) ?: false
 
     // ---------------------------------------------------------------- 服务绑定
 

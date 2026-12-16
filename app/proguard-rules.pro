@@ -83,3 +83,21 @@
 # 以便结合发版归档的 mapping.txt 一眼反混淆定位到具体代码行。
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# --- 7. 内置无线调试直连（libadb-android + Conscrypt + app_process 桥接）-------
+# 动态调用者：
+#   · 本机 adbd 通过 `CLASSPATH=<apk> app_process /system/bin com.bd2toolsbox.service.LocalAdbBridgeMain`
+#     按固定类名与 main(String[]) 启动 uid=2000 持久化桥接进程；
+#   · libadb-android 内部 SslUtils / PairingConnectionCtx 通过 Class.forName 反射加载
+#     org.conscrypt.OpenSSLProvider 与 org.conscrypt.Conscrypt.exportKeyingMaterial；
+#   · libspake2.so JNI 回调 io.github.muntashirakon.crypto.spake2.Spake2Context。
+-keep class com.bd2toolsbox.service.LocalAdbBridgeMain {
+    public static void main(java.lang.String[]);
+}
+-keep class org.conscrypt.OpenSSLProvider {
+    public <init>();
+}
+-keep class org.conscrypt.Conscrypt {
+    public static byte[] exportKeyingMaterial(javax.net.ssl.SSLSocket, java.lang.String, byte[], int);
+}
+-keep class io.github.muntashirakon.crypto.spake2.** { *; }

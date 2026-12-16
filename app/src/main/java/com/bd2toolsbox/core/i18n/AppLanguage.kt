@@ -236,6 +236,14 @@ object I18n {
         "命中缓存，秒切就绪" to "Cache hit, ready for instant switch",
         "尚未连接 Shizuku" to "Shizuku not connected",
         "游戏运行中，建议先关闭游戏再装入" to "Game is running; close Brown Dust 2 before installing",
+        "已关闭游戏，继续执行…" to "Game closed, continuing…",
+        "未能自动关闭游戏，已继续执行；装入完成后请重启游戏" to "Could not auto-close the game; continuing anyway — restart the game after installing.",
+        "尚未连接游戏目录访问服务，请先连接内置无线调试或启动 Shizuku" to
+            "Game folder access not connected. Connect Built-in Wireless ADB or start Shizuku first.",
+        "读取游戏资源目录失败：请确认游戏已安装且无线调试或 Shizuku 已连接就绪" to
+            "Failed to read game directory: verify Brown Dust 2 is installed and Wireless ADB or Shizuku is connected.",
+        "内置无线调试未连接，无法读取游戏目录" to "Built-in Wireless ADB not connected; cannot read game directory",
+        "内置无线调试未连接，请先在设置中连接无线调试后再试。" to "Built-in Wireless ADB not connected. Connect it in Settings first.",
         // Toasts, validations & dialogs from MainViewModel / Services / Repositories
         "当前有装入、还原或备份清理任务正在进行，请稍候" to
             "An install, restore, or backup task is currently running. Please wait.",

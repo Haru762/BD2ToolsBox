@@ -503,7 +503,9 @@ internal fun MainViewModel.confirmConvertedOverwriteImpl(context: Context) {
         toast(context, "有 $lost 个 mod 已不在当前列表，本次装入不含它们")
     }
     if (isConversionQueueOpen.value) startRepackFor(context, targets, replaceConvertedTargets = true)
-    else doInstallConvertedBundles(context, targets)
+    else runWithGameClosedGuard(context, isRestore = false, bundleCount = targets.size) {
+        doInstallConvertedBundles(context, targets)
+    }
 }
 
 internal fun MainViewModel.installConvertedBundlesImpl(context: Context, mods: List<ModInfo>) {
@@ -547,7 +549,9 @@ internal fun MainViewModel.installConvertedBundlesImpl(context: Context, mods: L
         }
     }
     if (isConversionQueueOpen.value) startRepackFor(context, targets)
-    else doInstallConvertedBundles(context, targets)
+    else runWithGameClosedGuard(context, isRestore = false, bundleCount = targets.size) {
+        doInstallConvertedBundles(context, targets)
+    }
 }
 
 internal fun MainViewModel.rejectDuplicateConvertedTargets(context: Context, targets: List<ModInfo>) : Boolean {

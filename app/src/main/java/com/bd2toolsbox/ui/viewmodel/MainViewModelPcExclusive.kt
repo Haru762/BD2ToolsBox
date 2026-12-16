@@ -341,13 +341,15 @@ internal fun MainViewModel.startInstallPcExclusiveImpl(context: Context) {
         return
     }
     dismissPcExclusiveDialog()
-    processInstallJobs(context, targets.map { target ->
-        InstallJob(
-            job = RepackJob(target.bundleName, emptyList()),
-            pcExclusive = true,
-            pcExclusiveLabel = "[PC独占] ${target.displayTitle}",
-        )
-    })
+    runWithGameClosedGuard(context, isRestore = false, bundleCount = targets.size) {
+        processInstallJobs(context, targets.map { target ->
+            InstallJob(
+                job = RepackJob(target.bundleName, emptyList()),
+                pcExclusive = true,
+                pcExclusiveLabel = "[PC独占] ${target.displayTitle}",
+            )
+        })
+    }
 }
 
 internal fun MainViewModel.startRestorePcExclusiveImpl(context: Context) {
@@ -363,9 +365,11 @@ internal fun MainViewModel.startRestorePcExclusiveImpl(context: Context) {
         return
     }
     dismissPcExclusiveDialog()
-    processInstallJobs(context, bundles.map { bundleName ->
-        InstallJob(RepackJob(bundleName, emptyList()))
-    })
+    runWithGameClosedGuard(context, isRestore = true, bundleCount = bundles.size) {
+        processInstallJobs(context, bundles.map { bundleName ->
+            InstallJob(RepackJob(bundleName, emptyList()))
+        })
+    }
 }
 
 internal fun MainViewModel.resolvePcExclusiveDisplayTitle(target: PcExclusiveTarget) : String {

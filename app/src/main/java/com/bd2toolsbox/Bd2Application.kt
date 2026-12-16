@@ -6,7 +6,9 @@ import android.content.res.Configuration
 import com.bd2toolsbox.core.i18n.AppLanguage
 import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.log.AndroidLogBootstrap
+import com.bd2toolsbox.core.model.AccessTransportMode
 import com.bd2toolsbox.core.storage.SettingsRepository
+import com.bd2toolsbox.service.LocalAdbManager
 import dagger.hilt.android.HiltAndroidApp
 
 /**
@@ -27,6 +29,14 @@ class Bd2Application : Application() {
         super.onCreate()
         AndroidLogBootstrap.install(this)
         syncLanguageFromSystemAndPrefs(resources.configuration)
+        initAccessTransport()
+    }
+
+    private fun initAccessTransport() {
+        val savedMode = getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+            .getString(SettingsRepository.KEY_ACCESS_TRANSPORT_MODE, null)
+        LocalAdbManager.initialize(this, AccessTransportMode.fromName(savedMode))
+        LocalAdbManager.probeExistingBridgeAsync(this)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

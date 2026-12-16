@@ -944,6 +944,14 @@ fun AppRoot(
                     )
                 }
 
+                val gameRunningWarning by viewModel.gameRunningWarning.collectAsStateWithLifecycle()
+                GameRunningWarningDialog(
+                    warning = gameRunningWarning,
+                    onForceStopAndProceed = { viewModel.forceStopGameAndProceed(context) },
+                    onProceedAnyway = { viewModel.proceedDespiteGameRunning() },
+                    onDismiss = { viewModel.dismissGameRunningWarning() }
+                )
+
                 BundleScanDialog(
                     state = if (showTaskCenter || (bundleScanHidden && bundleScanState is BundleScanState.Scanning)) {
                         BundleScanState.Idle

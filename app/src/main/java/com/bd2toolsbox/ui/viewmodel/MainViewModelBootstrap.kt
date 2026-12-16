@@ -30,6 +30,7 @@ import com.bd2toolsbox.feature.mods.ScanRunProgress
 import com.bd2toolsbox.feature.mods.ScanRunRequest
 import com.bd2toolsbox.feature.mods.ScanRun
 import com.bd2toolsbox.data.repository.UpdateRepository
+import com.bd2toolsbox.service.LocalAdbManager
 import com.bd2toolsbox.service.PrepackService
 import com.bd2toolsbox.service.ShizukuManager
 import com.bd2toolsbox.ui.theme.AppTheme
@@ -192,6 +193,7 @@ internal fun MainViewModel.initializeImpl() {
     Shizuku.addBinderReceivedListener(shizukuBinderReceived)
     Shizuku.addBinderDeadListener(shizukuBinderDead)
     Shizuku.addRequestPermissionResultListener(shizukuPermissionResult)
+    LocalAdbManager.addAvailabilityListener(localAdbAvailabilityListener)
     refreshShizukuReadiness()
 
     // 界面重建恢复：扫描在 installScope（进程级）上跑，MIUI 等激进 ROM 会把
@@ -658,9 +660,9 @@ internal fun MainViewModel.requestGameScanImpl() {
             }
             when (check) {
                 is ScanCheck.NotConnected ->
-                    toast(context, "Shizuku 未运行，请先在 Shizuku 中启动服务")
+                    toast(context, "尚未连接游戏目录访问服务，请先连接内置无线调试或启动 Shizuku")
                 is ScanCheck.Failed ->
-                    toast(context, "读取游戏资源目录失败：请确认游戏已安装、Shizuku 正在运行且已授权")
+                    toast(context, "读取游戏资源目录失败：请确认游戏已安装且无线调试或 Shizuku 已连接就绪")
                 is ScanCheck.UpToDate -> {
                     shizukuInitializationChecked = true
                     toast(context, "游戏资源索引已是最新，无需重扫")
@@ -758,10 +760,12 @@ internal fun MainViewModel.refreshShizukuReadiness() : Boolean {
 }
 
 internal fun MainViewModel.reconcileOnShizukuConnect() {
-    if (refreshShizukuReadiness() &&
-        _recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.PendingReconciliation
-    ) {
-        launchAutomaticReconciliation()
+    val available = refreshShizukuReadiness()
+    if (available) {
+        if (_recoveryVerdict.value is OperationJournalStore.RecoveryVerdict.PendingReconciliation) {
+            launchAutomaticReconciliation()
+        }
+        supplementShizukuInitialization()
     }
 }
 

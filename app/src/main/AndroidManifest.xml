@@ -77,6 +77,13 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- 内置无线调试配对前台服务：在开发者选项打开配对码窗口期间监听本机 mDNS，
+             通过通知栏 RemoteInput 直接输入 6 位配对码完成免 Shizuku 配对与桥接启动。 -->
+        <service
+            android:name=".service.LocalAdbPairService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- 更新包安装：DownloadManager 下的 APK 在应用专属目录里，交给系统
              安装器读需要走 FileProvider 授权 -->
         <provider

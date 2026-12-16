@@ -262,10 +262,10 @@ private fun onboardingPages(isEn: Boolean = false) = if (isEn) listOf(
     ),
     OnboardingPage(
         icon = Icons.Default.Key,
-        title = "Start Shizuku First",
-        body = "Follow the highlighted step below. Progress updates automatically when you return.",
+        title = "Game Folder Access",
+        body = "Required to apply mods to the game. No root needed.",
         withShizukuGuide = true,
-        note = "You can convert mods without Shizuku, but Shizuku is required to write into the game folder."
+        note = "You can still convert offline and connect later."
     ),
     OnboardingPage(
         icon = Icons.Default.FolderOpen,
@@ -310,10 +310,10 @@ private fun onboardingPages(isEn: Boolean = false) = if (isEn) listOf(
     ),
     OnboardingPage(
         icon = Icons.Default.Key,
-        title = "先启动 Shizuku",
-        body = "跟着下方亮起的步骤操作。返回这里后，进度会自动更新。",
+        title = "授权游戏目录",
+        body = "用于把 Mod 写入游戏，无需 Root。",
         withShizukuGuide = true,
-        note = "没有 Shizuku 也能转换，但不能把 mod 装进游戏。"
+        note = "不连也能先离线转换，写入游戏时再连。"
     ),
     OnboardingPage(
         icon = Icons.Default.FolderOpen,

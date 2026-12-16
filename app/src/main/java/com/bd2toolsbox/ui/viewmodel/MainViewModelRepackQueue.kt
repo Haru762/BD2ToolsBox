@@ -11,6 +11,7 @@ import com.bd2toolsbox.core.python.PythonRuntime
 import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
 import com.bd2toolsbox.core.fileaccess.decideBackupGate
 import com.bd2toolsbox.core.log.AppLog
+import com.bd2toolsbox.core.model.GameRunningWarning
 import com.bd2toolsbox.core.model.InstalledModRef
 import com.bd2toolsbox.core.model.LocalizedBundleSiblings
 import com.bd2toolsbox.core.model.OperationError
@@ -129,12 +130,70 @@ internal fun MainViewModel.dismissUninstallPlanImpl() {
  *
  * 装入完成后清空装入记账 —— 卸载后 app 不该再声称任何 mod 生效中。
  */
+internal fun MainViewModel.runWithGameClosedGuard(
+    context: Context,
+    isRestore: Boolean,
+    bundleCount: Int,
+    action: () -> Unit,
+) {
+    if (!runCatching { ShizukuManager.isAvailable() }.getOrDefault(false)) {
+        action()
+        return
+    }
+    viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+        val running = runCatching { ShizukuManager.isGameRunning() }.getOrDefault(false)
+        if (!running) {
+            action()
+        } else {
+            pendingGameGuardAction = action
+            _gameRunningWarning.value = GameRunningWarning(
+                id = System.nanoTime(),
+                isRestore = isRestore,
+                bundleCount = bundleCount,
+                canForceStop = true,
+            )
+        }
+    }
+}
+
+internal fun MainViewModel.dismissGameRunningWarningImpl() {
+    pendingGameGuardAction = null
+    _gameRunningWarning.value = null
+}
+
+internal fun MainViewModel.proceedDespiteGameRunningImpl() {
+    val action = pendingGameGuardAction
+    pendingGameGuardAction = null
+    _gameRunningWarning.value = null
+    action?.invoke()
+}
+
+internal fun MainViewModel.forceStopGameAndProceedImpl(context: Context) {
+    val action = pendingGameGuardAction ?: run {
+        _gameRunningWarning.value = null
+        return
+    }
+    pendingGameGuardAction = null
+    _gameRunningWarning.value = null
+    viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+        val stopped = runCatching { ShizukuManager.forceStopGame() }.getOrDefault(false)
+        if (stopped) {
+            toast(context, "已关闭游戏，继续执行…")
+        } else {
+            toast(context, "未能自动关闭游戏，已继续执行；装入完成后请重启游戏")
+        }
+        action.invoke()
+    }
+}
+
 internal fun MainViewModel.uninstallAllImpl(context: Context) {
     if (rejectActiveInstall(context)) return
     val plan = _uninstallPlan.value ?: return
     _uninstallPlan.value = null
     if (plan.bundles.isEmpty()) return
-    processInstallJobs(context, plan.bundles.map { InstallJob(RepackJob(it, emptyList())) })
+    runWithGameClosedGuard(context, isRestore = true, bundleCount = plan.bundles.size) {
+        processInstallJobs(context, plan.bundles.map { InstallJob(RepackJob(it, emptyList())) })
+    }
 }
 
 /**
@@ -338,8 +397,10 @@ internal fun MainViewModel.startRepackFor(context: Context, mods: List<ModInfo>,
     if (rejectActiveInstall(context)) return
     val initialJobs = buildInstallJobsForSelection(valid)
     if (initialJobs.isEmpty()) return
-    processInstallJobs(context, initialJobs, showModal = false, allowLiveAppend = true)
-    toast(context, "已加入后台转换队列（共 ${initialJobs.size} 项），可继续添加")
+    runWithGameClosedGuard(context, isRestore = false, bundleCount = initialJobs.size) {
+        processInstallJobs(context, initialJobs, showModal = false, allowLiveAppend = true)
+        toast(context, "已加入后台转换队列（共 ${initialJobs.size} 项），可继续添加")
+    }
 }
 
 internal fun MainViewModel.showInstallBatch(jobs: List<InstallJob>, showModal: Boolean = false) {
@@ -1076,14 +1137,26 @@ internal fun MainViewModel.clearCompletedInstallHistoryImpl() {
 }
 
 internal fun MainViewModel.moveFilesToGameImpl(silent: Boolean) {
-    installScope.launch(Dispatchers.Main.immediate) {
-        if (if (silent) hasActiveInstallTask() else rejectActiveInstall(appContext)) return@launch
-        if (!bundleWriteActive.compareAndSet(false, true)) return@launch
-        try {
-            submitMoveToGame()
-        } finally {
-            bundleWriteActive.set(false)
+    val executeMove = {
+        installScope.launch(Dispatchers.Main.immediate) {
+            if (if (silent) hasActiveInstallTask() else rejectActiveInstall(appContext)) return@launch
+            if (!bundleWriteActive.compareAndSet(false, true)) return@launch
+            try {
+                submitMoveToGame()
+            } finally {
+                bundleWriteActive.set(false)
+            }
         }
+        Unit
+    }
+    if (silent) {
+        executeMove()
+    } else {
+        val count = _installJobs.value.count { it.status is JobStatus.Finished }.coerceAtLeast(1)
+        val isRestore = _installJobs.value.isNotEmpty() && _installJobs.value.all {
+            it.job.modsToInstall.isEmpty() && !it.pcExclusive
+        }
+        runWithGameClosedGuard(appContext, isRestore = isRestore, bundleCount = count, action = executeMove)
     }
 }
 
@@ -1337,7 +1410,9 @@ internal fun MainViewModel.removeModUrisFromBundleImpl(context: Context, targetH
     val jobs = if (keep.isNotEmpty() && !keepPcExclusive) {
         expandLocalizedSiblingJobs(replacement.job)
     } else listOf(replacement)
-    processInstallJobs(context, jobs)
+    runWithGameClosedGuard(context, isRestore = keep.isEmpty(), bundleCount = jobs.size) {
+        processInstallJobs(context, jobs)
+    }
 }
 
 /** Restore one bundle using the same backup and journal path as batch uninstall. */
@@ -1350,7 +1425,9 @@ internal fun MainViewModel.initiateUninstallImpl(context: Context, hashedName: S
         catalogBundles = catalogBundleMeta?.keys.orEmpty(),
         hasCleanStates = bundleCleanStates.isNotEmpty(),
     )
-    processInstallJobs(context, targets.map { InstallJob(RepackJob(it, emptyList())) })
+    runWithGameClosedGuard(context, isRestore = true, bundleCount = targets.size) {
+        processInstallJobs(context, targets.map { InstallJob(RepackJob(it, emptyList())) })
+    }
 }
 
 internal fun MainViewModel.resetUninstallStateImpl() {

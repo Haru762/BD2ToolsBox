@@ -115,6 +115,7 @@ import com.bd2toolsbox.ui.theme.BD2ModManagerTheme
 import android.widget.Toast
 import com.bd2toolsbox.ui.viewmodel.GuideViewModel
 import com.bd2toolsbox.ui.viewmodel.MainViewModel
+import com.bd2toolsbox.service.LocalAdbManager
 import com.bd2toolsbox.service.ShizukuManager
 import rikka.shizuku.Shizuku
 
@@ -216,6 +217,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         updateViewModel.refreshAfterResume()
         connectShizuku(allowAutoPrompt = true)
+        LocalAdbManager.probeOrAutoReconnectAsync(this) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) viewModel.recheckShizuku()
+            }
+        }
     }
 
     private fun connectShizuku(allowAutoPrompt: Boolean) {
@@ -345,14 +351,23 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun recheckShizukuWithFeedback(viewModel: MainViewModel) {
+        if (LocalAdbManager.isConnected()) {
+            viewModel.recheckShizuku()
+            Toast.makeText(
+                this,
+                I18n.tr("内置无线调试已连接就绪，可以装入游戏了", "Built-in Wireless ADB connected and ready."),
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         val message = when (queryShizukuStepState(this)) {
             ShizukuStepState.NOT_INSTALLED -> I18n.tr(
-                "尚未安装 Shizuku，请先按引导下载安装",
-                "Shizuku is not installed. Follow the guide to install it first."
+                "尚未连接无线调试，也未安装 Shizuku；可在连接向导中使用内置无线调试免装直连",
+                "Not connected. Use Built-in Wireless ADB (no Shizuku needed) or install Shizuku."
             )
             ShizukuStepState.NOT_RUNNING -> I18n.tr(
-                "Shizuku 服务尚未启动，请先按引导开启无线调试并启动",
-                "Shizuku service is not running. Enable Wireless Debugging and start Shizuku."
+                "Shizuku 服务尚未启动；也可直接使用内置无线调试直连",
+                "Shizuku is not running. Start Shizuku or use Built-in Wireless ADB."
             )
             ShizukuStepState.PERMISSION_NEEDED -> {
                 requestShizukuPermissionSafely(this, SHIZUKU_PERMISSION_REQUEST_CODE)

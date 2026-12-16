@@ -48,6 +48,7 @@ import com.bd2toolsbox.ui.components.glassCardContainerColor
 import com.bd2toolsbox.ui.components.glassPopupContainerColor
 import com.bd2toolsbox.ui.components.glassSpecularFinish
 import com.bd2toolsbox.ui.components.glassSpecularRim
+import com.bd2toolsbox.ui.components.rememberAccessReadyState
 import com.bd2toolsbox.ui.components.rememberShizukuStepState
 import com.bd2toolsbox.ui.i18n.tr
 import com.bd2toolsbox.ui.i18n.trRuntimeOrNull
@@ -270,9 +271,10 @@ internal fun MoveToGameSection(
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
-    val liveStep by rememberShizukuStepState(onBecameReady = onRecheckShizuku)
+    val accessState by rememberAccessReadyState(onBecameReady = onRecheckShizuku)
+    val liveStep = accessState.shizukuStep
     var showWizard by rememberSaveable { mutableStateOf(false) }
-    val canMove = shizukuAvailable && liveStep == ShizukuStepState.READY
+    val canMove = accessState.ready || (shizukuAvailable && liveStep == ShizukuStepState.READY)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -339,12 +341,12 @@ internal fun MoveToGameSection(
                         )
                     }
                     if (!canMove || failure?.error?.isShizukuConnectionError() == true) {
-                        val canRetry = failure != null && liveStep == ShizukuStepState.READY
+                        val canRetry = failure != null && accessState.ready
                         if (failure == null) {
                             Text(
                                 tr(
-                                    "转换产物已保存至应用暂存目录，连接 Shizuku 后即可直接装入，无需重新转换。",
-                                    "Converted bundles are staged in the app directory. Connect Shizuku to install directly without reconverting."
+                                    "转换产物已保存至应用暂存目录，连接内置无线调试或 Shizuku 后即可直接装入，无需重新转换。",
+                                    "Converted bundles are staged in the app directory. Connect Built-in Wireless ADB or Shizuku to install directly."
                                 ),
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -377,7 +379,11 @@ internal fun MoveToGameSection(
 }
 
 internal fun String.isShizukuConnectionError(): Boolean =
-    contains("Shizuku", ignoreCase = true) || contains("未连接") || contains("not connected", ignoreCase = true)
+    contains("Shizuku", ignoreCase = true) ||
+        contains("无线调试") ||
+        contains("wireless", ignoreCase = true) ||
+        contains("未连接") ||
+        contains("not connected", ignoreCase = true)
 
 @Composable
 private fun MoveStatusCard(

@@ -206,6 +206,10 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            excludes += "/META-INF/BCKEY.*"
+            excludes += "/org/bouncycastle/pqc/**"
+            excludes += "/org/bouncycastle/x509/CertPathReviewerMessages*.properties"
         }
     }
 }
@@ -280,6 +284,8 @@ dependencies {
     implementation(libs.shimmer.compose)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+    implementation(libs.libadb.android)
+    implementation(libs.conscrypt.android)
 
     // Hilt 依赖注入（T16）：compiler 走 KSP（无 kapt）。
     implementation(libs.hilt.android)

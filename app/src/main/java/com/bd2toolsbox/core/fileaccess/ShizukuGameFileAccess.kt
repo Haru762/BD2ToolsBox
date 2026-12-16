@@ -56,7 +56,7 @@ import kotlin.coroutines.CoroutineContext
  * ——进程内只能有一份实例（否则占用计数分裂），由 [GameFileAccess.get] 的惰性单例持有，
  * `di.FileAccessModule` 显式委托到同一个实例，不让 Hilt 自己新建。
  */
-class ShizukuGameFileAccess internal constructor() : GameFileAccess, TargetWritePreflight {
+class ShizukuGameFileAccess internal constructor() : GameFileAccess, TargetWritePreflight, GameProcessProbe {
 
     private companion object {
         const val TAG = "ShizukuGameFileAccess"
@@ -111,8 +111,8 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess, TargetWrite
         .processNameSuffix("file_service")
         .debuggable(android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.R)
         .tag("file_service")
-        // Restart existing daemons so updated AIDL (drainDiagnosticLogs) is live.
-        .version(14)
+        // Restart existing daemons so updated AIDL (isPackageRunning / forceStopPackage) is live.
+        .version(15)
 
     fun connectedRemoteUidOrNull(): Int? = runCatching {
         liveService()?.processUid()
@@ -165,13 +165,13 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess, TargetWrite
 
     override fun isRunning(): Boolean = try {
         Shizuku.pingBinder()
-    } catch (e: Exception) {
+    } catch (_: Throwable) {
         false
     }
 
     override fun hasPermission(): Boolean = try {
         Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-    } catch (e: Exception) {
+    } catch (_: Throwable) {
         false
     }
 
@@ -281,6 +281,22 @@ class ShizukuGameFileAccess internal constructor() : GameFileAccess, TargetWrite
         val service = ensureServiceBound() ?: return@withConnection false
         val gamePath = GameBundleLayout.remoteDataPath(GAME_SHARED_PATH, bundleName, hashDir)
         queryCanWriteTarget(service, gamePath)
+    }
+
+    override suspend fun isGameRunning(packageName: String): Boolean {
+        if (!isAvailable()) return false
+        return withConnection {
+            val service = ensureServiceBound() ?: return@withConnection false
+            runCatching { service.isPackageRunning(packageName) }.getOrDefault(false)
+        }
+    }
+
+    override suspend fun forceStopGame(packageName: String): Boolean {
+        if (!isAvailable()) return false
+        return withConnection {
+            val service = ensureServiceBound() ?: return@withConnection false
+            runCatching { service.forceStopPackage(packageName) }.getOrDefault(false)
+        }
     }
 
     override suspend fun readGameDataForRecovery(

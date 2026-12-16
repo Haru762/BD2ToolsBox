@@ -15,6 +15,7 @@ import com.bd2toolsbox.core.fileaccess.DirectoryCopyEntry
 import com.bd2toolsbox.core.fileaccess.DirectoryCopySource
 import com.bd2toolsbox.core.fileaccess.decideBackupGate
 import com.bd2toolsbox.core.model.ConvertedOverwritePlan
+import com.bd2toolsbox.core.model.GameRunningWarning
 import com.bd2toolsbox.core.model.HashRenameResult
 import com.bd2toolsbox.core.model.ModScanProgress
 import com.bd2toolsbox.core.model.PcExclusiveCatalogResult
@@ -54,6 +55,7 @@ import com.bd2toolsbox.data.repository.PreviewCacheRepository
 import com.bd2toolsbox.data.repository.SpineRuntimeRepository
 import com.bd2toolsbox.data.repository.UpdateRepository
 import com.bd2toolsbox.service.InstallService
+import com.bd2toolsbox.service.LocalAdbManager
 import com.bd2toolsbox.core.engine.ModEngine
 import com.bd2toolsbox.service.PrepackService
 import com.bd2toolsbox.service.ScanService
@@ -406,6 +408,12 @@ class MainViewModel @Inject constructor(
     internal val shizukuPermissionResult = Shizuku.OnRequestPermissionResultListener { _, _ ->
         reconcileOnShizukuConnect()
     }
+    internal val localAdbAvailabilityListener: () -> Unit = { reconcileOnShizukuConnect() }
+
+    /** 装入/还原前若检测到《棕色尘埃2》仍在运行，弹出此预警供用户一键关闭游戏或仍要继续。 */
+    internal val _gameRunningWarning = MutableStateFlow<GameRunningWarning?>(null)
+    val gameRunningWarning: StateFlow<GameRunningWarning?> = _gameRunningWarning.asStateFlow()
+    internal var pendingGameGuardAction: (() -> Unit)? = null
 
     internal val _showVersionMismatchWarning = MutableStateFlow(false)
     val showVersionMismatchWarning: StateFlow<Boolean> = _showVersionMismatchWarning.asStateFlow()
@@ -962,6 +970,9 @@ class MainViewModel @Inject constructor(
     private fun reportBackupFailure(hashedName: String, message: String) = bridged_reportBackupFailure(hashedName, message)
     fun dismissConvertedOverwritePlan() = dismissConvertedOverwritePlanImpl()
     fun confirmConvertedOverwrite(context: Context) = confirmConvertedOverwriteImpl(context)
+    fun dismissGameRunningWarning() = dismissGameRunningWarningImpl()
+    fun proceedDespiteGameRunning() = proceedDespiteGameRunningImpl()
+    fun forceStopGameAndProceed(context: Context) = forceStopGameAndProceedImpl(context)
     fun installConvertedBundles(context: Context, mods: List<ModInfo>) = installConvertedBundlesImpl(context, mods)
     private fun doInstallConvertedBundles(context: Context, targets: List<ModInfo>) = bridged_doInstallConvertedBundles(context, targets)
     private fun resolveRealPath(uri: Uri) : String? = resolveRealPathImpl(uri)
@@ -1022,6 +1033,7 @@ class MainViewModel @Inject constructor(
             Shizuku.removeBinderReceivedListener(shizukuBinderReceived)
             Shizuku.removeBinderDeadListener(shizukuBinderDead)
             Shizuku.removeRequestPermissionResultListener(shizukuPermissionResult)
+            LocalAdbManager.removeAvailabilityListener(localAdbAvailabilityListener)
         }
         val running = _installJobs.value.count {
             it.status !is JobStatus.Finished && it.status !is JobStatus.Failed

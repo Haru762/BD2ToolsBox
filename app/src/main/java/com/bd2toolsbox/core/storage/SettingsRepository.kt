@@ -1,6 +1,7 @@
 package com.bd2toolsbox.core.storage
 
 import com.bd2toolsbox.core.i18n.AppLanguage
+import com.bd2toolsbox.core.model.AccessTransportMode
 import com.bd2toolsbox.core.model.AppearanceSettings
 import com.bd2toolsbox.core.model.ThemeMode
 
@@ -34,6 +35,7 @@ class SettingsRepository(
         const val KEY_WALLPAPER_URI = "wallpaper_uri"
         const val KEY_MOD_SOURCE_DIRS = "mod_source_dirs"
         const val KEY_LEGACY_MOD_SOURCE_DIR_URI = "mod_source_dir_uri"
+        const val KEY_ACCESS_TRANSPORT_MODE = "access_transport_mode"
 
         /** 多目录在字符串键里的分隔符（与旧实现一致）。 */
         const val DIR_SEPARATOR = "\n"
@@ -82,6 +84,12 @@ class SettingsRepository(
 
     fun setAppLanguage(language: AppLanguage): Boolean =
         store.put(mapOf(KEY_APP_LANGUAGE to language.name))
+
+    fun accessTransportMode(): AccessTransportMode =
+        AccessTransportMode.fromName(store.all()[KEY_ACCESS_TRANSPORT_MODE] as? String)
+
+    fun setAccessTransportMode(mode: AccessTransportMode): Boolean =
+        store.put(mapOf(KEY_ACCESS_TRANSPORT_MODE to mode.name))
 
     fun clearWallpaperUri(): Boolean = store.put(mapOf(KEY_WALLPAPER_URI to null))
 

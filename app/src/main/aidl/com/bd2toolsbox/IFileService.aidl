@@ -29,4 +29,6 @@ interface IFileService {
     int processUid();
     boolean canWriteTarget(String destFilePath);
     String drainDiagnosticLogs();
+    boolean isPackageRunning(String packageName);
+    boolean forceStopPackage(String packageName);
 }
