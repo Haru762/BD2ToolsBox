@@ -7,7 +7,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.bd2toolsbox.MainActivity
@@ -54,6 +57,7 @@ class ScanService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeRun: PendingRun? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private class PendingRun(val request: ScanRunRequest) {
         val id = UUID.randomUUID().toString()
@@ -109,34 +113,97 @@ class ScanService : Service() {
 
         /** notify 调太密会被系统限流丢弃，这里兜一层。 */
         private const val NOTIFY_INTERVAL_MS = 700L
+        private const val WAKE_LOCK_TIMEOUT_MS = 45L * 60L * 1000L
+
+        private val stateLock = Any()
+        @Volatile
+        private var foregroundInstance: ScanService? = null
+        private var keepAliveRequested = false
+        private var startInFlight = false
+        private var pendingUpdate: ScanRunProgress? = null
+
+        private fun postToMain(block: () -> Unit) {
+            val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+            if (mainLooper == null || Looper.myLooper() == mainLooper) {
+                block()
+            } else {
+                Handler(mainLooper).post(block)
+            }
+        }
 
         /**
          * 返回 false 表示系统拒绝启动前台服务（T15）：Android 12+ 从后台调用会抛
          * `ForegroundServiceStartNotAllowedException`。调用方必须据此停下、告诉用户，
          * 不能照常开跑 —— 没有前台服务，切后台后进程随时可能被回收。
          */
-        fun start(context: Context, total: Int): Boolean =
-            send(context, ACTION_START) { putExtra(EXTRA_TOTAL, total) }
+        fun start(context: Context, total: Int): Boolean {
+            val prevKeepAlive: Boolean
+            val prevInFlight: Boolean
+            val prevUpdate: ScanRunProgress?
+            synchronized(stateLock) {
+                prevKeepAlive = keepAliveRequested
+                prevInFlight = startInFlight
+                prevUpdate = pendingUpdate
+                val alreadyActive = foregroundInstance != null || keepAliveRequested
+                keepAliveRequested = true
+                startInFlight = true
+                if (!alreadyActive) {
+                    pendingUpdate = ScanRunProgress(0, total, "", "")
+                }
+            }
+            val started = sendForegroundStart(context, total)
+            if (!started) {
+                synchronized(stateLock) {
+                    keepAliveRequested = prevKeepAlive
+                    startInFlight = prevInFlight
+                    pendingUpdate = prevUpdate
+                }
+            }
+            return started
+        }
 
         fun update(context: Context, done: Int, total: Int, bundleName: String, text: String) {
-            send(context, ACTION_UPDATE) {
-                putExtra(EXTRA_DONE, done)
-                putExtra(EXTRA_TOTAL, total)
-                putExtra(EXTRA_BUNDLE, bundleName)
-                putExtra(EXTRA_TEXT, text)
+            val instance = synchronized(stateLock) {
+                pendingUpdate = ScanRunProgress(done, total, bundleName, text)
+                foregroundInstance
+            }
+            if (instance != null) {
+                postToMain { instance.applyExternalUpdate(done, total, bundleName, text) }
             }
         }
 
         /** 扫描结束：把通知换成可划掉的摘要（成功/失败数），不再常驻。 */
         fun finish(context: Context, succeeded: Int, failed: Int) {
-            send(context, ACTION_FINISH) {
-                putExtra(EXTRA_DONE, succeeded)
-                putExtra(EXTRA_FAILED, failed)
+            val instance = synchronized(stateLock) {
+                keepAliveRequested = false
+                pendingUpdate = null
+                foregroundInstance
+            }
+            if (instance != null) {
+                postToMain { instance.applyExternalFinish(succeeded, failed) }
+            } else {
+                send(context, ACTION_FINISH) {
+                    putExtra(EXTRA_DONE, succeeded)
+                    putExtra(EXTRA_FAILED, failed)
+                }
             }
         }
 
         fun stop(context: Context) {
-            send(context, ACTION_STOP) {}
+            val instance: ScanService?
+            val shouldFallbackStop: Boolean
+            synchronized(stateLock) {
+                keepAliveRequested = false
+                pendingUpdate = null
+                instance = foregroundInstance
+                shouldFallbackStop = instance == null && !startInFlight && pendingRuns.isEmpty()
+            }
+            if (instance != null) {
+                postToMain { instance.stopExternalInProcess() }
+            } else if (shouldFallbackStop) {
+                runCatching { context.stopService(Intent(context, ScanService::class.java)) }
+                runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+            }
         }
 
         const val ACTION_RUN = "com.bd2toolsbox.action.SCAN_RUN"
@@ -175,6 +242,20 @@ class ScanService : Service() {
             } catch (e: Exception) {
                 pendingRuns.remove(pending.id, pending)
                 Log.w(TAG, "扫描的前台服务启动被拒: ${e.message}")
+                false
+            }
+        }
+
+        private fun sendForegroundStart(context: Context, total: Int): Boolean {
+            val intent = Intent(context, ScanService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_TOTAL, total)
+            }
+            return try {
+                context.startForegroundService(intent)
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "发送 $ACTION_START 失败: ${e.message}")
                 false
             }
         }
@@ -237,43 +318,50 @@ class ScanService : Service() {
             }
 
             ACTION_START -> {
-                if (activeRun == null) total = intent.getIntExtra(EXTRA_TOTAL, total)
+                val (shouldKeepAlive, latest) = synchronized(stateLock) {
+                    startInFlight = false
+                    keepAliveRequested to pendingUpdate
+                }
+                if (activeRun == null && !started) {
+                    if (latest != null) {
+                        done = latest.currentIndex
+                        total = latest.total
+                        bundleName = latest.bundleName
+                        text = latest.message
+                    } else {
+                        done = 0
+                        total = intent.getIntExtra(EXTRA_TOTAL, total)
+                        bundleName = ""
+                        text = ""
+                    }
+                }
                 promoteForeground()
+                if (shouldKeepAlive) {
+                    acquireOrRefreshWakeLock()
+                } else if (activeRun == null && pendingRuns.isEmpty()) {
+                    stopExternalInProcess(startId)
+                }
             }
 
             ACTION_UPDATE -> {
-                if (!started || activeRun != null) {
-                    // 没经过 START 就来 UPDATE（异常路径）：当没收到，别凭空挂通知
-                } else {
-                    done = intent.getIntExtra(EXTRA_DONE, done)
-                    total = intent.getIntExtra(EXTRA_TOTAL, total)
-                    bundleName = intent.getStringExtra(EXTRA_BUNDLE) ?: ""
-                    text = intent.getStringExtra(EXTRA_TEXT) ?: ""
-                    val now = System.currentTimeMillis()
-                    // 最后一个完成（done == total）时不节流
-                    if (now - lastNotifyMs >= NOTIFY_INTERVAL_MS || (total > 0 && done >= total)) {
-                        lastNotifyMs = now
-                        getSystemService(NotificationManager::class.java)
-                            ?.notify(NOTIFICATION_ID, buildProgressNotification())
-                    }
-                }
+                val nextDone = intent.getIntExtra(EXTRA_DONE, done)
+                val nextTotal = intent.getIntExtra(EXTRA_TOTAL, total)
+                val nextBundle = intent.getStringExtra(EXTRA_BUNDLE) ?: ""
+                val nextText = intent.getStringExtra(EXTRA_TEXT) ?: ""
+                applyExternalUpdate(nextDone, nextTotal, nextBundle, nextText)
             }
 
             ACTION_FINISH -> {
                 if (activeRun != null || pendingRuns.isNotEmpty()) return START_NOT_STICKY
                 val succeeded = intent.getIntExtra(EXTRA_DONE, 0)
                 val failed = intent.getIntExtra(EXTRA_FAILED, 0)
-                Log.i(TAG, "扫描收尾：成功 $succeeded 失败 $failed")
-                summaryPosted = true
-                postSummary(succeeded, failed)
-                stopSelf()
+                applyExternalFinish(succeeded, failed)
             }
 
             ACTION_STOP -> {
+                synchronized(stateLock) { keepAliveRequested = false }
                 if (activeRun != null || pendingRuns.isNotEmpty()) return START_NOT_STICKY
-                Log.i(TAG, "前台服务收尾")
-                stopForegroundCompat()
-                stopSelf()
+                stopExternalInProcess(startId)
             }
         }
         // 同 InstallService：进程被杀后重启空服务毫无意义，真正在扫的协程已随进程没了
@@ -284,9 +372,71 @@ class ScanService : Service() {
         startForeground(NOTIFICATION_ID, buildProgressNotification())
         started = true
         summaryPosted = false
+        synchronized(stateLock) {
+            foregroundInstance = this
+        }
+    }
+
+    private fun applyExternalUpdate(nextDone: Int, nextTotal: Int, nextBundle: String, nextText: String) {
+        if (!started || activeRun != null) return
+        done = nextDone
+        total = nextTotal
+        bundleName = nextBundle
+        text = nextText
+        acquireOrRefreshWakeLock()
+        val now = System.currentTimeMillis()
+        // 最后一个完成（done == total）时不节流
+        if (now - lastNotifyMs >= NOTIFY_INTERVAL_MS || (total > 0 && done >= total)) {
+            lastNotifyMs = now
+            getSystemService(NotificationManager::class.java)
+                ?.notify(NOTIFICATION_ID, buildProgressNotification())
+        }
+    }
+
+    private fun applyExternalFinish(succeeded: Int, failed: Int) {
+        if (activeRun != null || pendingRuns.isNotEmpty()) return
+        Log.i(TAG, "扫描收尾：成功 $succeeded 失败 $failed")
+        releaseWakeLock()
+        synchronized(stateLock) {
+            keepAliveRequested = false
+            if (foregroundInstance === this) foregroundInstance = null
+        }
+        summaryPosted = true
+        postSummary(succeeded, failed)
+        stopSelf()
+    }
+
+    private fun stopExternalInProcess(startId: Int? = null) {
+        if (activeRun != null || pendingRuns.isNotEmpty()) return
+        if (startId != null && !stopSelfResult(startId)) return
+        Log.i(TAG, "前台服务收尾")
+        releaseWakeLock()
+        synchronized(stateLock) {
+            if (foregroundInstance === this) foregroundInstance = null
+        }
+        stopForegroundCompat()
+        if (startId == null) stopSelf()
+    }
+
+    private fun acquireOrRefreshWakeLock() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:ScanService").apply {
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.takeIf { it.isHeld }?.release()
+        }
     }
 
     private fun startRun(pending: PendingRun) {
+        acquireOrRefreshWakeLock()
         activeRun = pending
         done = 0
         bundleName = ""
@@ -301,6 +451,7 @@ class ScanService : Service() {
                     total = progress.total
                     bundleName = progress.bundleName
                     text = progress.message
+                    acquireOrRefreshWakeLock()
                     val now = System.currentTimeMillis()
                     if (now - lastNotifyMs >= NOTIFY_INTERVAL_MS || done >= total) {
                         lastNotifyMs = now
@@ -329,6 +480,10 @@ class ScanService : Service() {
             if (activeRun === pending) {
                 activeRun = null
                 if (pendingRuns.isEmpty()) {
+                    releaseWakeLock()
+                    synchronized(stateLock) {
+                        if (foregroundInstance === this@ScanService) foregroundInstance = null
+                    }
                     if (result is ScanRun.Finished) {
                         summaryPosted = true
                         postSummary(result.scanned, result.failed)
@@ -346,6 +501,10 @@ class ScanService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
+        synchronized(stateLock) {
+            if (foregroundInstance === this) foregroundInstance = null
+        }
         val interrupted = activeRun
         activeRun = null
         scope.cancel()
@@ -369,9 +528,11 @@ class ScanService : Service() {
     }
 
     private fun buildProgressNotification(): Notification {
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE or Intent.FLAG_ACTIVITY_NEW_TASK
         val openApp = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), flags
+            this,
+            NOTIFICATION_ID,
+            MainActivity.createOpenTaskCenterIntent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val localizedText = I18n.localizeRuntimeNonNull(text)
         val content = listOf(bundleName, localizedText)
@@ -398,9 +559,11 @@ class ScanService : Service() {
     /** 完成摘要：可划掉、不常驻。内容要自含 —— 用户没盯着进度，回来只看这一条。 */
     private fun postSummary(succeeded: Int, failed: Int) {
         stopForegroundCompat()
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE or Intent.FLAG_ACTIVITY_NEW_TASK
         val openApp = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), flags
+            this,
+            NOTIFICATION_ID + 1,
+            MainActivity.createOpenTaskCenterIntent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val n = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(I18n.tr("文件索引建立完成", "Bundle Index Complete"))

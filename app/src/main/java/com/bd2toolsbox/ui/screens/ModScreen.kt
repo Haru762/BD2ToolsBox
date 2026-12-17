@@ -270,8 +270,17 @@ fun ModScreen(
         if (state.modSourceDirs.isEmpty()) pullRefreshing = false
     }
 
-    LaunchedEffect(isLoading) {
-        if (!isLoading) {
+    var sawLoadingSincePull by remember { mutableStateOf(false) }
+    LaunchedEffect(pullRefreshing, isLoading) {
+        if (!pullRefreshing) {
+            sawLoadingSincePull = false
+        } else if (isLoading) {
+            sawLoadingSincePull = true
+        } else if (sawLoadingSincePull) {
+            pullRefreshing = false
+            sawLoadingSincePull = false
+        } else {
+            kotlinx.coroutines.delay(150)
             pullRefreshing = false
         }
     }

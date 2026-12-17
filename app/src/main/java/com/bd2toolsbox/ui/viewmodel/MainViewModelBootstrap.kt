@@ -32,6 +32,7 @@ import com.bd2toolsbox.feature.mods.ScanRun
 import com.bd2toolsbox.data.repository.UpdateRepository
 import com.bd2toolsbox.service.LocalAdbManager
 import com.bd2toolsbox.service.PrepackService
+import com.bd2toolsbox.service.ScanService
 import com.bd2toolsbox.service.ShizukuManager
 import com.bd2toolsbox.ui.theme.AppTheme
 import kotlinx.coroutines.CancellationException
@@ -190,22 +191,14 @@ internal fun MainViewModel.initializeImpl() {
     if (initialized) return
     initialized = true
     val context = appContext
-    Shizuku.addBinderReceivedListener(shizukuBinderReceived)
-    Shizuku.addBinderDeadListener(shizukuBinderDead)
-    Shizuku.addRequestPermissionResultListener(shizukuPermissionResult)
+    registerShizukuListeners()
     LocalAdbManager.addAvailabilityListener(localAdbAvailabilityListener)
     refreshShizukuReadiness()
 
-    // 界面重建恢复：扫描在 installScope（进程级）上跑，MIUI 等激进 ROM 会把
-    // 后台 Activity 连同 ViewModel 回收掉 —— 用户从通知栏点回来时拿到的是新
-    // VM，_bundleScanState 归零成 Idle，进度框消失（真机场景 B）。扫描还在跑
-    // （scanRunning 是进程级标志），这里把 Scanning 状态接回来，后续进度由
-    // 扫描循环的 viewModelScope 更新继续驱动。总进度未知就显示 -1（不确定态）。
-    if (ShizukuManager.scanRunning && _bundleScanState.value is BundleScanState.Idle) {
-        _bundleScanState.value = BundleScanState.Scanning(
-            currentIndex = -1, totalCount = -1, currentBundle = "", progressMessage = "正在建立文件索引"
-        )
-    }
+    // 界面重建恢复：转换/装入与文件索引在进程级前台服务与脱离 UI 的作用域上运行，
+    // 长时间切后台后 ROM 可能销毁并重建 Activity/ViewModel。此处第一时间接回进程内
+    // 活跃或未清空的任务快照与实时进度，避免切回后任务中心丢失队列或停在扫描态。
+    attachProcessTaskObservers()
 
     val prefs = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
     restoreSettings(prefs)
@@ -292,6 +285,128 @@ internal fun MainViewModel.restoreModSourceDirs(prefs: android.content.SharedPre
 
 internal fun MainViewModel.bridged_restoreModSourceDirs(prefs: android.content.SharedPreferences) = restoreModSourceDirs(prefs)
 
+internal fun MainViewModel.hasActivePythonOrInstallTask(): Boolean =
+    hasActiveInstallTask() || ShizukuManager.scanRunning || PrepackService.progress.value != null
+
+internal fun MainViewModel.applyProcessInstallSnapshot(snapshot: ProcessInstallRegistry.Snapshot) {
+    _installJobs.value = snapshot.jobs
+    _finalInstallResult.value = snapshot.finalResult
+    _moveState.value = snapshot.moveState
+    _isConversionQueueOpen.value = snapshot.isConversionQueueOpen
+    _canCancelInstallBatch.value = snapshot.canCancelInstallBatch
+    batchStartTimeMs = snapshot.batchStartTimeMs
+    synchronized(unfinishedBackups) {
+        unfinishedBackups.clear()
+        unfinishedBackups.addAll(snapshot.unfinishedBackups)
+    }
+}
+
+internal fun MainViewModel.runDeferredRescanIfReady() {
+    if (!deferredRescanAfterActiveTask) return
+    if (hasActivePythonOrInstallTask()) return
+    deferredRescanAfterActiveTask = false
+    if (modSourceDirs.value.isNotEmpty()) {
+        rescanAllModSources(preserveSelection = true)
+    } else {
+        prewarmPcExclusiveCatalog()
+    }
+}
+
+internal fun MainViewModel.attachProcessTaskObservers() {
+    ProcessInstallRegistry.registerAttachedUi(this)
+    val initial = ProcessInstallRegistry.snapshot.value
+    var mirroredForeignOwnerId = 0L
+    if (initial.hasDisplayState && initial.ownerId != vmInstanceId) {
+        applyProcessInstallSnapshot(initial)
+        mirroredForeignOwnerId = initial.ownerId
+    }
+    var lastSeenCompletedEpoch = initial.completedEpoch
+    viewModelScope.launch {
+        ProcessInstallRegistry.snapshot.collect { snap ->
+            if (snap.ownerId != vmInstanceId) {
+                when {
+                    snap.ownerId != 0L -> {
+                        applyProcessInstallSnapshot(snap)
+                        mirroredForeignOwnerId = snap.ownerId
+                    }
+                    mirroredForeignOwnerId != 0L -> {
+                        applyProcessInstallSnapshot(snap)
+                        mirroredForeignOwnerId = 0L
+                    }
+                }
+            }
+            if (snap.completedEpoch > lastSeenCompletedEpoch) {
+                lastSeenCompletedEpoch = snap.completedEpoch
+                if (snap.ownerId != vmInstanceId) {
+                    markBundleCleanStatesDirty()
+                    if (snap.lastCommitReplacedFiles) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            runCatching { refreshBundleCleanStates() }
+                            withContext(Dispatchers.Main) {
+                                refreshInstallStates()
+                                refreshBackupUsage()
+                            }
+                        }
+                    } else {
+                        refreshPcExclusiveActiveCount()
+                    }
+                    runDeferredRescanIfReady()
+                }
+            }
+        }
+    }
+
+    if (ShizukuManager.scanRunning && _bundleScanState.value is BundleScanState.Idle) {
+        val live = ScanService.scanProgress.value
+        _bundleScanState.value = if (live != null) {
+            BundleScanState.Scanning(
+                currentIndex = live.currentIndex,
+                totalCount = live.total,
+                currentBundle = live.bundleName,
+                progressMessage = live.message
+            )
+        } else {
+            BundleScanState.Scanning(
+                currentIndex = -1, totalCount = -1, currentBundle = "", progressMessage = "正在建立文件索引"
+            )
+        }
+    }
+    viewModelScope.launch {
+        ScanService.scanProgress.collect { p ->
+            if (p != null && (ShizukuManager.scanRunning || _bundleScanState.value is BundleScanState.Scanning)) {
+                _bundleScanState.value = BundleScanState.Scanning(
+                    currentIndex = p.currentIndex,
+                    totalCount = p.total,
+                    currentBundle = p.bundleName,
+                    progressMessage = p.message
+                )
+            }
+        }
+    }
+    viewModelScope.launch {
+        ScanService.scanRunResult.collect { outcome ->
+            if (outcome == null || _bundleScanState.value !is BundleScanState.Scanning) return@collect
+            when (outcome) {
+                is ScanRun.Finished -> {
+                    ShizukuManager.markScanRunning(false)
+                    _bundleScanState.value = BundleScanState.Finished(
+                        scannedCount = outcome.scanned,
+                        failedCount = outcome.failed,
+                        message = "扫描完成：成功 ${outcome.scanned} 个，失败 ${outcome.failed} 个。"
+                    )
+                    markBundleCleanStatesDirty()
+                    finishInitialization()
+                }
+                is ScanRun.Failed -> {
+                    ShizukuManager.markScanRunning(false)
+                    _bundleScanState.value = BundleScanState.Failed(outcome.message)
+                    runDeferredRescanIfReady()
+                }
+            }
+        }
+    }
+}
+
 /** 预解包结束（进度由非空变回 null）后刷新缓存用量。
  *  解包循环在前台服务里，服务够不到 ViewModel，只能由这边观察它的进度收尾。 */
 internal fun MainViewModel.watchPrepackCompletion() {
@@ -299,7 +414,10 @@ internal fun MainViewModel.watchPrepackCompletion() {
         var wasRunning = false
         PrepackService.progress.collect { p ->
             val running = p != null
-            if (wasRunning && !running) refreshPreviewCacheUsage()
+            if (wasRunning && !running) {
+                refreshPreviewCacheUsage()
+                runDeferredRescanIfReady()
+            }
             wasRunning = running
         }
     }
@@ -348,14 +466,19 @@ internal fun MainViewModel.startAsyncInitialization(context: Context) {
             // 需要联网下载」的空屏干等 —— 缓存明明是好的，观感像缓存坏了。
             if (hadLocalCharacters) refreshCharacterNames()
 
-            val updateStatus = characterRepository.updateCharacterData(_selectedQuality.value)
-            val charactersWereRefreshed = (updateStatus == "SUCCESS" && hadLocalCharacters)
-            if (!hadLocalCharacters || updateStatus == "SUCCESS") {
-                // 首次启动（空模板，必须等下载完才有得读）或刚换新版本（重读）
-                refreshCharacterNames()
-            }
+            if (hadLocalCharacters && hasActivePythonOrInstallTask()) {
+                Log.i("MainViewModel", "后台任务进行中，暂缓联网刷新角色表，优先恢复任务状态")
+                deferredRescanAfterActiveTask = true
+            } else {
+                val updateStatus = characterRepository.updateCharacterData(_selectedQuality.value)
+                val charactersWereRefreshed = (updateStatus == "SUCCESS" && hadLocalCharacters)
+                if (!hadLocalCharacters || updateStatus == "SUCCESS") {
+                    // 首次启动（空模板，必须等下载完才有得读）或刚换新版本（重读）
+                    refreshCharacterNames()
+                }
 
-            requiresDeferredInitialization = checkShizukuInitialization(context, charactersWereRefreshed)
+                requiresDeferredInitialization = checkShizukuInitialization(context, charactersWereRefreshed)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -575,14 +698,20 @@ internal fun MainViewModel.dismissBundleScanImpl() {
     val wasPending = pendingCheckResult != null
     pendingCheckResult = null
     _bundleScanState.value = BundleScanState.Idle
+    ScanService.clearRunResult()
     if (wasPending) finishInitialization()
 }
 
 internal fun MainViewModel.finishInitialization() {
     _isUpdatingCharacters.value = false
     refreshPcExclusiveActiveCount()
-    if (modSourceDirs.value.isNotEmpty()) rescanAllModSources()
-    else prewarmPcExclusiveCatalog()
+    if (hasActivePythonOrInstallTask()) {
+        if (modSourceDirs.value.isNotEmpty()) deferredRescanAfterActiveTask = true
+    } else if (modSourceDirs.value.isNotEmpty()) {
+        rescanAllModSources()
+    } else {
+        prewarmPcExclusiveCatalog()
+    }
     // 头像预取排在扫描后面触发，但不等它 —— 扫描（Python + 文件遍历）与下几十张
     // 小图谁也不该等谁。此时角色表已经读完，URL 拼得出来。
     prefetchAvatars()
@@ -782,9 +911,13 @@ internal fun MainViewModel.reconcileOnShizukuConnect() {
 internal fun MainViewModel.recheckShizukuImpl() : Boolean {
     markBundleCleanStatesDirty()
     val available = refreshShizukuReadiness()
-    if (!hasActiveInstallTask()) resetMoveState()
+    if (!hasActiveInstallTask() && _moveState.value is MoveState.Failed) resetMoveState()
     if (available) supplementShizukuInitialization()
-    _finalInstallResult.value = _finalInstallResult.value?.copy(shizukuAvailable = available)
+    val updatedResult = _finalInstallResult.value?.copy(shizukuAvailable = available)
+    _finalInstallResult.value = updatedResult
+    if (_installJobs.value.isNotEmpty() || updatedResult != null || _moveState.value !is MoveState.Idle) {
+        publishInstallSnapshot()
+    }
     (_uninstallState.value as? UninstallState.Finished)?.let { finished ->
         _uninstallState.value = finished.copy(shizukuAvailable = available)
     }

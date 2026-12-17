@@ -10,6 +10,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.documentfile.provider.DocumentFile
@@ -92,6 +93,10 @@ class PrepackService : Service() {
 
         /** 通知的最小更新间隔。notify 调太密会被系统限流丢弃，也没必要那么勤。 */
         private const val NOTIFY_INTERVAL_MS = 800L
+        private const val WAKE_LOCK_TIMEOUT_MS = 45L * 60L * 1000L
+
+        @Volatile
+        private var activeInstance: PrepackService? = null
 
         const val ACTION_START = "com.bd2toolsbox.action.PREPACK_START"
         const val ACTION_CANCEL = "com.bd2toolsbox.action.PREPACK_CANCEL"
@@ -147,6 +152,10 @@ class PrepackService : Service() {
         }
 
         fun cancel(context: Context) {
+            activeInstance?.let {
+                it.requestCancelInProcess()
+                return
+            }
             val intent = Intent(context, PrepackService::class.java).apply {
                 action = ACTION_CANCEL
             }
@@ -161,6 +170,7 @@ class PrepackService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var worker: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     /**
      * 取消旗标。worker.cancel() 只能取消协程，Chaquopy 的 python 调用是
@@ -169,6 +179,31 @@ class PrepackService : Service() {
      */
     @Volatile
     private var cancelRequested = false
+
+    private fun requestCancelInProcess() {
+        Log.d(TAG, "收到取消")
+        cancelRequested = true
+        worker?.cancel()
+        _progress.value = _progress.value?.copy(detail = I18n.tr("正在取消…", "Cancelling…"))
+    }
+
+    private fun acquireOrRefreshWakeLock() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:PrepackService").apply {
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.takeIf { it.isHeld }?.release()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
@@ -178,15 +213,7 @@ class PrepackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CANCEL) {
-            Log.d(TAG, "收到取消")
-            cancelRequested = true
-            worker?.cancel()
-            // 不在这里收场：python 解包是阻塞调用，取消旗标要等回调间隙才生效，
-            // 现在置 null progress 会谎报「已经闲了」—— 残留的 python 调用还占着
-            // 解释器，此时启动扫描/新一轮预解包都会跟它抢（真机症状：停了预解包
-            // 依旧扫不了）。run() 的 finally 是唯一收场点；这里只把状态改成
-            // 「正在取消」，界面与通知如实反映。
-            _progress.value = _progress.value?.copy(detail = I18n.tr("正在取消…", "Cancelling…"))
+            requestCancelInProcess()
             return START_NOT_STICKY
         }
 
@@ -208,6 +235,7 @@ class PrepackService : Service() {
 
         val prepText = I18n.tr("准备中…", "Preparing…")
         startForeground(NOTIFICATION_ID, buildNotification(0, targets.size, prepText))
+        activeInstance = this
 
         if (_progress.value != null || worker?.isActive == true) {
             Log.d(TAG, "已有任务在跑，忽略本次请求")
@@ -215,6 +243,7 @@ class PrepackService : Service() {
         }
 
         cancelRequested = false
+        acquireOrRefreshWakeLock()
         _progress.value = Progress(0, targets.size, "", prepText)
         worker = scope.launch { run(targets) }
         return START_NOT_STICKY
@@ -315,6 +344,8 @@ class PrepackService : Service() {
             // python 调用真正返回后才清进度、收服务 —— 取消窗口内 progress
             // 一直非空，扫描入口的忙碌判定才靠得住（见 onStartCommand 注释）
             _progress.value = null
+            releaseWakeLock()
+            if (activeInstance === this) activeInstance = null
             stopForegroundCompat()
             stopSelf()
             worker = null
@@ -376,15 +407,19 @@ class PrepackService : Service() {
         current: String,
         detail: String = ""
     ): Notification {
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE or Intent.FLAG_ACTIVITY_NEW_TASK
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
         val openApp = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), flags
+            this,
+            NOTIFICATION_ID,
+            MainActivity.createOpenTaskCenterIntent(this),
+            pendingFlags
         )
         val cancelIntent = PendingIntent.getService(
-            this, 1,
+            this,
+            NOTIFICATION_ID + 1,
             Intent(this, PrepackService::class.java).apply { action = ACTION_CANCEL },
-            flags
+            pendingFlags
         )
 
         val localizedDetail = I18n.localizeRuntimeNonNull(detail)
@@ -427,6 +462,8 @@ class PrepackService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
+        if (activeInstance === this) activeInstance = null
         super.onDestroy()
         scope.cancel()
         _progress.value = null

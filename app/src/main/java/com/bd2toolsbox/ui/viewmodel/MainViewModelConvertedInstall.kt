@@ -572,10 +572,12 @@ internal fun MainViewModel.doInstallConvertedBundles(context: Context, targets: 
     }
     val jobs = targets.map { InstallJob(RepackJob(requireNotNull(it.targetHash), listOf(it)), producesDownload = false) }
     if (!tryAcquireBundleWrite(context)) return
+    ProcessInstallRegistry.markActiveOwner(this)
     showInstallBatch(jobs, showModal = false)
     val targetUris = targets.map { it.uri }.toSet()
     _selectedMods.update { it - targetUris }
     _moveState.value = MoveState.Moving
+    publishInstallSnapshot()
 
     installScope.launch(Dispatchers.Main.immediate) {
         var foreground = false
@@ -668,9 +670,10 @@ internal fun MainViewModel.doInstallConvertedBundles(context: Context, targets: 
                 shizukuAvailable = ShizukuManager.isRunning(),
                 alreadyInGame = true
             )
+            publishInstallSnapshot()
             if (foreground) InstallService.stop(appContext)
             connection?.let(ShizukuManager::releaseConnection)
-            if (!_showInstallDialog.value && !_showTaskCenter.value) {
+            if (!_showInstallDialog.value && !_showTaskCenter.value && !ProcessInstallRegistry.isAnyAttachedTaskUiVisible()) {
                 val message = when (val outcome = _moveState.value) {
                     is MoveState.Success -> outcome.message
                     is MoveState.Failed -> outcome.error
@@ -680,7 +683,11 @@ internal fun MainViewModel.doInstallConvertedBundles(context: Context, targets: 
             }
         }
     }.invokeOnCompletion {
+        val filesReplaced = _moveState.value is MoveState.Success
+        ProcessInstallRegistry.finishActiveOwner(this)
         bundleWriteActive.set(false)
+        ProcessInstallRegistry.notifyBatchCompleted(this, filesReplaced = filesReplaced)
+        runDeferredRescanIfReady()
     }
 }
 

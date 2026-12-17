@@ -88,8 +88,8 @@ fun resolveOemPairGuidance(
             labelEn = "Xiaomi / HyperOS",
             devOptionsPathZh = "我的设备 → 全部参数 → 连点 7 次「OS 版本」",
             devOptionsPathEn = "My device → Detailed info → Tap OS version 7×",
-            extraTipsZh = listOf("看不到输入框时，可允许悬浮通知或切回本页输入"),
-            extraTipsEn = listOf("If the prompt is hidden, enable floating alerts or enter here")
+            extraTipsZh = listOf("若未弹出横幅通知，可下拉通知栏或使用分屏输入"),
+            extraTipsEn = listOf("If no banner appears, pull down notifications or use split-screen")
         )
 
         listOf("oppo", "oneplus", "realme").any { it in fingerprint } -> OemPairGuidance(
@@ -108,8 +108,8 @@ fun resolveOemPairGuidance(
             labelEn = "vivo / iQOO",
             devOptionsPathZh = "关于手机 → 版本信息 → 连点 7 次「软件版本号」",
             devOptionsPathEn = "About phone → Version → Tap Software version 7×",
-            extraTipsZh = listOf("通知被折叠时，点右侧小箭头即可展开输入框"),
-            extraTipsEn = listOf("Expand the notification arrow to reveal the input box")
+            extraTipsZh = listOf("若通知被折叠，可展开通知以显示输入框"),
+            extraTipsEn = listOf("Expand the notification if collapsed to reveal the input box")
         )
 
         "samsung" in fingerprint -> OemPairGuidance(
@@ -118,8 +118,8 @@ fun resolveOemPairGuidance(
             labelEn = "Samsung",
             devOptionsPathZh = "关于手机 → 软件信息 → 连点 7 次「编译编号」",
             devOptionsPathEn = "About phone → Software info → Tap Build number 7×",
-            extraTipsZh = listOf("弹出横幅可直接输码，也可分屏在本页输入"),
-            extraTipsEn = listOf("Reply directly in the banner or enter here")
+            extraTipsZh = listOf("支持在通知栏直接输入，或使用分屏模式配对"),
+            extraTipsEn = listOf("Reply directly in the notification or pair in split-screen")
         )
 
         listOf("huawei", "honor").any { it in fingerprint } -> OemPairGuidance(
@@ -140,7 +140,7 @@ fun resolveOemPairGuidance(
             devOptionsPathEn = "About phone → Tap Build number 7×",
             extraTipsZh = listOf(
                 "连上 Wi-Fi，进入「开发者选项」开启「无线调试」，再点「使用配对码配对设备」。",
-                "不要关闭配对码弹窗，直接下拉通知栏在本应用的通知中输入 6 位配对码即可自动连接。"
+                "请保持配对码弹窗开启，在通知栏输入 6 位配对码后将自动连接。"
             ),
             extraTipsEn = listOf(
                 "Connect to Wi-Fi, enable \"Wireless debugging\" in Developer options, and tap \"Pair device with pairing code\".",

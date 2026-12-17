@@ -58,6 +58,10 @@ import com.bd2toolsbox.ui.viewmodel.MainViewModel.Companion.FGS_REFUSED_MESSAGE
 import com.bd2toolsbox.ui.viewmodel.MainViewModel.Companion.MANUAL_INSTALL_COMMAND
 import com.bd2toolsbox.ui.viewmodel.MainViewModel.Companion.bundleWriteActive
 
+internal fun MainViewModel.publishInstallSnapshot() {
+    ProcessInstallRegistry.publishFrom(this)
+}
+
 /** 是否仍有尚未收尾的转换/装入任务在跑（已完成待关闭弹窗的列表不算活跃任务）。 */
 internal fun MainViewModel.hasActiveInstallTask() : Boolean =
     bundleWriteActive.get() || _moveState.value is MoveState.Moving ||
@@ -355,6 +359,12 @@ internal fun MainViewModel.startRepackFor(context: Context, mods: List<ModInfo>,
     val pickedUris = valid.map { it.uri }.toSet()
     _selectedMods.update { it - pickedUris }
 
+    val activeOwner = ProcessInstallRegistry.currentActiveOwner()
+    if (activeOwner != null && activeOwner !== this && activeOwner.isConversionQueueOpen.value) {
+        activeOwner.startRepackFor(context, valid, replaceConvertedTargets)
+        return
+    }
+
     val updatedTotal = synchronized(repackQueueLock) {
         val session = activeRepackSession?.takeIf { it.phase == RepackQueuePhase.OPEN }
             ?: return@synchronized null
@@ -388,6 +398,7 @@ internal fun MainViewModel.startRepackFor(context: Context, mods: List<ModInfo>,
             }
         }
         ensureRepackWorkersLocked(session)
+        publishInstallSnapshot()
         pushRepackQueueNotificationLocked()
     }
     if (updatedTotal != null) {
@@ -410,6 +421,7 @@ internal fun MainViewModel.showInstallBatch(jobs: List<InstallJob>, showModal: B
     _installJobs.value = jobs
     _finalInstallResult.value = null
     _showInstallDialog.value = showModal
+    publishInstallSnapshot()
 }
 
 // Kept for the platform test of denied foreground starts.
@@ -475,6 +487,7 @@ internal fun MainViewModel.processInstallJobs(
         return
     }
     if (!tryAcquireBundleWrite(context)) return
+    ProcessInstallRegistry.markActiveOwner(this)
     userCancelledInstallBatch.set(false)
     val session = synchronized(repackQueueLock) {
         val live = if (allowLiveAppend) LiveRepackSession(jobs) else null
@@ -484,6 +497,7 @@ internal fun MainViewModel.processInstallJobs(
         live
     }
     _canCancelInstallBatch.value = true
+    publishInstallSnapshot()
     val batchJob = installScope.launch(Dispatchers.Main.immediate) {
         val svcCtx = appContext
         var batchJobs = jobs
@@ -531,6 +545,7 @@ internal fun MainViewModel.processInstallJobs(
                             }
                         }
                     }
+                    publishInstallSnapshot()
                 }
             }
 
@@ -594,7 +609,11 @@ internal fun MainViewModel.processInstallJobs(
         _canCancelInstallBatch.value = false
         if (activeInstallBatchJob === batchJob) activeInstallBatchJob = null
         closeRepackSession(session)
+        val filesReplaced = _moveState.value is MoveState.Success && _finalInstallResult.value?.command == null
+        ProcessInstallRegistry.finishActiveOwner(this)
         bundleWriteActive.set(false)
+        ProcessInstallRegistry.notifyBatchCompleted(this, filesReplaced = filesReplaced)
+        runDeferredRescanIfReady()
     }
 }
 
@@ -604,12 +623,18 @@ internal fun MainViewModel.bridged_processInstallJobs(context: Context, jobs: Li
  * 安全终止当前正在进行的转换/下载批次（仅在写入游戏目录前生效，绝不产生半截游戏文件）。
  */
 internal fun MainViewModel.cancelInstallBatchImpl() {
+    val activeOwner = ProcessInstallRegistry.currentActiveOwner()
+    if (activeOwner != null && activeOwner !== this) {
+        activeOwner.cancelInstallBatchImpl()
+        return
+    }
     if (!_canCancelInstallBatch.value) return
     userCancelledInstallBatch.set(true)
     _canCancelInstallBatch.value = false
     closeRepackSession(activeRepackSession)
     failUnfinishedJobs("转换已取消", cancelled = true)
     summarizeResults()
+    publishInstallSnapshot()
     activeInstallBatchJob?.cancel(CancellationException("转换已取消"))
 }
 
@@ -661,6 +686,7 @@ internal fun MainViewModel.closeDrainedRepackQueueLocked(session: LiveRepackSess
         // Closing and the last worker retiring must be atomic with every append.
         session.phase = RepackQueuePhase.CLOSING
         _isConversionQueueOpen.value = false
+        publishInstallSnapshot()
     }
 }
 
@@ -672,6 +698,7 @@ internal fun MainViewModel.closeRepackSession(session: LiveRepackSession?) {
         if (activeRepackSession === session) {
             activeRepackSession = null
             _isConversionQueueOpen.value = false
+            publishInstallSnapshot()
         }
     }
 }
@@ -683,19 +710,26 @@ internal fun MainViewModel.pushRepackQueueNotificationLocked() : Int {
     return jobs.size
 }
 
-internal fun MainViewModel.removePendingInstallJobImpl(jobId: String) : Boolean = synchronized(repackQueueLock) {
-    val session = activeRepackSession ?: return@synchronized false
-    val pending = session.pendingQueue.firstOrNull { it.jobId == jobId && it.status is JobStatus.Pending }
-        ?: return@synchronized false
-    session.pendingQueue.remove(pending)
-    _installJobs.update { jobs -> jobs.filterNot { it.jobId == jobId } }
-    if (session.workerScope != null) closeDrainedRepackQueueLocked(session)
-    pushRepackQueueNotificationLocked()
-    true
+internal fun MainViewModel.removePendingInstallJobImpl(jobId: String) : Boolean {
+    val activeOwner = ProcessInstallRegistry.currentActiveOwner()
+    if (activeOwner != null && activeOwner !== this) {
+        return activeOwner.removePendingInstallJobImpl(jobId)
+    }
+    return synchronized(repackQueueLock) {
+        val session = activeRepackSession ?: return@synchronized false
+        val pending = session.pendingQueue.firstOrNull { it.jobId == jobId && it.status is JobStatus.Pending }
+            ?: return@synchronized false
+        session.pendingQueue.remove(pending)
+        _installJobs.update { jobs -> jobs.filterNot { it.jobId == jobId } }
+        if (session.workerScope != null) closeDrainedRepackQueueLocked(session)
+        publishInstallSnapshot()
+        pushRepackQueueNotificationLocked()
+        true
+    }
 }
 
 internal fun MainViewModel.notifyBackgroundRepackResult(context: Context) {
-    if (_showInstallDialog.value || _showTaskCenter.value) return
+    if (_showInstallDialog.value || _showTaskCenter.value || ProcessInstallRegistry.isAnyAttachedTaskUiVisible()) return
     when (val move = _moveState.value) {
         is MoveState.Success -> toast(context, move.message)
         is MoveState.Failed -> toast(context, move.error)
@@ -1045,6 +1079,7 @@ internal fun MainViewModel.summarizeResults() {
         unfinishedBackups = unfinishedBackupsSnapshot(),
         shizukuAvailable = ShizukuManager.isRunning()
     )
+    publishInstallSnapshot()
 
 }
 
@@ -1077,6 +1112,7 @@ internal fun MainViewModel.updateJobStatus(jobId: String, newStatus: JobStatus, 
             }
         }
         val jobs = _installJobs.value
+        publishInstallSnapshot()
         if (notifyService && jobs.any { it.jobId == jobId && it.status === newStatus }) {
             // The service marshals its own Intent; no detached notification coroutine is needed.
             pushInstallNotification(jobs, newStatus)
@@ -1117,6 +1153,7 @@ internal fun MainViewModel.closeInstallDialogImpl() {
     _finalInstallResult.value = null
     _selectedMods.value = emptySet()
     resetMoveState()
+    ProcessInstallRegistry.clearFrom(this)
 }
 
 internal fun MainViewModel.openTaskCenterImpl() { _showTaskCenter.value = true }
@@ -1133,6 +1170,7 @@ internal fun MainViewModel.clearCompletedInstallHistoryImpl() {
         _finalInstallResult.value = null
         _selectedMods.value = emptySet()
         resetMoveState()
+        ProcessInstallRegistry.clearFrom(this)
     }
 }
 
@@ -1141,10 +1179,15 @@ internal fun MainViewModel.moveFilesToGameImpl(silent: Boolean) {
         installScope.launch(Dispatchers.Main.immediate) {
             if (if (silent) hasActiveInstallTask() else rejectActiveInstall(appContext)) return@launch
             if (!bundleWriteActive.compareAndSet(false, true)) return@launch
+            ProcessInstallRegistry.markActiveOwner(this@moveFilesToGameImpl)
             try {
                 submitMoveToGame()
             } finally {
+                val filesReplaced = _moveState.value is MoveState.Success && _finalInstallResult.value?.command == null
+                ProcessInstallRegistry.finishActiveOwner(this@moveFilesToGameImpl)
                 bundleWriteActive.set(false)
+                ProcessInstallRegistry.notifyBatchCompleted(this@moveFilesToGameImpl, filesReplaced = filesReplaced)
+                runDeferredRescanIfReady()
             }
         }
         Unit
@@ -1162,6 +1205,7 @@ internal fun MainViewModel.moveFilesToGameImpl(silent: Boolean) {
 
 internal suspend fun MainViewModel.submitMoveToGame() {
     _moveState.value = MoveState.Moving
+    publishInstallSnapshot()
     // Capture on Main, before the first suspension. Closing the dialog or
     // changing settings must not change either the write set or its ledger.
     val displayedJobs = _installJobs.value
@@ -1300,6 +1344,7 @@ internal suspend fun MainViewModel.submitMoveToGame() {
             }
         }
     } finally {
+        publishInstallSnapshot()
         ShizukuManager.releaseConnection(moveConnectionToken)
     }
 }
@@ -1359,7 +1404,12 @@ internal fun MainViewModel.journalTargetsForJobs(
 }
 
 internal fun MainViewModel.resetMoveStateImpl() {
-    if (!bundleWriteActive.get()) _moveState.value = MoveState.Idle
+    if (!bundleWriteActive.get()) {
+        _moveState.value = MoveState.Idle
+        if (_installJobs.value.isNotEmpty() || _finalInstallResult.value != null) {
+            publishInstallSnapshot()
+        }
+    }
 }
 
 internal fun MainViewModel.removeSingleModImpl(context: Context, mod: ModInfo) {

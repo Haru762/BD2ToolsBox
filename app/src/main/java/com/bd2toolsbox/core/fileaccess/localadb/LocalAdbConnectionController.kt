@@ -49,6 +49,7 @@ internal class LocalAdbConnectionController {
     }
 
     private val opMutex = Mutex()
+    private val discoveryLock = Any()
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
 
     @Volatile
@@ -59,6 +60,10 @@ internal class LocalAdbConnectionController {
 
     @Volatile
     private var activeBridge: LocalAdbBridgeClient? = null
+
+    private var servicePairingListening: Boolean = false
+    private var uiPairingWatchEnabled: Boolean = false
+    private var uiPairingDiscovery: LocalAdbDiscovery? = null
 
     private val _status = MutableStateFlow(
         if (isSupportedApi()) LocalAdbStatus(phase = LocalAdbPhase.NOT_PAIRED)
@@ -110,6 +115,14 @@ internal class LocalAdbConnectionController {
     /** 更新配对监听状态（由 [com.bd2toolsbox.service.LocalAdbPairService] 驱动）。 */
     fun updatePairingDiscovery(listening: Boolean, pairingPort: Int?, message: String? = null) {
         if (!isSupportedApi()) return
+        synchronized(discoveryLock) {
+            servicePairingListening = listening
+            if (listening) {
+                stopUiPairingDiscoveryLocked()
+            } else if (uiPairingWatchEnabled && _status.value.phase != LocalAdbPhase.CONNECTED) {
+                startUiPairingDiscoveryLocked()
+            }
+        }
         val cur = _status.value
         if (cur.phase == LocalAdbPhase.CONNECTED) return
         if (listening) {
@@ -131,6 +144,57 @@ internal class LocalAdbConnectionController {
                 )
             )
         }
+    }
+
+    /**
+     * 前台分屏/小窗填码页使用的轻量 mDNS 端口监听（不弹多余前台通知）。
+     * 若 [com.bd2toolsbox.service.LocalAdbPairService] 已在监听则直接复用其结果，不重复注册。
+     */
+    fun setUiPairingWatch(enabled: Boolean) {
+        if (!isSupportedApi()) return
+        synchronized(discoveryLock) {
+            uiPairingWatchEnabled = enabled
+            if (enabled) {
+                if (!servicePairingListening && _status.value.phase != LocalAdbPhase.CONNECTED) {
+                    startUiPairingDiscoveryLocked()
+                }
+            } else {
+                stopUiPairingDiscoveryLocked()
+                if (!servicePairingListening && _status.value.phase != LocalAdbPhase.PAIRING_SUBMITTING) {
+                    val cur = _status.value
+                    if (cur.discoveredPairingPort != null) {
+                        updateStatus(cur.copy(discoveredPairingPort = null))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startUiPairingDiscoveryLocked() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (uiPairingDiscovery != null) return
+        val app = appContext ?: return
+        val discovery = LocalAdbDiscovery(app, LocalAdbDiscovery.TYPE_TLS_PAIRING) { endpoint ->
+            val cur = _status.value
+            if (cur.phase == LocalAdbPhase.CONNECTED || cur.phase == LocalAdbPhase.PAIRING_SUBMITTING) {
+                return@LocalAdbDiscovery
+            }
+            val shouldApply = synchronized(discoveryLock) { !servicePairingListening && uiPairingWatchEnabled }
+            if (!shouldApply) return@LocalAdbDiscovery
+            val nextPort = endpoint?.port
+            if (cur.discoveredPairingPort != nextPort) {
+                updateStatus(cur.copy(discoveredPairingPort = nextPort))
+            }
+        }
+        uiPairingDiscovery = discovery
+        if (!discovery.start()) {
+            uiPairingDiscovery = null
+        }
+    }
+
+    private fun stopUiPairingDiscoveryLocked() {
+        uiPairingDiscovery?.stop()
+        uiPairingDiscovery = null
     }
 
     /**
@@ -319,8 +383,8 @@ internal class LocalAdbConnectionController {
 
             if (endpoint == null) {
                 val msg = I18n.tr(
-                    "未发现无线调试端口。请确认已连接 Wi-Fi 并在开发者选项中开启「无线调试」；若路由器隔离 mDNS，可展开下方手动填写端口。",
-                    "Wireless debugging port not found. Ensure Wi-Fi is connected and Wireless debugging is ON, or enter the port manually below."
+                    "未检测到无线调试端口，请确认已连接 Wi-Fi 并开启「无线调试」。",
+                    "Wireless debugging port not detected. Verify Wi-Fi is connected and Wireless debugging is enabled."
                 )
                 updateStatus(
                     LocalAdbStatus(
@@ -401,7 +465,7 @@ internal class LocalAdbConnectionController {
                 val ready = spawnDetachedBridge(manager, apkPath, token)
                     ?: run {
                         val msg = I18n.tr(
-                            "无线调试已连上，但启动本地桥接服务失败；请重试或查看诊断日志。",
+                            "已连接无线调试，但本地桥接服务启动失败，请重试或查看诊断日志。",
                             "Connected to wireless ADB, but failed to start the local bridge process. Check diagnostic logs."
                         )
                         updateStatus(
@@ -451,8 +515,12 @@ internal class LocalAdbConnectionController {
                     )
                 )
                 activeBridge = client
+                synchronized(discoveryLock) {
+                    uiPairingWatchEnabled = false
+                    stopUiPairingDiscoveryLocked()
+                }
                 val okMsg = I18n.tr(
-                    "内置无线调试直连已就绪（UID ${ready.uid}），现在可以关闭无线调试或切换移动网络继续使用。",
+                    "无线调试直连已就绪（UID ${ready.uid}），此时可关闭无线调试或切换移动网络。",
                     "Built-in Wireless ADB ready (UID ${ready.uid}). It stays active until reboot."
                 )
                 updateStatus(
@@ -493,6 +561,10 @@ internal class LocalAdbConnectionController {
     /** 清除配对记录并重置密钥对（下次需重新配对）。 */
     suspend fun clearPairing() = withContext(Dispatchers.IO) {
         opMutex.withLock {
+            synchronized(discoveryLock) {
+                uiPairingWatchEnabled = false
+                stopUiPairingDiscoveryLocked()
+            }
             val client = activeBridge
             activeBridge = null
             runCatching { client?.shutdown() }

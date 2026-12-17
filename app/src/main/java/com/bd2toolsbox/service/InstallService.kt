@@ -7,8 +7,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.bd2toolsbox.MainActivity
@@ -65,6 +67,13 @@ class InstallService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeRun: PendingRun? = null
     private var keepAliveStarted = false
+    private val mainHandler: Handler? by lazy {
+        runCatching { Looper.getMainLooper() }.getOrNull()?.let { Handler(it) }
+    }
+    private var pendingNotifyRunnable: Runnable? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    internal data class ProgressSnapshot(val done: Int, val total: Int, val text: String)
 
     private class PendingRun(val request: MoveCommitRequest) {
         val result = CompletableDeferred<MoveCommitResult>()
@@ -98,13 +107,30 @@ class InstallService : Service() {
         const val ACTION_RUN = "com.bd2toolsbox.action.INSTALL_RUN"
 
         private val pendingRuns = ConcurrentHashMap<String, PendingRun>()
+        private val stateLock = Any()
+        @Volatile
         private var foregroundInstance: InstallService? = null
+        private var keepAliveRequested = false
+        private var startInFlight = false
+        private var pendingProgress: ProgressSnapshot? = null
+
+        private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
+        private const val FAST_DONE_NOTIFY_INTERVAL_MS = 250L
 
         private val _runResult = MutableStateFlow<MoveCommitResult?>(null)
         val runResult: StateFlow<MoveCommitResult?> = _runResult.asStateFlow()
 
         fun clearRunResult() {
             _runResult.value = null
+        }
+
+        private fun postToMain(block: () -> Unit) {
+            val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+            if (mainLooper == null || Looper.myLooper() == mainLooper) {
+                block()
+            } else {
+                Handler(mainLooper).post(block)
+            }
         }
 
         /**
@@ -152,47 +178,90 @@ class InstallService : Service() {
          * `ForegroundServiceStartNotAllowedException`。调用方必须据此停下、告诉用户，
          * 不能照常开跑 —— 没有前台服务，切后台后进程随时可能被回收。
          */
-        fun start(context: Context, total: Int): Boolean =
-            send(context, ACTION_START) { putExtra(EXTRA_TOTAL, total) }
+        fun start(context: Context, total: Int): Boolean {
+            val prevKeepAlive: Boolean
+            val prevStartInFlight: Boolean
+            val prevProgress: ProgressSnapshot?
+            synchronized(stateLock) {
+                prevKeepAlive = keepAliveRequested
+                prevStartInFlight = startInFlight
+                prevProgress = pendingProgress
+                val alreadyActive = foregroundInstance != null || keepAliveRequested
+                keepAliveRequested = true
+                startInFlight = true
+                if (!alreadyActive) {
+                    pendingProgress = ProgressSnapshot(0, total, "")
+                }
+            }
+            val started = sendForegroundStart(context, total)
+            if (!started) {
+                synchronized(stateLock) {
+                    keepAliveRequested = prevKeepAlive
+                    startInFlight = prevStartInFlight
+                    pendingProgress = prevProgress
+                }
+            }
+            return started
+        }
 
         fun update(context: Context, done: Int, total: Int, text: String) {
-            send(context, ACTION_UPDATE) {
-                putExtra(EXTRA_DONE, done)
-                putExtra(EXTRA_TOTAL, total)
-                putExtra(EXTRA_TEXT, text)
+            val instance = synchronized(stateLock) {
+                pendingProgress = ProgressSnapshot(done, total, text)
+                foregroundInstance
+            }
+            // 同进程直接通知已运行的前台服务更新通知栏，不走后台 startService()，
+            // 避免 Android 12+ / 定制 ROM 在应用切后台时静默丢弃或拒绝 UPDATE。
+            if (instance != null) {
+                postToMain { instance.applyExternalProgress(done, total, text) }
             }
         }
 
         fun stop(context: Context) {
-            send(context, ACTION_STOP) {}
+            val instance: InstallService?
+            val shouldFallbackStop: Boolean
+            synchronized(stateLock) {
+                keepAliveRequested = false
+                pendingProgress = null
+                instance = foregroundInstance
+                shouldFallbackStop = instance == null && !startInFlight && pendingRuns.isEmpty()
+            }
+            if (instance != null) {
+                postToMain { instance.stopKeepAliveInProcess() }
+            } else if (shouldFallbackStop) {
+                runCatching { context.stopService(Intent(context, InstallService::class.java)) }
+                runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+            }
         }
 
-        private inline fun send(context: Context, action: String, fill: Intent.() -> Unit): Boolean {
+        internal fun pendingProgressForTest(): ProgressSnapshot? = synchronized(stateLock) { pendingProgress }
+
+        internal fun resetStateForTest() {
+            synchronized(stateLock) {
+                foregroundInstance = null
+                keepAliveRequested = false
+                startInFlight = false
+                pendingProgress = null
+            }
+        }
+
+        private fun sendForegroundStart(context: Context, total: Int): Boolean {
             val intent = Intent(context, InstallService::class.java).apply {
-                this.action = action
-                fill()
+                action = ACTION_START
+                putExtra(EXTRA_TOTAL, total)
             }
             return try {
-                // 启动那一下必须用 startForegroundService（API 26+）：服务要在 5 秒内
-                // 调 startForeground。后续的 UPDATE/STOP 走普通 startService 就够了 ——
-                // 服务已经在前台，再走 startForegroundService 反而会在某些机型上
-                // 因为「重复要求前台」被记一笔违规。
-                if (action == ACTION_START) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
+                context.startForegroundService(intent)
                 true
             } catch (e: Exception) {
-                // START 失败由调用方处理（见 start）；UPDATE/STOP 失败多半是进程正在
-                // 退出或服务已经停了，通知没了不影响装入本身的结果，只记一行。
-                Log.w(TAG, "发送 $action 失败: ${e.message}")
+                Log.w(TAG, "发送 $ACTION_START 失败: ${e.message}")
                 false
             }
         }
     }
 
     private var lastNotifyMs = 0L
+    private var lastNotifiedDone = -1
+    private var lastNotifiedTotal = -1
     private var total = 0
     private var lastDone = 0
     private var lastText = ""
@@ -214,28 +283,43 @@ class InstallService : Service() {
             }
 
             ACTION_START -> {
-                if (activeRun == null) total = intent.getIntExtra(EXTRA_TOTAL, total)
+                val (shouldKeepAlive, latest) = synchronized(stateLock) {
+                    startInFlight = false
+                    keepAliveRequested to pendingProgress
+                }
+                if (activeRun == null && !keepAliveStarted) {
+                    if (latest != null) {
+                        lastDone = latest.done
+                        total = latest.total
+                        lastText = latest.text
+                    } else {
+                        lastDone = 0
+                        total = intent.getIntExtra(EXTRA_TOTAL, total)
+                        lastText = ""
+                    }
+                    lastNotifyMs = 0L
+                    lastNotifiedDone = lastDone
+                    lastNotifiedTotal = total
+                }
                 promoteForeground()
-                keepAliveStarted = true
-            }
-
-            ACTION_UPDATE -> {
-                if (foregroundInstance !== this || activeRun != null) return START_NOT_STICKY
-                val done = intent.getIntExtra(EXTRA_DONE, 0)
-                val t = intent.getIntExtra(EXTRA_TOTAL, total).also { total = it }
-                val text = intent.getStringExtra(EXTRA_TEXT) ?: ""
-                lastDone = done
-                lastText = text
-                val now = System.currentTimeMillis()
-                // 最后一个完成（done == total）时不节流：那是用户最关心的一帧
-                if (now - lastNotifyMs >= NOTIFY_INTERVAL_MS || (t > 0 && done >= t)) {
-                    lastNotifyMs = now
-                    getSystemService(NotificationManager::class.java)
-                        ?.notify(NOTIFICATION_ID, buildNotification(done, t, text))
+                if (shouldKeepAlive) {
+                    keepAliveStarted = true
+                    acquireOrRefreshWakeLock()
+                } else {
+                    keepAliveStarted = false
+                    stopIfIdle(startId)
                 }
             }
 
+            ACTION_UPDATE -> {
+                val done = intent.getIntExtra(EXTRA_DONE, 0)
+                val t = intent.getIntExtra(EXTRA_TOTAL, total)
+                val text = intent.getStringExtra(EXTRA_TEXT) ?: ""
+                applyExternalProgress(done, t, text)
+            }
+
             ACTION_STOP -> {
+                synchronized(stateLock) { keepAliveRequested = false }
                 keepAliveStarted = false
                 stopIfIdle(startId)
             }
@@ -247,7 +331,81 @@ class InstallService : Service() {
 
     private fun promoteForeground() {
         startForeground(NOTIFICATION_ID, buildNotification(lastDone, total, lastText))
-        foregroundInstance = this
+        synchronized(stateLock) {
+            foregroundInstance = this
+        }
+    }
+
+    private fun applyExternalProgress(done: Int, t: Int, text: String) {
+        if (foregroundInstance !== this || activeRun != null) return
+        lastDone = done
+        total = t
+        lastText = text
+        acquireOrRefreshWakeLock()
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastNotifyMs
+        val doneChanged = done != lastNotifiedDone || t != lastNotifiedTotal
+        val shouldNotifyNow =
+            lastNotifyMs == 0L ||
+                (t > 0 && done >= t) ||
+                elapsed >= NOTIFY_INTERVAL_MS ||
+                (doneChanged && elapsed >= FAST_DONE_NOTIFY_INTERVAL_MS)
+        if (shouldNotifyNow) {
+            cancelPendingNotifyFlush()
+            postProgressNotificationNow(now)
+        } else {
+            scheduleTrailingNotifyFlush(
+                delayMs = (if (doneChanged) FAST_DONE_NOTIFY_INTERVAL_MS else NOTIFY_INTERVAL_MS) - elapsed
+            )
+        }
+    }
+
+    private fun postProgressNotificationNow(now: Long = System.currentTimeMillis()) {
+        if (foregroundInstance !== this || activeRun != null) return
+        lastNotifyMs = now
+        lastNotifiedDone = lastDone
+        lastNotifiedTotal = total
+        getSystemService(NotificationManager::class.java)
+            ?.notify(NOTIFICATION_ID, buildNotification(lastDone, total, lastText))
+    }
+
+    private fun scheduleTrailingNotifyFlush(delayMs: Long) {
+        val handler = mainHandler ?: return
+        if (pendingNotifyRunnable != null) return
+        val runnable = Runnable {
+            pendingNotifyRunnable = null
+            postProgressNotificationNow()
+        }
+        pendingNotifyRunnable = runnable
+        handler.postDelayed(runnable, delayMs.coerceAtLeast(50L))
+    }
+
+    private fun cancelPendingNotifyFlush() {
+        pendingNotifyRunnable?.let { mainHandler?.removeCallbacks(it) }
+        pendingNotifyRunnable = null
+    }
+
+    private fun stopKeepAliveInProcess() {
+        keepAliveStarted = false
+        cancelPendingNotifyFlush()
+        stopIfIdle()
+    }
+
+    private fun acquireOrRefreshWakeLock() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:InstallService").apply {
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.takeIf { it.isHeld }?.release()
+        }
     }
 
     private fun startRun(pending: PendingRun) {
@@ -261,6 +419,8 @@ class InstallService : Service() {
             publish(pending, MoveCommitResult(request.id, rejected, emptyList(), null))
             return
         }
+        cancelPendingNotifyFlush()
+        acquireOrRefreshWakeLock()
         activeRun = pending
         total = request.targets.size
         lastDone = 0
@@ -304,15 +464,24 @@ class InstallService : Service() {
     }
 
     private fun stopIfIdle(startId: Int? = null) {
-        if (activeRun != null || keepAliveStarted || pendingRuns.isNotEmpty()) return
+        val stillWanted = synchronized(stateLock) { keepAliveRequested || startInFlight }
+        if (activeRun != null || keepAliveStarted || stillWanted || pendingRuns.isNotEmpty()) return
         if (startId != null && !stopSelfResult(startId)) return
-        if (foregroundInstance === this) foregroundInstance = null
+        cancelPendingNotifyFlush()
+        releaseWakeLock()
+        synchronized(stateLock) {
+            if (foregroundInstance === this) foregroundInstance = null
+        }
         stopForegroundCompat()
         if (startId == null) stopSelf()
     }
 
     override fun onDestroy() {
-        if (foregroundInstance === this) foregroundInstance = null
+        cancelPendingNotifyFlush()
+        releaseWakeLock()
+        synchronized(stateLock) {
+            if (foregroundInstance === this) foregroundInstance = null
+        }
         val interrupted = activeRun
         activeRun = null
         scope.cancel()
@@ -340,9 +509,11 @@ class InstallService : Service() {
     }
 
     private fun buildNotification(done: Int, total: Int, text: String): Notification {
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE or Intent.FLAG_ACTIVITY_NEW_TASK
         val openApp = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), flags
+            this,
+            NOTIFICATION_ID,
+            MainActivity.createOpenTaskCenterIntent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val localizedText = I18n.localizeRuntimeNonNull(text).ifBlank {
             I18n.tr("处理中…", "Processing…")

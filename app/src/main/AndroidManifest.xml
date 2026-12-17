@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 不声明 READ_EXTERNAL_STORAGE / MANAGE_EXTERNAL_STORAGE（T15 删除）：mod 目录走 SAF
          持久授权，游戏目录走 Shizuku，产物写 Download 走 MediaStore。两者从未被请求，
          声明只会让权限列表多出一项「全部文件访问」。 -->
@@ -14,6 +15,7 @@
          权限 —— 拒绝只会让进度看不见；前台服务照常启动、保活（T15 在 API 34/36 实测）。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 应用内自更新：拉起系统安装器装下载好的 APK（Android 8+ 还需用户在
          系统设置里授予「安装未知应用」） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -45,6 +47,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.BD2ModManager">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

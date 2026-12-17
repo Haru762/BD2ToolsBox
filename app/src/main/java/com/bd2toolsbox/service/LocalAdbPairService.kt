@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -33,18 +34,20 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * 支持两种极简模式：
  * 1. **首次配对模式（[ACTION_START]）**：监听 `_adb-tls-pairing._tcp.`，
- *    一旦系统弹出配对窗口，立即弹出带 `RemoteInput` 输入框的通知，同时把端口回传给界面
- *    （支持通知栏直接回复或分屏/切回 6 格验证码直输，均无需手动填端口）。
+ *    一旦系统弹出「使用配对码配对设备」弹窗，立即发出高优先级带轻震动的悬浮通知（含 `RemoteInput`），
+ *    用户在系统设置界面**不关闭弹窗、直接下拉通知栏输入 6 位配对码**即可自动完成配对与桥接启动；
+ *    同时通过 mDNS 把最新端口实时回传给分屏/小窗界面自动填入。
  * 2. **已配对自动重连模式（[ACTION_START_AUTO_CONNECT]）**：监听 `_adb-tls-connect._tcp.`，
  *    用户只需在系统设置里把「无线调试」开关拨开，服务秒级感知并静默连上、拉起常驻桥接，
- *    发一条「已就绪，点击返回」通知后自动退出，无需回到 App 再点一次连接按钮。
+ *    发一条「已就绪，点此返回」通知后自动退出。
  */
 class LocalAdbPairService : Service() {
 
     companion object {
         private const val TAG = "LocalAdbPairService"
         private const val CHANNEL_STATUS = "local_adb_pair_status"
-        private const val CHANNEL_INPUT = "local_adb_pair_input"
+        private const val LEGACY_CHANNEL_INPUT = "local_adb_pair_input"
+        private const val CHANNEL_INPUT = "local_adb_pair_input_v2"
         private const val NOTIFICATION_ID_FG = 4031
         private const val NOTIFICATION_ID_RESULT = 4032
         private const val NOTIFICATION_ID_INPUT = 4033
@@ -52,12 +55,33 @@ class LocalAdbPairService : Service() {
         private const val ACTION_START = "com.bd2toolsbox.localadb.ACTION_START_PAIRING"
         private const val ACTION_START_AUTO_CONNECT = "com.bd2toolsbox.localadb.ACTION_START_AUTO_CONNECT"
         private const val ACTION_SUBMIT_CODE = "com.bd2toolsbox.localadb.ACTION_SUBMIT_CODE"
+        private const val ACTION_SUBMIT_MANUAL_PAIR = "com.bd2toolsbox.localadb.ACTION_SUBMIT_MANUAL_PAIR"
         private const val ACTION_STOP = "com.bd2toolsbox.localadb.ACTION_STOP_PAIRING"
         private const val KEY_REMOTE_PAIR_CODE = "key_pair_code"
+        private const val KEY_REMOTE_MANUAL_PAIR = "key_manual_pair"
+        private val NUMBER_TOKEN_REGEX = Regex("\\d+")
 
         fun start(context: Context): Boolean = startAction(context, ACTION_START)
 
         fun startAutoConnect(context: Context): Boolean = startAction(context, ACTION_START_AUTO_CONNECT)
+
+        /**
+         * 解析通知栏手动兜底输入的「端口 + 6 位配对码」，如 `37281 123456`、`37281:123456`、`123456 37281`。
+         * 仅在能明确区分出有效端口（1..65535）与 6 位数字配对码时返回结果。
+         */
+        internal fun parseManualPortAndCode(raw: String): Pair<Int, String>? {
+            val parts = NUMBER_TOKEN_REGEX.findAll(raw).map { it.value }.toList()
+            if (parts.size != 2) return null
+            val first = parts[0]
+            val second = parts[1]
+            val firstPort = first.toIntOrNull()?.takeIf { it in 1..65535 }
+            val secondPort = second.toIntOrNull()?.takeIf { it in 1..65535 }
+            return when {
+                first.length in 1..5 && firstPort != null && second.length == 6 -> firstPort to second
+                second.length in 1..5 && secondPort != null && first.length == 6 -> secondPort to first
+                else -> null
+            }
+        }
 
         private fun startAction(context: Context, action: String): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
@@ -81,19 +105,24 @@ class LocalAdbPairService : Service() {
     private var pairingDiscovery: LocalAdbDiscovery? = null
     private var connectDiscovery: LocalAdbDiscovery? = null
     private val autoConnecting = AtomicBoolean(false)
+    // 正在执行本服务自身发起的配对/自动重连流程时，阻止 onCreate 观察者抢先 stopSelf 吞掉完成通知。
+    private val ownActionActive = AtomicBoolean(false)
 
     @Volatile
     private var discoveredEndpoint: LocalAdbDiscovery.Endpoint? = null
+
+    @Volatile
+    private var lastAnnouncedPort: Int? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannels()
-        // 若用户通过 App 内 6 格输入框直接完成了连接，自动收尾并退出前台服务，不留多余通知。
+        // 若用户通过分屏/小窗在 App 内直接完成了连接，自动收尾并退出前台服务，不留多余通知。
         serviceScope.launch {
             GameFileAccess.router().localAdbController.status.collectLatest { status ->
-                if (status.phase == LocalAdbPhase.CONNECTED) {
+                if (status.phase == LocalAdbPhase.CONNECTED && !ownActionActive.get()) {
                     stopAllDiscovery()
                     cancelInputNotification()
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -123,7 +152,13 @@ class LocalAdbPairService : Service() {
 
             ACTION_SUBMIT_CODE -> {
                 val input = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_REMOTE_PAIR_CODE)?.toString()
-                handleSubmittedCode(input.orEmpty())
+                handleSubmittedCode(input.orEmpty(), allowManualFallback = true)
+                return START_NOT_STICKY
+            }
+
+            ACTION_SUBMIT_MANUAL_PAIR -> {
+                val input = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_REMOTE_MANUAL_PAIR)?.toString()
+                handleSubmittedCode(input.orEmpty(), allowManualFallback = true, fromWaitingPrompt = true)
                 return START_NOT_STICKY
             }
 
@@ -173,17 +208,25 @@ class LocalAdbPairService : Service() {
             discoveredEndpoint = endpoint
             val nm = getSystemService(NotificationManager::class.java) ?: return@LocalAdbDiscovery
             if (endpoint != null) {
+                val isNewPort = lastAnnouncedPort != endpoint.port
+                lastAnnouncedPort = endpoint.port
                 AppLog.i(TAG, "Discovered ADB pairing service", fields = mapOf("host" to endpoint.host, "port" to endpoint.port))
                 controller.updatePairingDiscovery(
                     listening = true,
                     pairingPort = endpoint.port,
                     message = I18n.tr(
-                        "已识别配对窗口（端口 ${endpoint.port}），直接输入 6 位码即可",
-                        "Pairing dialog detected (port ${endpoint.port}). Enter the 6-digit code."
+                        "已识别配对端口 ${endpoint.port}，请在通知栏输入 6 位配对码。",
+                        "Pairing port ${endpoint.port} detected. Enter the 6-digit code in the notification."
                     )
                 )
+                nm.notify(NOTIFICATION_ID_FG, buildWaitingNotification(detectedPort = endpoint.port))
+                if (isNewPort) {
+                    // 先取消再发，确保重开系统配对弹窗换了新端口时再次弹出顶部悬浮横幅。
+                    cancelInputNotification()
+                }
                 nm.notify(NOTIFICATION_ID_INPUT, buildCodeInputNotification(endpoint.port, retryReason = null))
             } else {
+                lastAnnouncedPort = null
                 cancelInputNotification()
                 controller.updatePairingDiscovery(
                     listening = true,
@@ -205,17 +248,12 @@ class LocalAdbPairService : Service() {
         stopAllDiscovery()
         autoConnecting.set(false)
         val controller = GameFileAccess.router().localAdbController
-        controller.updatePairingDiscovery(
-            listening = true,
-            pairingPort = null,
-            message = I18n.tr(
-                "打开系统「无线调试」开关后将自动连接…",
-                "Turn on \"Wireless debugging\" to connect automatically…"
-            )
-        )
+        // 已配对等待重连时不切入 PAIRING_LISTENING，避免误触发配对码页面。
+        controller.updatePairingDiscovery(listening = false, pairingPort = null)
         val discovery = LocalAdbDiscovery(applicationContext, LocalAdbDiscovery.TYPE_TLS_CONNECT) { endpoint ->
             if (endpoint == null) return@LocalAdbDiscovery
             if (!autoConnecting.compareAndSet(false, true)) return@LocalAdbDiscovery
+            ownActionActive.set(true)
             AppLog.i(TAG, "Auto-connect discovered ADB TLS service", fields = mapOf("host" to endpoint.host, "port" to endpoint.port))
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(
@@ -226,27 +264,31 @@ class LocalAdbPairService : Service() {
                 )
             )
             serviceScope.launch {
-                val (ok, detail) = controller.connectAndStartBridge(
-                    explicitHost = endpoint.host,
-                    explicitPort = endpoint.port,
-                )
-                if (ok) {
-                    stopAllDiscovery()
-                    postCompletionNotification(
-                        success = true,
-                        detail = I18n.tr(
-                            "已连接就绪，点此返回装入 Mod（现在可关闭无线调试）",
-                            "Ready to install mods. Tap to return (you can now turn off Wireless debugging)."
+                try {
+                    val (ok, detail) = controller.connectAndStartBridge(
+                        explicitHost = endpoint.host,
+                        explicitPort = endpoint.port,
+                    )
+                    if (ok) {
+                        stopAllDiscovery()
+                        postCompletionNotification(
+                            success = true,
+                            detail = I18n.tr(
+                                "连接已就绪，点击返回应用（此时可关闭无线调试）。",
+                                "Ready to install mods. Tap to return (Wireless debugging may be turned off)."
+                            )
                         )
-                    )
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                } else {
-                    autoConnecting.set(false)
-                    nm?.notify(
-                        NOTIFICATION_ID_FG,
-                        buildAutoConnectWaitingNotification(extraText = detail)
-                    )
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    } else {
+                        autoConnecting.set(false)
+                        nm?.notify(
+                            NOTIFICATION_ID_FG,
+                            buildAutoConnectWaitingNotification(extraText = detail)
+                        )
+                    }
+                } finally {
+                    ownActionActive.set(false)
                 }
             }
         }
@@ -260,74 +302,124 @@ class LocalAdbPairService : Service() {
         connectDiscovery?.stop()
         connectDiscovery = null
         discoveredEndpoint = null
+        lastAnnouncedPort = null
         autoConnecting.set(false)
     }
 
-    private fun handleSubmittedCode(rawCode: String) {
-        val endpoint = discoveredEndpoint
+    private fun handleSubmittedCode(
+        rawInput: String,
+        allowManualFallback: Boolean,
+        fromWaitingPrompt: Boolean = false,
+    ) {
         val nm = getSystemService(NotificationManager::class.java)
-        if (endpoint == null) {
-            cancelInputNotification()
-            nm?.notify(
-                NOTIFICATION_ID_FG,
-                buildWaitingNotification(
-                    extraText = I18n.tr(
-                        "配对窗口已关闭，请重新点击「使用配对码配对设备」。",
-                        "Pairing window closed. Reopen \"Pair device with pairing code\"."
-                    )
-                )
-            )
-            return
-        }
-        val code = rawCode.filter { it.isDigit() }
-        if (code.length != 6) {
-            nm?.notify(
-                NOTIFICATION_ID_INPUT,
-                buildCodeInputNotification(
-                    endpoint.port,
-                    retryReason = I18n.tr("请输入 6 位数字配对码", "Please enter 6 digits")
-                )
-            )
-            return
-        }
-        cancelInputNotification()
-        nm?.notify(
-            NOTIFICATION_ID_FG,
-            buildStatusNotification(
-                title = I18n.tr("正在配对并连接…", "Pairing & connecting…"),
-                text = I18n.tr("请稍候，完成后将自动通知", "Please wait…")
-            )
-        )
+        val manualPair = if (allowManualFallback) parseManualPortAndCode(rawInput) else null
+        val digitsOnly = rawInput.filter { it.isDigit() }
 
         serviceScope.launch {
-            val controller = GameFileAccess.router().localAdbController
-            val (ok, message) = controller.pairAndConnect(endpoint.host, endpoint.port, code)
-            if (ok) {
-                stopAllDiscovery()
-                cancelInputNotification()
-                postCompletionNotification(
-                    success = true,
-                    detail = I18n.tr(
-                        "已连接，点此返回装入 Mod（可关无线调试）",
-                        "Connected. Tap to return to BD2 ToolsBox."
-                    )
-                )
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            } else {
-                val activePort = discoveredEndpoint?.port
-                if (activePort != null) {
-                    nm?.notify(NOTIFICATION_ID_INPUT, buildCodeInputNotification(activePort, retryReason = message))
-                } else {
-                    cancelInputNotification()
-                    nm?.notify(NOTIFICATION_ID_FG, buildWaitingNotification(extraText = message))
+            var endpoint = discoveredEndpoint
+            if (manualPair == null && endpoint == null && digitsOnly.length == 6) {
+                // 给正在路上的 mDNS 回调留一点缓冲，避免刚弹出弹窗就提交误判端口未就绪。
+                delay(600L)
+                endpoint = discoveredEndpoint
+            }
+
+            val targetHost: String?
+            val targetPort: Int
+            val targetCode: String
+
+            when {
+                manualPair != null -> {
+                    targetHost = endpoint?.host
+                    targetPort = manualPair.first
+                    targetCode = manualPair.second
                 }
+                endpoint != null && digitsOnly.length == 6 -> {
+                    targetHost = endpoint.host
+                    targetPort = endpoint.port
+                    targetCode = digitsOnly
+                }
+                endpoint != null -> {
+                    nm?.notify(
+                        NOTIFICATION_ID_INPUT,
+                        buildCodeInputNotification(
+                            endpoint.port,
+                            retryReason = I18n.tr("请输入 6 位数字配对码", "Please enter 6 digits")
+                        )
+                    )
+                    return@launch
+                }
+                fromWaitingPrompt -> {
+                    nm?.notify(
+                        NOTIFICATION_ID_FG,
+                        buildWaitingNotification(
+                            extraText = I18n.tr(
+                                "格式有误：请输入「端口 空格 6位配对码」（如 37281 123456），并保持弹窗开启。",
+                                "Invalid format: enter \"port 6-digit-code\" (e.g. 37281 123456) while keeping the dialog open."
+                            )
+                        )
+                    )
+                    return@launch
+                }
+                else -> {
+                    cancelInputNotification()
+                    nm?.notify(
+                        NOTIFICATION_ID_FG,
+                        buildWaitingNotification(
+                            extraText = I18n.tr(
+                                "系统配对弹窗已关闭，请重新打开「使用配对码配对设备」并保持开启。",
+                                "Pairing dialog closed. Reopen \"Pair device with pairing code\" and keep it open."
+                            )
+                        )
+                    )
+                    return@launch
+                }
+            }
+
+            ownActionActive.set(true)
+            clearRemoteInputNotification()
+            nm?.notify(
+                NOTIFICATION_ID_FG,
+                buildStatusNotification(
+                    title = I18n.tr("正在配对并连接…", "Pairing & connecting…"),
+                    text = I18n.tr("端口 $targetPort · 请稍候", "Port $targetPort · Please wait…")
+                )
+            )
+
+            try {
+                val controller = GameFileAccess.router().localAdbController
+                val (ok, message) = controller.pairAndConnect(targetHost, targetPort, targetCode)
+                if (ok) {
+                    stopAllDiscovery()
+                    clearRemoteInputNotification()
+                    postCompletionNotification(
+                        success = true,
+                        detail = I18n.tr(
+                            "连接已就绪，点击返回应用（此时可关闭无线调试）。",
+                            "Connected. Tap to return to BD2 ToolsBox."
+                        )
+                    )
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                } else {
+                    val activePort = discoveredEndpoint?.port
+                    if (activePort != null) {
+                        nm?.notify(NOTIFICATION_ID_FG, buildWaitingNotification(detectedPort = activePort))
+                        nm?.notify(NOTIFICATION_ID_INPUT, buildCodeInputNotification(activePort, retryReason = message))
+                    } else {
+                        cancelInputNotification()
+                        nm?.notify(NOTIFICATION_ID_FG, buildWaitingNotification(extraText = message))
+                    }
+                }
+            } finally {
+                ownActionActive.set(false)
             }
         }
     }
 
     private fun ensureChannels() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
+        // 清理旧版静默渠道（旧版关闭了声音和震动，Android 会降级屏蔽 Heads-up 横幅）。
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_INPUT) }
         val statusChannel = NotificationChannel(
             CHANNEL_STATUS,
             I18n.tr("无线调试连接状态", "Wireless ADB Status"),
@@ -340,41 +432,85 @@ class LocalAdbPairService : Service() {
             I18n.tr("配对码快捷输入与完成提醒", "Pairing Code Input & Ready Alert"),
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = I18n.tr("检测到系统配对弹窗时显示 6 位码输入框，连接就绪时提醒返回", "Shows quick 6-digit input when pairing dialog opens and notifies when ready")
-            enableVibration(false)
-            setSound(null, null)
+            description = I18n.tr("识别到配对窗口时弹出悬浮输入框，连接就绪时提醒返回", "Shows floating code input when pairing dialog opens and notifies when ready")
+            // 保留短促轻震动，确保 Android 11–16 与主流国产 ROM 满足顶部悬浮横幅弹出条件。
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 50L)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         nm.createNotificationChannel(statusChannel)
         nm.createNotificationChannel(inputChannel)
     }
 
-    private fun buildWaitingNotification(extraText: String? = null): Notification {
-        val body = extraText ?: I18n.tr(
-            "点「使用配对码配对设备」后，在此输入 6 位码。",
-            "Tap \"Pair with pairing code\", then enter the 6 digits here."
-        )
-        return NotificationCompat.Builder(this, CHANNEL_STATUS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(I18n.tr("等待配对码窗口", "Waiting for Pairing Code"))
+    private fun buildWaitingNotification(
+        extraText: String? = null,
+        detectedPort: Int? = null,
+    ): Notification {
+        val title = if (detectedPort != null) {
+            I18n.tr("无线调试配对服务运行中", "Wireless ADB Pairing Active")
+        } else {
+            I18n.tr("等待系统配对弹窗", "Waiting for Pairing Dialog")
+        }
+        val body = extraText ?: if (detectedPort != null) {
+            I18n.tr(
+                "已识别端口 $detectedPort，请在上方通知中输入 6 位配对码。",
+                "Port $detectedPort detected. Enter the 6-digit code in the notification above."
+            )
+        } else {
+            I18n.tr(
+                "请打开「使用配对码配对设备」并保持开启，系统将自动识别端口。",
+                "Open \"Pair with pairing code\" and keep it open for auto-detection."
+            )
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_STATUS)
+            .setSmallIcon(R.drawable.ic_notif_wireless)
+            .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setGroup("local_adb_bg")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(openAppPendingIntent())
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+
+        // 尚未发现端口时，提供通知栏手动兜底输入（端口 + 6 位码），全程同样无需切回 App 关弹窗。
+        if (detectedPort == null) {
+            val manualInput = RemoteInput.Builder(KEY_REMOTE_MANUAL_PAIR)
+                .setLabel(I18n.tr("端口与配对码（如 37281 123456）", "Port & 6-digit code (e.g. 37281 123456)"))
+                .build()
+            val manualIntent = Intent(this, LocalAdbPairService::class.java).apply { action = ACTION_SUBMIT_MANUAL_PAIR }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val manualPending = PendingIntent.getService(this, 43, manualIntent, flags)
+            val manualAction = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_edit,
+                I18n.tr("手动输入", "Manual Input"),
+                manualPending
+            )
+                .addRemoteInput(manualInput)
+                .setAllowGeneratedReplies(false)
+                .setShowsUserInterface(false)
+                .build()
+            builder.addAction(manualAction)
+        }
+
+        // 注意：配对监听期间不设跳回 MainActivity 的 contentIntent，避免误点通知关掉系统配对弹窗。
+        return builder
             .addAction(0, I18n.tr("取消", "Cancel"), stopPairingPendingIntent())
             .build()
     }
 
     private fun buildAutoConnectWaitingNotification(extraText: String? = null): Notification {
         val body = extraText ?: I18n.tr(
-            "拨开「无线调试」开关即可自动连上。",
-            "Turn on \"Wireless debugging\" to auto-connect."
+            "开启「无线调试」后将自动连接。",
+            "Enable \"Wireless debugging\" to auto-connect."
         )
         return NotificationCompat.Builder(this, CHANNEL_STATUS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_wireless)
             .setContentTitle(I18n.tr("等待开启无线调试", "Waiting for Wireless Debugging"))
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setGroup("local_adb_bg")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppPendingIntent())
@@ -384,7 +520,7 @@ class LocalAdbPairService : Service() {
 
     private fun buildCodeInputNotification(port: Int, retryReason: String?): Notification {
         val remoteInput = RemoteInput.Builder(KEY_REMOTE_PAIR_CODE)
-            .setLabel(I18n.tr("6 位配对码", "6-digit code"))
+            .setLabel(I18n.tr("请输入 6 位配对码", "6-digit pairing code"))
             .build()
         val replyIntent = Intent(this, LocalAdbPairService::class.java).apply { action = ACTION_SUBMIT_CODE }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
@@ -401,18 +537,22 @@ class LocalAdbPairService : Service() {
             .build()
 
         val text = retryReason ?: I18n.tr(
-            "已识别配对端口 $port，点下方「输入配对码」填入 6 位数字即可自动连上。",
-            "Detected port $port. Tap \"Enter Code\" and submit the 6 digits."
+            "请点击「输入配对码」提交 6 位配对码",
+            "Tap \"Enter Code\" to submit the 6-digit code"
         )
+        // 不设跳回 App 的 contentIntent，且设为非 ongoing 高优消息，最大化触发顶部悬浮横幅且防止误点关弹窗。
         return NotificationCompat.Builder(this, CHANNEL_INPUT)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(I18n.tr("在这里输入 6 位配对码", "Enter 6-Digit Pairing Code"))
+            .setSmallIcon(R.drawable.ic_notif_wireless)
+            .setContentTitle(I18n.tr("无线调试配对 · 端口 $port", "Wireless Pairing · Port $port"))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setGroup("local_adb_input")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setOngoing(true)
-            .setContentIntent(openAppPendingIntent())
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
+            .setOngoing(false)
+            .setOnlyAlertOnce(false)
             .addAction(replyAction)
             .addAction(0, I18n.tr("取消", "Cancel"), stopPairingPendingIntent())
             .build()
@@ -420,28 +560,50 @@ class LocalAdbPairService : Service() {
 
     private fun buildStatusNotification(title: String, text: String): Notification =
         NotificationCompat.Builder(this, CHANNEL_STATUS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_wireless)
             .setContentTitle(title)
             .setContentText(text)
+            .setGroup("local_adb_bg")
             .setProgress(0, 0, true)
             .setOngoing(true)
-            .setContentIntent(openAppPendingIntent())
             .build()
 
     private fun postCompletionNotification(success: Boolean, detail: String) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         val notif = NotificationCompat.Builder(this, CHANNEL_INPUT)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_wireless)
             .setContentTitle(
                 if (success) I18n.tr("无线调试已连接就绪", "Wireless ADB Ready")
                 else I18n.tr("无线调试连接失败", "Wireless ADB Failed")
             )
             .setContentText(detail)
             .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+            .setGroup("local_adb_result")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
             .setAutoCancel(true)
             .setContentIntent(openAppPendingIntent())
             .build()
         nm.notify(NOTIFICATION_ID_RESULT, notif)
+    }
+
+    /**
+     * Android 11+ 在收到 RemoteInput 回复后，单独调用 `cancel()` 会被 SystemUI 保留回复气泡；
+     * 先用一条无 RemoteInput 的低优通知覆盖同 ID 再取消，可干净移除旧输入框通知。
+     */
+    private fun clearRemoteInputNotification() {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            val cleared = NotificationCompat.Builder(this, CHANNEL_STATUS)
+                .setSmallIcon(R.drawable.ic_notif_wireless)
+                .setContentTitle(I18n.tr("正在配对…", "Pairing…"))
+                .setGroup("local_adb_input")
+                .setOnlyAlertOnce(true)
+                .build()
+            nm.notify(NOTIFICATION_ID_INPUT, cleared)
+            nm.cancel(NOTIFICATION_ID_INPUT)
+        }
     }
 
     private fun cancelInputNotification() {

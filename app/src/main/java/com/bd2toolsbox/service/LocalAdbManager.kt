@@ -1,6 +1,8 @@
 package com.bd2toolsbox.service
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
 import com.bd2toolsbox.core.fileaccess.GameFileAccess
@@ -45,10 +47,24 @@ object LocalAdbManager {
         }.getOrDefault(false)
 
     /**
-     * 零权限探测设备当前是否处于 Wi-Fi / 局域网（无线调试需要任意局域网 Wi-Fi，无需公网连通）。
-     * 模拟器（eth0 / wlan0）或开启热点（ap* / swlan*）同样视为局域网就绪。
+     * 探测设备当前是否处于 Wi-Fi / 局域网（无线调试需要任意局域网 Wi-Fi，无需公网连通）。
+     * 优先查 `ConnectivityManager` 传输能力，再回退枚举本机网卡（兼容热点 / 模拟器 eth0）。
      */
-    fun isLocalWifiOrLanActive(): Boolean = runCatching {
+    @Suppress("DEPRECATION")
+    fun isLocalWifiOrLanActive(context: Context? = null): Boolean = runCatching {
+        if (context != null) {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm != null) {
+                for (network in cm.allNetworks) {
+                    val caps = cm.getNetworkCapabilities(network) ?: continue
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    ) {
+                        return true
+                    }
+                }
+            }
+        }
         val ifaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return false
         while (ifaces.hasMoreElements()) {
             val nif = ifaces.nextElement()
@@ -143,6 +159,12 @@ object LocalAdbManager {
 
     fun stopPairingService(context: Context) {
         LocalAdbPairService.stop(context.applicationContext)
+    }
+
+    /** 前台分屏/小窗填码页开启或关闭轻量 mDNS 端口自动识别（用于自动填入端口号）。 */
+    fun setUiPairingWatch(context: Context, enabled: Boolean) {
+        controller.initialize(context.applicationContext)
+        controller.setUiPairingWatch(enabled)
     }
 
     suspend fun pairManually(context: Context, host: String?, port: Int, code: String): Pair<Boolean, String> {

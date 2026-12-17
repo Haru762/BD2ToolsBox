@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -245,10 +246,14 @@ fun openShizukuDownload(context: Context) {
 /**
  * 打开系统「开发者选项」并自动定位高亮「无线调试」开关（Android 11+ AOSP / 多数主流 ROM 支持）；
  * 若尚未开启开发者选项，则直接跳转到「关于手机」并提示当前品牌路径。
+ *
+ * 始终以独立任务栈打开系统设置（分屏模式下额外附带 `FLAG_ACTIVITY_LAUNCH_ADJACENT` 直接在另一半屏打开），
+ * 避免系统设置被压在本应用任务栈内导致无法分屏或返回即关闭配对弹窗。
  */
 fun openDeveloperWirelessDebugging(context: Context, forBuiltInPairing: Boolean = false) {
     runCatching {
         val enabled = LocalAdbManager.isDeveloperOptionsEnabled(context)
+        val inMultiWindow = context.findActivity()?.isInMultiWindowMode == true
         if (enabled) {
             val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -258,18 +263,21 @@ fun openDeveloperWirelessDebugging(context: Context, forBuiltInPairing: Boolean 
                     putExtra(":settings:show_fragment_args", args)
                 }
             }
-            context.startGuideActivity(intent)
+            context.startSettingsActivity(intent)
             context.shizukuTip(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    if (forBuiltInPairing) {
-                        I18n.tr(
-                            "开启「无线调试」后点「使用配对码配对设备」，在通知栏填入 6 位码即可",
-                            "Turn on \"Wireless debugging\", tap \"Pair device with pairing code\", and submit the 6 digits in the notification."
+                    when {
+                        forBuiltInPairing && inMultiWindow -> I18n.tr(
+                            "打开「使用配对码配对设备」，端口将自动填入本页",
+                            "Open \"Pair device with pairing code\"; the port will auto-fill here."
                         )
-                    } else {
-                        I18n.tr(
-                            "拨开「无线调试」开关即可自动连接",
-                            "Toggle \"Wireless debugging\" ON to connect automatically."
+                        forBuiltInPairing -> I18n.tr(
+                            "开启「无线调试」并打开配对码弹窗，请保持开启并在通知栏输入配对码",
+                            "Enable Wireless debugging, keep the pairing dialog open, and enter the code in the notification."
+                        )
+                        else -> I18n.tr(
+                            "开启「无线调试」后将自动连接",
+                            "Enable Wireless debugging to connect automatically."
                         )
                     }
                 } else {
@@ -280,7 +288,7 @@ fun openDeveloperWirelessDebugging(context: Context, forBuiltInPairing: Boolean 
                 }
             )
         } else {
-            context.startGuideActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+            context.startSettingsActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
             val guidance = resolveOemPairGuidance(Build.MANUFACTURER, Build.BRAND, Build.MODEL)
             context.shizukuTip(
                 I18n.tr(
@@ -383,9 +391,26 @@ private fun areNotificationsReady(context: Context): Boolean {
     return true
 }
 
+private fun Context.findActivity(): Activity? =
+    generateSequence(this) { (it as? ContextWrapper)?.baseContext }
+        .filterIsInstance<Activity>()
+        .firstOrNull()
+
 private fun Context.startGuideActivity(intent: Intent) {
-    if (generateSequence(this) { (it as? ContextWrapper)?.baseContext }.none { it is Activity }) {
+    if (findActivity() == null) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    startActivity(intent)
+}
+
+/**
+ * 以独立任务栈启动系统设置页；若当前应用正处于分屏/多窗口模式，自动附带邻屏标志，
+ * 让系统设置直接开在另一半屏幕，不遮挡当前填码界面。
+ */
+private fun Context.startSettingsActivity(intent: Intent) {
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    if (findActivity()?.isInMultiWindowMode == true) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
     }
     startActivity(intent)
 }
@@ -466,9 +491,9 @@ fun ShizukuQuickGuideCard(
                             )
                             Text(
                                 when {
-                                    localStatus.isBusy -> tr("按提示完成配对即可", "Finish pairing to continue")
-                                    localStatus.paired -> tr("开启开关即可自动重连", "Toggle ON to auto-connect")
-                                    else -> tr("免装 Shizuku，一步配置", "No Shizuku needed")
+                                    localStatus.isBusy -> tr("请按引导完成配对", "Complete pairing to continue")
+                                    localStatus.paired -> tr("开启无线调试后自动重连", "Enable Wireless debugging to reconnect")
+                                    else -> tr("无需安装 Shizuku，直接配对", "No Shizuku required")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -500,7 +525,7 @@ fun ShizukuQuickGuideCard(
                         ) {
                             Text(
                                 if (localStatus.isBusy) tr("查看进度", "View Progress")
-                                else tr("去连接", "Connect"),
+                                else tr("开始连接", "Connect"),
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -513,7 +538,7 @@ fun ShizukuQuickGuideCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         GuideTextButton(tr("换用 Shizuku", "Use Shizuku"), openWizard)
-                        GuideTextButton(tr("重检", "Re-check"), onRecheck)
+                        GuideTextButton(tr("重新检测", "Re-check"), onRecheck)
                     }
                 } else {
                     ShizukuStepProgress(state)
@@ -566,6 +591,7 @@ private enum class WirelessGuidedStage {
     WIFI_OFF,
     PAIRED_RECONNECT,
     PAIR_READY,
+    PAIRING_IN_SETTINGS,
     CODE_ENTRY,
 }
 
@@ -666,13 +692,43 @@ private fun BuiltInWirelessAdbWizard(
 
     val devEnabled = remember(envTick) { LocalAdbManager.isDeveloperOptionsEnabled(context) }
     val wirelessOn = remember(envTick) { LocalAdbManager.isWirelessDebuggingEnabled(context) }
-    val wifiReady = remember(envTick) { LocalAdbManager.isLocalWifiOrLanActive() }
+    val wifiReady = remember(envTick) { LocalAdbManager.isLocalWifiOrLanActive(context) }
+    val notifReady = remember(envTick) { areNotificationsReady(context) }
+    val config = LocalConfiguration.current
+    val isInMultiWindow = remember(config, envTick) {
+        context.findActivity()?.isInMultiWindowMode == true
+    }
 
     var manualCodeOpen by rememberSaveable { mutableStateOf(false) }
     var codeDigits by rememberSaveable { mutableStateOf("") }
     var manualPort by rememberSaveable { mutableStateOf("") }
+    var portAutoFilled by rememberSaveable { mutableStateOf(false) }
+    var lastAutoPort by rememberSaveable { mutableStateOf<Int?>(null) }
+    var notifBlockedHint by rememberSaveable { mutableStateOf(false) }
     var pendingActionAfterPerm by remember { mutableStateOf<String?>(null) }
     var autoTriedOnce by rememberSaveable { mutableStateOf(false) }
+
+    val detectedPort = localStatus.discoveredPairingPort
+
+    // 通知权限一旦开启，自动收起权限提醒。
+    LaunchedEffect(notifReady) {
+        if (notifReady) notifBlockedHint = false
+    }
+
+    // mDNS 识别到配对端口时，自动填入端口输入框；弹窗关闭后清空失效的自动值，用户手填值不覆盖。
+    LaunchedEffect(detectedPort) {
+        if (detectedPort != null) {
+            if (detectedPort != lastAutoPort || manualPort.isBlank() || portAutoFilled) {
+                manualPort = detectedPort.toString()
+                portAutoFilled = true
+                lastAutoPort = detectedPort
+            }
+        } else if (portAutoFilled) {
+            manualPort = ""
+            portAutoFilled = false
+            lastAutoPort = null
+        }
+    }
 
     // 已配对设备若打开向导或回到前台时「无线调试」已开着，自动静默连接，无需用户多点一次按钮。
     LaunchedEffect(envTick, localStatus.paired, localStatus.phase, wirelessOn) {
@@ -693,10 +749,13 @@ private fun BuiltInWirelessAdbWizard(
             manualCodeOpen = false
             codeDigits = ""
             manualPort = ""
+            portAutoFilled = false
+            lastAutoPort = null
         }
     }
 
     fun launchPairingFlow() {
+        notifBlockedHint = false
         LocalAdbManager.startPairingService(context)
         openDeveloperWirelessDebugging(context, forBuiltInPairing = true)
     }
@@ -708,24 +767,35 @@ private fun BuiltInWirelessAdbWizard(
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-        onResult = {
+        onResult = { granted ->
             envTick++
             val action = pendingActionAfterPerm
             pendingActionAfterPerm = null
             when (action) {
-                "pair" -> launchPairingFlow()
+                "pair" -> {
+                    if (granted || areNotificationsReady(context)) {
+                        launchPairingFlow()
+                    } else {
+                        notifBlockedHint = true
+                    }
+                }
                 "reconnect" -> launchAutoReconnectFlow()
             }
         }
     )
 
-    fun runWithOptionalNotificationPerm(actionTag: String, block: () -> Unit) {
-        if (!areNotificationsReady(context) &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+    fun runWithOptionalNotificationPerm(actionTag: String, requireForPairing: Boolean = false, block: () -> Unit) {
+        if (areNotificationsReady(context)) {
+            block()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             pendingActionAfterPerm = actionTag
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (requireForPairing) {
+            notifBlockedHint = true
         } else {
             block()
         }
@@ -734,11 +804,11 @@ private fun BuiltInWirelessAdbWizard(
     fun submitSixDigitCode(digits: String) {
         val cleanCode = digits.filter(Char::isDigit)
         if (cleanCode.length != 6) return
-        val port = localStatus.discoveredPairingPort ?: manualPort.toIntOrNull()
+        val port = manualPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: detectedPort
         if (port == null || port !in 1..65535) {
             Toast.makeText(
                 context,
-                I18n.tr("请先填写配对窗口显示的 5 位端口号", "Enter the 5-digit pairing port shown on screen"),
+                I18n.tr("请保持系统配对弹窗开启，或手动输入端口号", "Keep the pairing dialog open or enter the port manually"),
                 Toast.LENGTH_SHORT
             ).show()
             return
@@ -760,11 +830,27 @@ private fun BuiltInWirelessAdbWizard(
         localStatus.phase == LocalAdbPhase.CONNECTED -> WirelessGuidedStage.CONNECTED
         localStatus.phase == LocalAdbPhase.CONNECTING ||
             localStatus.phase == LocalAdbPhase.PAIRING_SUBMITTING -> WirelessGuidedStage.CONNECTING
-        manualCodeOpen || localStatus.phase == LocalAdbPhase.PAIRING_LISTENING -> WirelessGuidedStage.CODE_ENTRY
+        manualCodeOpen ||
+            (localStatus.phase == LocalAdbPhase.PAIRING_LISTENING && (isInMultiWindow || detectedPort != null)) ->
+            WirelessGuidedStage.CODE_ENTRY
+        localStatus.phase == LocalAdbPhase.PAIRING_LISTENING -> WirelessGuidedStage.PAIRING_IN_SETTINGS
         localStatus.paired -> WirelessGuidedStage.PAIRED_RECONNECT
         !devEnabled -> WirelessGuidedStage.DEV_OPTIONS_OFF
         !wifiReady -> WirelessGuidedStage.WIFI_OFF
         else -> WirelessGuidedStage.PAIR_READY
+    }
+
+    // 处于填码页时自动开启轻量 mDNS 端口监听（服务已在监听时自动复用，离开自动释放）。
+    DisposableEffect(stage == WirelessGuidedStage.CODE_ENTRY) {
+        val watch = stage == WirelessGuidedStage.CODE_ENTRY && wirelessSupported
+        if (watch) {
+            LocalAdbManager.setUiPairingWatch(context, true)
+        }
+        onDispose {
+            if (watch) {
+                LocalAdbManager.setUiPairingWatch(context, false)
+            }
+        }
     }
 
     Column(
@@ -785,8 +871,8 @@ private fun BuiltInWirelessAdbWizard(
                 heroTint = green
                 heroTitle = tr("已连接", "Connected")
                 heroSubtitle = tr(
-                    "现在可关闭无线调试，不影响装入 Mod",
-                    "You can turn off Wireless debugging now"
+                    "可关闭无线调试，不影响装入 Mod",
+                    "Wireless debugging may now be turned off"
                 )
             }
             WirelessGuidedStage.CONNECTING -> {
@@ -803,35 +889,44 @@ private fun BuiltInWirelessAdbWizard(
                 heroIcon = Icons.Default.DeveloperMode
                 heroTint = colors.primary
                 heroTitle = tr("开启开发者选项", "Enable Developer Options")
-                heroSubtitle = tr("仅需开启一次", "One-time setup")
+                heroSubtitle = tr("仅需配置一次", "One-time setup")
             }
             WirelessGuidedStage.WIFI_OFF -> {
                 heroIcon = Icons.Default.WifiOff
                 heroTint = Color(0xFFC47A16)
-                heroTitle = tr("请先连 Wi-Fi", "Connect Wi-Fi")
-                heroSubtitle = tr("任意 Wi-Fi 或热点都行，连上后可切回流量", "Any Wi-Fi or hotspot works")
+                heroTitle = tr("请连接 Wi-Fi", "Connect Wi-Fi")
+                heroSubtitle = tr("需连接任意 Wi-Fi，就绪后可切回移动网络", "Requires Wi-Fi; mobile data works once connected")
             }
             WirelessGuidedStage.PAIRED_RECONNECT -> {
                 heroIcon = Icons.Default.Wifi
                 heroTint = colors.primary
                 heroTitle = tr("重新连接", "Reconnect")
-                heroSubtitle = tr("打开「无线调试」开关即可自动连上", "Turn on Wireless debugging to auto-connect")
+                heroSubtitle = tr("开启「无线调试」后将自动连接", "Enable Wireless debugging to auto-connect")
+            }
+            WirelessGuidedStage.PAIRING_IN_SETTINGS -> {
+                heroIcon = Icons.Default.NotificationsActive
+                heroTint = colors.primary
+                heroTitle = tr("在通知栏输入配对码", "Enter Code in Notification")
+                heroSubtitle = tr(
+                    "切回本应用将关闭系统弹窗并重置配对码",
+                    "Switching back closes the system dialog and resets the code"
+                )
             }
             WirelessGuidedStage.CODE_ENTRY -> {
                 heroIcon = Icons.Default.Pin
                 heroTint = colors.primary
-                heroTitle = tr("输入 6 位配对码", "Enter 6-Digit Code")
-                heroSubtitle = if (localStatus.discoveredPairingPort != null) {
-                    tr("已识别端口 ${localStatus.discoveredPairingPort}，填满自动连接", "Port ${localStatus.discoveredPairingPort} detected")
+                heroTitle = tr("分屏输入配对码", "Split-Screen Pairing")
+                heroSubtitle = if (detectedPort != null) {
+                    tr("已自动填入端口 $detectedPort，输入 6 位码自动连接", "Port $detectedPort auto-filled · Enter 6 digits")
                 } else {
-                    tr("填满 6 位自动连接", "Connects automatically")
+                    tr("保持系统弹窗开启，端口将自动填入", "Keep pairing dialog open to auto-fill port")
                 }
             }
             WirelessGuidedStage.PAIR_READY -> {
                 heroIcon = Icons.Default.Wifi
                 heroTint = colors.primary
                 heroTitle = tr("无线调试配对", "Wireless Pairing")
-                heroSubtitle = tr("仅需配对一次，免装 Shizuku", "Pair once · No Shizuku needed")
+                heroSubtitle = tr("首次配对即可，无需安装 Shizuku", "One-time pairing · No Shizuku required")
             }
             WirelessGuidedStage.UNSUPPORTED -> {
                 heroIcon = Icons.Default.Settings
@@ -853,6 +948,7 @@ private fun BuiltInWirelessAdbWizard(
         if (stage == WirelessGuidedStage.DEV_OPTIONS_OFF ||
             stage == WirelessGuidedStage.WIFI_OFF ||
             stage == WirelessGuidedStage.PAIR_READY ||
+            stage == WirelessGuidedStage.PAIRING_IN_SETTINGS ||
             (stage == WirelessGuidedStage.CODE_ENTRY && !localStatus.paired)
         ) {
             val activeIndex = when (stage) {
@@ -982,7 +1078,7 @@ private fun BuiltInWirelessAdbWizard(
                     onClick = { openDeveloperWirelessDebugging(context, forBuiltInPairing = true) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
-                    Text(tr("去开启", "Open Settings"), maxLines = 1, softWrap = false)
+                    Text(tr("前往开启", "Open Settings"), maxLines = 1, softWrap = false)
                 }
             }
 
@@ -991,12 +1087,12 @@ private fun BuiltInWirelessAdbWizard(
                     onClick = { openWifiQuickPanel(context) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
-                    Text(tr("连 Wi-Fi", "Choose Wi-Fi"), maxLines = 1, softWrap = false)
+                    Text(tr("连接 Wi-Fi", "Connect Wi-Fi"), maxLines = 1, softWrap = false)
                 }
                 GuideTextButton(
-                    label = tr("已连好，继续", "Continue"),
+                    label = tr("已连接，继续", "Continue"),
                     onClick = {
-                        runWithOptionalNotificationPerm("pair") { launchPairingFlow() }
+                        runWithOptionalNotificationPerm("pair", requireForPairing = true) { launchPairingFlow() }
                     },
                 )
             }
@@ -1015,15 +1111,15 @@ private fun BuiltInWirelessAdbWizard(
                         SimpleIconStepRow(
                             icon = Icons.Default.ToggleOn,
                             text = tr(
-                                "开「无线调试」→ 点「使用配对码」",
-                                "Turn on Wireless debugging → Pair with code"
+                                "开启「无线调试」→「使用配对码配对设备」",
+                                "Enable Wireless debugging → Pair with code"
                             ),
                         )
                         SimpleIconStepRow(
                             icon = Icons.Default.NotificationsActive,
                             text = tr(
-                                "在通知栏输入 6 位码，自动完成",
-                                "Enter the 6-digit code in the notification"
+                                "保持弹窗开启，在通知栏输入 6 位配对码",
+                                "Keep dialog open and enter the 6-digit code in notification"
                             ),
                         )
                         val oemTip = if (guidance.vendorKey == "generic") null
@@ -1037,18 +1133,125 @@ private fun BuiltInWirelessAdbWizard(
                         }
                     }
                 }
+                if (notifBlockedHint && !notifReady) {
+                    LiquidGlassCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        elevation = GlassElevation.Subtle,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = Color(0xFFC47A16),
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                tr("请开启通知权限以使用通知栏输入，或改用分屏输入", "Enable notifications to reply on top, or use Split-screen"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            GuideTextButton(
+                                label = tr("前往开启", "Enable"),
+                                onClick = { openAppNotificationSettings(context) },
+                            )
+                        }
+                    }
+                }
                 GlassPrimaryButton(
                     onClick = {
-                        runWithOptionalNotificationPerm("pair") { launchPairingFlow() }
+                        if (isInMultiWindow) {
+                            manualCodeOpen = true
+                            openDeveloperWirelessDebugging(context, forBuiltInPairing = true)
+                        } else {
+                            runWithOptionalNotificationPerm("pair", requireForPairing = true) { launchPairingFlow() }
+                        }
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
-                    Text(tr("去配对", "Start Pairing"), maxLines = 1, softWrap = false)
+                    Text(
+                        if (isInMultiWindow) tr("打开无线调试", "Open Settings")
+                        else tr("开始配对", "Start Pairing"),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            WirelessGuidedStage.PAIRING_IN_SETTINGS -> {
+                LiquidGlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    elevation = GlassElevation.Subtle,
+                    active = true,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        SimpleIconStepRow(
+                            icon = Icons.Default.ToggleOn,
+                            text = tr(
+                                "打开「使用配对码配对设备」并保持开启",
+                                "Open \"Pair with pairing code\" and keep it open"
+                            ),
+                        )
+                        SimpleIconStepRow(
+                            icon = Icons.Default.NotificationsActive,
+                            text = tr(
+                                "在通知栏输入 6 位配对码（端口自动识别）",
+                                "Enter the 6-digit code in notification (port auto-detected)"
+                            ),
+                        )
+                        if (!notifReady) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    tr("通知权限未开启", "Notifications are disabled"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFC47A16),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                GuideTextButton(
+                                    label = tr("前往开启", "Enable"),
+                                    onClick = { openAppNotificationSettings(context) },
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    GlassSecondaryButton(
+                        onClick = {
+                            LocalAdbManager.stopPairingService(context)
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    ) { Text(tr("取消", "Cancel"), maxLines = 1, softWrap = false) }
+                    GlassPrimaryButton(
+                        onClick = {
+                            openDeveloperWirelessDebugging(context, forBuiltInPairing = true)
+                        },
+                        modifier = Modifier.weight(1.4f).heightIn(min = 46.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(tr("打开无线调试", "Open Settings"), maxLines = 1, softWrap = false)
+                    }
                 }
             }
 
             WirelessGuidedStage.CODE_ENTRY -> {
-                val detectedPort = localStatus.discoveredPairingPort
                 LiquidGlassCard(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
@@ -1060,31 +1263,42 @@ private fun BuiltInWirelessAdbWizard(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        if (detectedPort != null) {
-                            StatusChip(
-                                label = tr("已识别端口 $detectedPort", "Port $detectedPort detected"),
-                                tint = green,
-                            )
-                        } else {
-                            if (localStatus.phase == LocalAdbPhase.PAIRING_LISTENING) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                    Text(
-                                        tr("正在等待配对弹窗…", "Waiting for pairing dialog…"),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.primary,
-                                    )
-                                }
+                        if (!isInMultiWindow && detectedPort == null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = Color(0xFFC47A16),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    tr(
+                                        "请使用分屏或小窗保持弹窗开启，切回将失效",
+                                        "Use split-screen to keep the pairing dialog open"
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
-                            CompactGlassPortInput(
-                                value = manualPort,
-                                onValueChange = { manualPort = it.filter(Char::isDigit).take(5) },
-                                placeholder = tr("配对端口（如 37281）", "Pairing port (e.g. 37281)"),
-                            )
                         }
+
+                        CompactGlassPortInput(
+                            value = manualPort,
+                            onValueChange = { next ->
+                                val clean = next.filter(Char::isDigit).take(5)
+                                manualPort = clean
+                                portAutoFilled = detectedPort != null && clean == detectedPort.toString()
+                            },
+                            placeholder = tr("端口号（自动填入，支持手动输入）", "Port (auto-filled)"),
+                            autoFilled = portAutoFilled && detectedPort != null,
+                            detecting = detectedPort == null,
+                            readyTint = green,
+                        )
 
                         OtpSixDigitInput(
                             code = codeDigits,
@@ -1092,7 +1306,8 @@ private fun BuiltInWirelessAdbWizard(
                             onCodeChange = { next ->
                                 val clean = next.filter(Char::isDigit).take(6)
                                 codeDigits = clean
-                                if (clean.length == 6 && (detectedPort != null || manualPort.toIntOrNull() in 1..65535)) {
+                                val effectivePort = manualPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: detectedPort
+                                if (clean.length == 6 && effectivePort != null) {
                                     submitSixDigitCode(clean)
                                 }
                             },
@@ -1117,7 +1332,8 @@ private fun BuiltInWirelessAdbWizard(
                     ) { Text(tr("返回", "Back"), maxLines = 1, softWrap = false) }
                     GlassPrimaryButton(
                         onClick = {
-                            if (codeDigits.length == 6) {
+                            val effectivePort = manualPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: detectedPort
+                            if (codeDigits.length == 6 && effectivePort != null) {
                                 submitSixDigitCode(codeDigits)
                             } else {
                                 openDeveloperWirelessDebugging(context, forBuiltInPairing = true)
@@ -1126,8 +1342,10 @@ private fun BuiltInWirelessAdbWizard(
                         modifier = Modifier.weight(1.4f).heightIn(min = 46.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     ) {
+                        val readyToPair = codeDigits.length == 6 &&
+                            (manualPort.toIntOrNull()?.takeIf { it in 1..65535 } != null || detectedPort != null)
                         Text(
-                            if (codeDigits.length == 6) tr("配对", "Pair")
+                            if (readyToPair) tr("配对", "Pair")
                             else tr("打开无线调试", "Open Settings"),
                             maxLines = 1,
                             softWrap = false,
@@ -1153,7 +1371,7 @@ private fun BuiltInWirelessAdbWizard(
                 ) {
                     Text(
                         if (wirelessOn) tr("立即连接", "Connect")
-                        else tr("去开启无线调试", "Open Wireless Debugging"),
+                        else tr("开启无线调试", "Open Wireless Debugging"),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
@@ -1165,7 +1383,7 @@ private fun BuiltInWirelessAdbWizard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CompactFooterLink(tr("重新配对", "Re-pair")) {
-                        runWithOptionalNotificationPerm("pair") { launchPairingFlow() }
+                        runWithOptionalNotificationPerm("pair", requireForPairing = true) { launchPairingFlow() }
                     }
                     FooterDot()
                     CompactFooterLink(tr("清除", "Reset")) {
@@ -1194,7 +1412,7 @@ private fun BuiltInWirelessAdbWizard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (stage != WirelessGuidedStage.CODE_ENTRY) {
-                    CompactFooterLink(tr("输入配对码", "Enter Code")) {
+                    CompactFooterLink(tr("分屏输入", "Split-screen")) {
                         manualCodeOpen = true
                     }
                     FooterDot()
@@ -1261,11 +1479,11 @@ private fun ShizukuFallbackWizard(
                                 "Install Shizuku and return here."
                             )
                             ShizukuStepState.NOT_RUNNING -> tr(
-                                "打开 Shizuku 点「启动」后返回。",
-                                "Open Shizuku, tap Start, then return."
+                                "请启动 Shizuku 服务后返回。",
+                                "Start Shizuku, then return here."
                             )
                             else -> tr(
-                                "点击下方授权并选「始终允许」。",
+                                "点击下方授权并选择「始终允许」。",
                                 "Tap below and choose Allow all the time."
                             )
                         }
@@ -1281,7 +1499,7 @@ private fun ShizukuFallbackWizard(
         }
 
         if (wirelessSupported) {
-            CompactFooterLink(tr("改用免 Shizuku 直连", "Switch to Wireless ADB")) {
+            CompactFooterLink(tr("改用无线调试直连", "Switch to Wireless ADB")) {
                 onSwitchToWireless()
             }
         }
@@ -1475,39 +1693,97 @@ private fun CompactGlassPortInput(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
+    autoFilled: Boolean = false,
+    detecting: Boolean = false,
+    readyTint: Color = shizukuReadyColor(),
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(14.dp)
-    Box(
+    val borderColor = when {
+        autoFilled -> readyTint.copy(alpha = 0.50f)
+        else -> colors.outlineVariant.copy(alpha = 0.65f)
+    }
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(46.dp)
             .clip(shape)
-            .background(colors.surface.copy(alpha = 0.55f))
-            .border(1.dp, colors.outlineVariant.copy(alpha = 0.65f), shape)
+            .background(
+                if (autoFilled) readyTint.copy(alpha = 0.06f)
+                else colors.surface.copy(alpha = 0.55f)
+            )
+            .border(1.dp, borderColor, shape)
             .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.CenterStart,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (value.isEmpty()) {
-            Text(
-                placeholder,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    placeholder,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                textStyle = TextStyle(
+                    color = colors.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                cursorBrush = SolidColor(colors.primary),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            textStyle = TextStyle(
-                color = colors.onSurface,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-            ),
-            cursorBrush = SolidColor(colors.primary),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        when {
+            autoFilled -> {
+                Row(
+                    modifier = Modifier
+                        .background(readyTint.copy(alpha = 0.14f), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(Modifier.size(6.dp).background(readyTint, CircleShape))
+                    Text(
+                        tr("已自动填入", "Auto"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = readyTint,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            detecting && value.isEmpty() -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.6.dp,
+                        color = colors.primary,
+                    )
+                    Text(
+                        tr("识别中", "Detecting"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
     }
 }
 

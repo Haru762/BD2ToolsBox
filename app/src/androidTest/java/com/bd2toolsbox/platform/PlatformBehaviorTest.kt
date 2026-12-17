@@ -198,9 +198,11 @@ class PlatformBehaviorTest {
         if (injected.isNotEmpty()) android.util.Log.i("PlatformBehaviorTest", "设备注入的权限（已剔除）：$injected")
         val expected = setOf(
             Manifest.permission.INTERNET,
+            Manifest.permission.ACCESS_NETWORK_STATE,
             "moe.shizuku.manager.permission.API_V23",
             Manifest.permission.FOREGROUND_SERVICE,
             "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+            Manifest.permission.WAKE_LOCK,
             Manifest.permission.REQUEST_INSTALL_PACKAGES,
             "android.permission.POST_NOTIFICATIONS",
             // 库合并进来的：androidx.core 的动态广播接收器权限（签名级，仅本 app）

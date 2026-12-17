@@ -148,9 +148,23 @@ class MainActivity : ComponentActivity() {
     // T20：字段注入，不再经静态 UpdateRepository.get(context)
     @javax.inject.Inject lateinit var updateRepository: UpdateRepository
 
-    private companion object {
+    companion object {
+        const val ACTION_OPEN_TASK_CENTER = "com.bd2toolsbox.action.OPEN_TASK_CENTER"
+        const val EXTRA_OPEN_TASK_CENTER = "open_task_center"
+
+        fun createOpenTaskCenterIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                action = ACTION_OPEN_TASK_CENTER
+                putExtra(EXTRA_OPEN_TASK_CENTER, true)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+
         // Key the prompt to the binder itself so rotating the Activity doesn't prompt again.
-        var autoPromptedShizukuBinder: IBinder? = null
+        private var autoPromptedShizukuBinder: IBinder? = null
     }
 
     /**
@@ -189,6 +203,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         viewModel.initialize()
+        handleNavigationIntent(intent)
         // 攻略板块的仓库现已构造注入（T17），这里顺手把分类树拉起来（进 tab 前就绪）
         guideViewModel.initialize()
         // T19：Activity 存活期间自己占用一份连接；即使这一份释放，连接也不会断，
@@ -210,6 +225,25 @@ class MainActivity : ComponentActivity() {
                     recheckShizuku = { recheckShizukuWithFeedback(viewModel) },
                 )
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNavigationIntent(intent)
+    }
+
+    private fun handleNavigationIntent(intent: Intent?) {
+        if (intent == null) return
+        val openTaskCenter = intent.action == ACTION_OPEN_TASK_CENTER ||
+            intent.getBooleanExtra(EXTRA_OPEN_TASK_CENTER, false)
+        if (openTaskCenter) {
+            intent.removeExtra(EXTRA_OPEN_TASK_CENTER)
+            if (intent.action == ACTION_OPEN_TASK_CENTER) {
+                intent.action = Intent.ACTION_MAIN
+            }
+            viewModel.openTaskCenter()
         }
     }
 

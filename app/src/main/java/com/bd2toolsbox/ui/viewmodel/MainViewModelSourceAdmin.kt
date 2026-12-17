@@ -610,6 +610,11 @@ internal fun MainViewModel.refreshModSourcesOnReturnImpl() {
 
 internal fun MainViewModel.rescanAllModSourcesImpl(preserveSelection: Boolean) {
     if (!preserveSelection) clearSelectionForNextScan.set(true)
+    if (hasActivePythonOrInstallTask()) {
+        deferredRescanAfterActiveTask = true
+        Log.i("MainViewModel", "后台转换或索引任务进行中，目录扫描已延后至任务完成")
+        return
+    }
     markBundleCleanStatesDirty()
     pendingScan = true
     if (scanJob?.isActive == true) return
@@ -624,13 +629,19 @@ internal fun MainViewModel.rescanAllModSourcesImpl(preserveSelection: Boolean) {
             val dirs = sources.distinctBy { SafManager.treeIdentity(it) ?: it }
             if (dirs.isEmpty()) break
 
+            isUpdatingCharacters.first { !it }
+            if (hasActivePythonOrInstallTask()) {
+                deferredRescanAfterActiveTask = true
+                Log.i("MainViewModel", "后台转换或索引任务进行中，目录扫描已延后至任务完成")
+                break
+            }
+
             withContext(Dispatchers.Main) {
                 _isLoading.value = true
                 _modScanProgress.value = ModScanProgress(0, dirs.size, "准备扫描")
             }
 
             try {
-                isUpdatingCharacters.first { !it }
                 refreshBundleCleanStates()
                 withContext(Dispatchers.Main) { prewarmPcExclusiveCatalog() }
                 val scanQuality = _selectedQuality.value

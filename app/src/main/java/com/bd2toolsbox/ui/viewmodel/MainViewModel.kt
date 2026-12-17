@@ -422,12 +422,15 @@ class MainViewModel @Inject constructor(
     internal var pendingCheckResult: BundleCheckResult? = null
     // appContext 已改为构造注入（见主构造器）。
 
+    internal val vmInstanceId: Long = ProcessInstallRegistry.allocateOwnerId()
+
     internal var initialized = false
     internal var initializationJob: Job? = null
     internal var shizukuCheckJob: Job? = null
     internal var shizukuInitializationChecked = false
     internal var scanJob: Job? = null
     @Volatile internal var pendingScan: Boolean = false
+    @Volatile internal var deferredRescanAfterActiveTask: Boolean = false
 
     /** 媒体隔离标记未能建立时的告知；UI 消费后调 [clearMediaExclusionNotice]。 */
     internal val _mediaExclusionNotice = MutableStateFlow<String?>(null)
@@ -1028,11 +1031,22 @@ class MainViewModel @Inject constructor(
      * 代价是 ViewModel 对象会被跑着的协程多留一会儿，跑完自然释放。
      * 用户反馈的「装 mod 时放着不管容易被杀」正是这两件事一起解决的。
      */
+    internal fun registerShizukuListeners() {
+        Shizuku.addBinderReceivedListener(shizukuBinderReceived)
+        Shizuku.addBinderDeadListener(shizukuBinderDead)
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionResult)
+    }
+
+    internal fun unregisterShizukuListeners() {
+        Shizuku.removeBinderReceivedListener(shizukuBinderReceived)
+        Shizuku.removeBinderDeadListener(shizukuBinderDead)
+        Shizuku.removeRequestPermissionResultListener(shizukuPermissionResult)
+    }
+
     override fun onCleared() {
+        ProcessInstallRegistry.unregisterAttachedUi(this)
         if (initialized) {
-            Shizuku.removeBinderReceivedListener(shizukuBinderReceived)
-            Shizuku.removeBinderDeadListener(shizukuBinderDead)
-            Shizuku.removeRequestPermissionResultListener(shizukuPermissionResult)
+            unregisterShizukuListeners()
             LocalAdbManager.removeAvailabilityListener(localAdbAvailabilityListener)
         }
         val running = _installJobs.value.count {
