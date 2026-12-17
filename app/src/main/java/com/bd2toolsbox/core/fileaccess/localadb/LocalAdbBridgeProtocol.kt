@@ -37,7 +37,10 @@ internal object LocalAdbBridgeProtocol {
     const val OP_READ_FILE: Byte = 10
     const val OP_IS_PACKAGE_RUNNING: Byte = 11
     const val OP_FORCE_STOP_PACKAGE: Byte = 12
+    const val OP_READ_FILE_RANGE: Byte = 13
     const val OP_SHUTDOWN: Byte = 127
+
+    const val MAX_RANGE_READ_BYTES: Int = 4 * 1024 * 1024
 
     // Response status codes
     const val STATUS_OK: Byte = 0

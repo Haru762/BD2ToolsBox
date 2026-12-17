@@ -2,6 +2,8 @@ package com.bd2toolsbox.core.fileaccess.localadb
 
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -190,6 +192,156 @@ internal class LocalAdbBridgeClient(
         }
     }
 
+    sealed interface RangeOpenResult {
+        data class Opened(val session: RemoteRangeSession) : RangeOpenResult
+        object Unsupported : RangeOpenResult
+        data class Unavailable(val reason: String = "") : RangeOpenResult
+    }
+
+    /**
+     * 单文件复用一条回环 TCP 长连接的按区间只读会话（附带首段 256 KiB 预取缓冲），
+     * 配合 UnityFS 元数据跳过 `.resS` 实现无线调试零拷落盘扫描。
+     */
+    inner class RemoteRangeSession internal constructor(
+        private val remotePath: String,
+        val fileSize: Long,
+        private val prefetch: ByteArray,
+        private var socket: Socket?,
+        private var input: DataInputStream?,
+        private var output: DataOutputStream?,
+    ) : Closeable {
+        @Volatile
+        private var closed = false
+
+        @Synchronized
+        fun readRange(offset: Long, length: Int): ByteArray? {
+            if (closed || offset < 0L || length < 0) return null
+            if (length == 0 || offset >= fileSize) return ByteArray(0)
+            val clampedLen = minOf(length.toLong(), fileSize - offset).toInt()
+            if (offset + clampedLen <= prefetch.size.toLong()) {
+                val start = offset.toInt()
+                return prefetch.copyOfRange(start, start + clampedLen)
+            }
+            val result = ByteArray(clampedLen)
+            var filled = 0
+            while (filled < clampedLen) {
+                val reqOff = offset + filled
+                val reqLen = minOf(clampedLen - filled, LocalAdbBridgeProtocol.MAX_RANGE_READ_BYTES)
+                val chunk = fetchChunkWithReconnect(reqOff, reqLen) ?: return null
+                if (chunk.isEmpty()) break
+                val take = minOf(chunk.size, clampedLen - filled)
+                System.arraycopy(chunk, 0, result, filled, take)
+                filled += take
+            }
+            return if (filled == clampedLen) result else result.copyOf(filled)
+        }
+
+        private fun fetchChunkWithReconnect(offset: Long, length: Int): ByteArray? {
+            for (attempt in 0 until 2) {
+                try {
+                    ensureConnected()
+                    val inp = input ?: return null
+                    val out = output ?: return null
+                    LocalAdbBridgeProtocol.writeRequest(
+                        out,
+                        token,
+                        LocalAdbBridgeProtocol.OP_READ_FILE_RANGE,
+                        LocalAdbBridgeProtocol.encodeStrings(remotePath, offset.toString(), length.toString()),
+                    )
+                    val resp = LocalAdbBridgeProtocol.readResponse(inp)
+                    if (resp.status != LocalAdbBridgeProtocol.STATUS_OK) return null
+                    val parsed = decodeRangeResponse(resp.payload) ?: return null
+                    return parsed.second
+                } catch (_: Exception) {
+                    closeSocketOnly()
+                    if (attempt == 1) return null
+                }
+            }
+            return null
+        }
+
+        private fun ensureConnected() {
+            val s = socket
+            if (s != null && !s.isClosed && s.isConnected && input != null && output != null) return
+            val targetPort = this@LocalAdbBridgeClient.port
+            val created = Socket().apply {
+                tcpNoDelay = true
+                soTimeout = readTimeoutMs
+                connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), targetPort), connectTimeoutMs)
+            }
+            socket = created
+            input = DataInputStream(BufferedInputStream(created.getInputStream(), LocalAdbBridgeProtocol.STREAM_BUFFER_BYTES))
+            output = DataOutputStream(BufferedOutputStream(created.getOutputStream(), LocalAdbBridgeProtocol.STREAM_BUFFER_BYTES))
+        }
+
+        private fun closeSocketOnly() {
+            runCatching { socket?.close() }
+            socket = null
+            input = null
+            output = null
+        }
+
+        @Synchronized
+        override fun close() {
+            if (closed) return
+            closed = true
+            closeSocketOnly()
+        }
+    }
+
+    fun openRangeSession(
+        remotePath: String,
+        initialPrefetchBytes: Int = RANGE_PREFETCH_BYTES,
+    ): RangeOpenResult {
+        var socket: Socket? = null
+        val targetPort = this.port
+        return try {
+            socket = Socket().apply {
+                tcpNoDelay = true
+                soTimeout = readTimeoutMs
+                connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), targetPort), connectTimeoutMs)
+            }
+            val inp = DataInputStream(BufferedInputStream(socket.getInputStream(), LocalAdbBridgeProtocol.STREAM_BUFFER_BYTES))
+            val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), LocalAdbBridgeProtocol.STREAM_BUFFER_BYTES))
+            val prefetchLen = initialPrefetchBytes.coerceIn(0, LocalAdbBridgeProtocol.MAX_RANGE_READ_BYTES)
+            LocalAdbBridgeProtocol.writeRequest(
+                out,
+                token,
+                LocalAdbBridgeProtocol.OP_READ_FILE_RANGE,
+                LocalAdbBridgeProtocol.encodeStrings(remotePath, "0", prefetchLen.toString()),
+            )
+            val resp = LocalAdbBridgeProtocol.readResponse(inp)
+            if (resp.status != LocalAdbBridgeProtocol.STATUS_OK) {
+                val err = String(resp.payload, Charsets.UTF_8)
+                runCatching { socket.close() }
+                if (err.startsWith("unknown_op_")) RangeOpenResult.Unsupported else RangeOpenResult.Unavailable("status=${resp.status} err=$err")
+            } else {
+                val parsed = decodeRangeResponse(resp.payload)
+                if (parsed == null) {
+                    runCatching { socket.close() }
+                    RangeOpenResult.Unavailable("decode_failed len=${resp.payload.size}")
+                } else {
+                    val (fileSize, prefetch) = parsed
+                    RangeOpenResult.Opened(RemoteRangeSession(remotePath, fileSize, prefetch, socket, inp, out))
+                }
+            }
+        } catch (e: Exception) {
+            runCatching { socket?.close() }
+            RangeOpenResult.Unavailable("${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun decodeRangeResponse(payload: ByteArray): Pair<Long, ByteArray>? {
+        if (payload.size < 12) return null
+        val dis = DataInputStream(ByteArrayInputStream(payload))
+        val fileSize = dis.readLong()
+        val dataLen = dis.readInt()
+        if (fileSize < 0L || dataLen < 0 || dataLen > payload.size - 12) return null
+        val data = ByteArray(dataLen)
+        if (dataLen > 0) dis.readFully(data)
+        return fileSize to data
+    }
+
     fun isPackageRunning(packageName: String): Boolean = runCatching {
         val resp = callSimple(
             LocalAdbBridgeProtocol.OP_IS_PACKAGE_RUNNING,
@@ -219,5 +371,6 @@ internal class LocalAdbBridgeClient(
         const val DEFAULT_CONNECT_TIMEOUT_MS = 1_500
         const val DEFAULT_READ_TIMEOUT_MS = 15_000
         const val LARGE_IO_TIMEOUT_MS = 120_000
+        const val RANGE_PREFETCH_BYTES = 256 * 1024
     }
 }

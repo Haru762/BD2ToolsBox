@@ -13,6 +13,12 @@ import com.bd2toolsbox.core.storage.MoveInstallStaging
 import com.bd2toolsbox.data.repository.ConvertedSubmitResult
 import com.bd2toolsbox.data.repository.InstalledModRepository
 import com.bd2toolsbox.data.repository.MoveInstallSubmitter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -62,12 +68,29 @@ class InstallExecutor @Inject constructor(
         try {
             val prepared = MoveInstallStaging(stagingRoot).prepare(shared, targets)
             try {
-                prepared.verifyUnchanged()?.let {
-                    AppLog.e("InstallExecutor", "Staged source drifted before commit", traceId = id.value, fields = mapOf("error" to it.message))
-                    return MoveExecutionResult(ConvertedSubmitResult(false, it, it.message, false))
-                }
+                // prepare() 刚刚完成全量流式 copySha256 与 snapshotCopied 校验，不再重复整批二刷 SHA-256；
+                // 每个目标写入前后仍保留 prepared.verifyTarget() 逐包防篡改校验。
                 val (writableTargets, skippedUnwritableTargets) = if (access is TargetWritePreflight) {
-                    prepared.targets.partition { access.canWriteGameBundleTarget(it.bundleName, it.hashDir) }
+                    if (prepared.targets.size <= 2) {
+                        prepared.targets.partition { access.canWriteGameBundleTarget(it.bundleName, it.hashDir) }
+                    } else {
+                        val gate = Semaphore(6)
+                        val checked = coroutineScope {
+                            prepared.targets.map { target ->
+                                async(Dispatchers.IO) {
+                                    gate.withPermit {
+                                        target to access.canWriteGameBundleTarget(target.bundleName, target.hashDir)
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                        val writable = ArrayList<JournalTarget>(checked.size)
+                        val skipped = ArrayList<JournalTarget>()
+                        for ((target, ok) in checked) {
+                            if (ok) writable.add(target) else skipped.add(target)
+                        }
+                        writable to skipped
+                    }
                 } else prepared.targets to emptyList()
                 if (skippedUnwritableTargets.isNotEmpty()) {
                     AppLog.w(

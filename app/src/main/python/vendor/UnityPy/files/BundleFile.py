@@ -1,7 +1,9 @@
 # TODO: implement encryption for saving files
+import contextlib
 import io
 import re
 import tempfile
+import threading
 from collections import namedtuple
 from io import IOBase
 from typing import Optional, Union, cast
@@ -32,6 +34,53 @@ reVersion = re.compile(r"(\d+)\.(\d+)\.(\d+)\w.+")
 
 SPILL_THRESHOLD = 48 * 1024 * 1024     # 解压总量超过它 → 落盘
 SPILL_NODE_THRESHOLD = 8 * 1024 * 1024  # 单节点超过它且是资源流 → 惰性窗口
+
+# 仅索引扫描模式开关（线程局部）：只解压非 .resS/.resource 元数据节点覆盖的 LZ4 块，
+# 跳过占整包 90%~98% 体积的贴图/音频像素块，避免无效读盘与解压；默认关闭不影响重打包/解包。
+_METADATA_ONLY_SCAN = threading.local()
+
+
+@contextlib.contextmanager
+def metadata_only_scan(enabled: bool = True):
+    prev = getattr(_METADATA_ONLY_SCAN, "enabled", False)
+    _METADATA_ONLY_SCAN.enabled = bool(enabled)
+    try:
+        yield
+    finally:
+        _METADATA_ONLY_SCAN.enabled = prev
+
+
+class _SparseBlocksReader:
+    """只持有按需解压的元数据块区间，满足 BundleFile.read_files 的 Position + read(size) 访问。"""
+
+    def __init__(self, chunks, base_offset=0):
+        self._chunks = chunks
+        self.BaseOffset = base_offset
+        self.Position = 0
+
+    def read(self, size: int) -> bytes:
+        if size <= 0:
+            return b""
+        start = self.Position
+        end = start + size
+        out = bytearray()
+        pos = start
+        for c_start, c_end, data in self._chunks:
+            if c_end <= pos:
+                continue
+            if c_start >= end:
+                break
+            if c_start > pos:
+                out.extend(b"\x00" * (c_start - pos))
+                pos = c_start
+            take_start = pos - c_start
+            take_end = min(end, c_end) - c_start
+            out.extend(data[take_start:take_end])
+            pos += take_end - take_start
+            if pos >= end:
+                break
+        self.Position = end
+        return bytes(out)
 
 
 class SpillWindow(io.RawIOBase):
@@ -243,6 +292,38 @@ class BundleFile(File.File):
 
         if isinstance(self.dataflags, ArchiveFlags) and self.dataflags & ArchiveFlags.BlockInfoNeedPaddingAtStart:
             reader.align_stream(16)
+
+        if getattr(_METADATA_ONLY_SCAN, "enabled", False):
+            meta_nodes = [
+                n for n in m_DirectoryInfo
+                if not n.path.lower().endswith((".ress", ".resource"))
+            ]
+            if len(meta_nodes) < len(m_DirectoryInfo):
+                intervals = sorted((n.offset, n.offset + n.size) for n in meta_nodes if n.size > 0)
+                data_start = reader.Position
+                uncomp_pos = 0
+                comp_pos = 0
+                kept_chunks = []
+                for i, blockInfo in enumerate(m_BlocksInfo):
+                    b_end = uncomp_pos + blockInfo.uncompressedSize
+                    needed = any(
+                        iv_start < b_end and iv_end > uncomp_pos
+                        for iv_start, iv_end in intervals
+                    )
+                    if needed:
+                        if reader.Position != data_start + comp_pos:
+                            reader.Position = data_start + comp_pos
+                        decompressed = self.decompress_data(
+                            reader.read_bytes(blockInfo.compressedSize),
+                            blockInfo.uncompressedSize,
+                            blockInfo.flags,
+                            i,
+                        )
+                        kept_chunks.append((uncomp_pos, b_end, decompressed))
+                    uncomp_pos = b_end
+                    comp_pos += blockInfo.compressedSize
+                blocksReader = _SparseBlocksReader(kept_chunks, base_offset=blocksInfoReader.real_offset())
+                return meta_nodes, blocksReader
 
         total_uncompressed = sum(b.uncompressedSize for b in m_BlocksInfo)
         if total_uncompressed > SPILL_THRESHOLD:

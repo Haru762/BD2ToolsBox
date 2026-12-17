@@ -23,9 +23,10 @@ import time
 from concurrent.futures import Future
 
 import requests
+from requests.adapters import HTTPAdapter
 
 import maintenance_info_pb2
-from catalog_parser import Catalog, read_serialized_object, read_int32
+from catalog_parser import Catalog, parse_bundles_fast, read_serialized_object, read_int32
 
 MAINTENANCE_URL = "https://mt.bd2.pmang.cloud/MaintenanceInfo"
 CDN_BASE = "https://cdn.bd2.pmang.cloud/ServerData/Android"
@@ -46,6 +47,46 @@ _VERSION_CACHE_TTL = 600.0
 _version_cache_lock = threading.Lock()
 _version_cache = None
 _version_fetch = None
+
+_ORIG_REQUESTS_GET = requests.get
+_http_session_lock = threading.Lock()
+_http_session = None
+
+# 轻量级 O(1) bundle 查询索引缓存：(quality, version) -> (catalog_content_ref, {bundle_name: info})
+# 用对象身份 (is) 校验防止单测传入不同 dict 时串数据，同时避免批量下载时重复解析 64MB catalog。
+_bundle_index_lock = threading.Lock()
+_bundle_index_cache = {}
+_MAX_BUNDLE_INDEX_ENTRIES = 4
+
+
+def _get_http_getter():
+    """返回支持 Keep-Alive 连接池复用的 GET 函数；若调用方在单测里 monkeypatch 了 requests.get 则尊重之。"""
+    if requests.get is not _ORIG_REQUESTS_GET:
+        return requests.get
+    global _http_session
+    if _http_session is None:
+        with _http_session_lock:
+            if _http_session is None:
+                session = requests.Session()
+                adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+                session.mount("https://", adapter)
+                session.mount("http://", adapter)
+                _http_session = session
+    return _http_session.get
+
+
+def _get_bundle_index(catalog_content, quality, version):
+    key = (normalize_quality(quality), version)
+    with _bundle_index_lock:
+        entry = _bundle_index_cache.get(key)
+        if entry is not None and entry[0] is catalog_content:
+            return entry[1]
+    index = parse_bundles_fast(catalog_content)
+    with _bundle_index_lock:
+        if len(_bundle_index_cache) >= _MAX_BUNDLE_INDEX_ENTRIES and key not in _bundle_index_cache:
+            _bundle_index_cache.pop(next(iter(_bundle_index_cache)))
+        _bundle_index_cache[key] = (catalog_content, index)
+    return index
 
 
 def normalize_quality(quality):
@@ -246,7 +287,7 @@ def download_catalog(output_dir, quality, version, cache, lock, progress_callbac
         url = f"{CDN_BASE}/{quality}/{version}/catalog_alpha.json"
         report and report(f"Downloading new catalog from {url}...")
         try:
-            response = requests.get(url, timeout=300)
+            response = _get_http_getter()(url, timeout=300)
             response.raise_for_status()
             # 先写临时文件，成功后再原子替换并清理旧版本
             part_path = filename + ".part"
@@ -317,14 +358,14 @@ def _download_to(url, dest, bundle_size, progress_callback=None):
     """流式下载一个文件，进度回调按 KB 汇报。返回 (成功, 错误)。"""
     part_path = None
     try:
-        with requests.get(url, stream=True, timeout=120) as response:
+        with _get_http_getter()(url, stream=True, timeout=120) as response:
             response.raise_for_status()
             done = 0
             with tempfile.NamedTemporaryFile(
                     mode="wb", dir=os.path.dirname(os.path.abspath(dest)),
                     prefix=os.path.basename(dest) + ".", suffix=".part", delete=False) as f:
                 part_path = f.name
-                for chunk in response.iter_content(chunk_size=65536):
+                for chunk in response.iter_content(chunk_size=131072):
                     if not chunk:
                         continue
                     f.write(chunk)
@@ -360,12 +401,8 @@ def find_and_download_bundle(catalog_content, version, quality, hashed_name,
     if not catalog_content:
         return None, "Catalog content is missing or empty."
 
-    catalog = Catalog(catalog_content)
-    target = None
-    for info in catalog.bundles.values():
-        if info.get('bundle_name') == hashed_name:
-            target = info
-            break
+    bundle_index = _get_bundle_index(catalog_content, quality, version)
+    target = bundle_index.get(hashed_name)
     if target is None:
         return None, f"Bundle with hash {hashed_name} not found in catalog."
 

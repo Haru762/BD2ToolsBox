@@ -321,6 +321,12 @@ def scan_single_bundle(bundle_name, bundle_hash, temp_data_path, progress_callba
         bundle_name, bundle_hash, temp_data_path, progress_callback)
 
 
+def scan_single_bundle_ranges(bundle_name, bundle_hash, file_size, range_reader, progress_callback=None):
+    """Step 2 无线调试零拷变体：按区间拉取扫描单个 bundle 的元数据块。"""
+    return local_bundle_indexer.scan_single_bundle_ranges(
+        bundle_name, bundle_hash, file_size, range_reader, progress_callback)
+
+
 def checkpoint_scan(output_dir):
     """Step 2.5：把在途扫描的已扫结果落盘（断点续扫）。
 
@@ -570,10 +576,7 @@ def download_bundle(hashed_name, quality, output_dir, cache_key, progress_callba
     report = _reporter(progress_callback)
     try:
         with catalog_cache_lock:
-            if current_cache_key != cache_key:
-                report("New batch installation detected, clearing catalog cache.")
-                catalog_cache.clear()
-                current_cache_key = cache_key
+            current_cache_key = cache_key
 
         report(f"Fetching CDN version for {download_quality} quality...")
         version = cdn_downloader.get_cdn_version(download_quality)

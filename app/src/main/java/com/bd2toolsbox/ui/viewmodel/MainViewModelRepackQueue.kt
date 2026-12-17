@@ -52,6 +52,9 @@ import java.io.IOException
 import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import com.bd2toolsbox.ui.viewmodel.MainViewModel.*
 import com.bd2toolsbox.ui.viewmodel.MainViewModel.Companion.FGS_REFUSED_MESSAGE
@@ -782,6 +785,7 @@ internal suspend fun MainViewModel.processSingleJob(
         ),
     )
     var originalDataCache: File? = null
+    var restoredCleanBaseCache: File? = null
     var repackedDataCache: File? = null
 
     try {
@@ -798,7 +802,7 @@ internal suspend fun MainViewModel.processSingleJob(
                 }
             }
             val relativePath = "$hashedName/$hash/__data"
-            val repacked = File(context.cacheDir, "repacked/$relativePath")
+            val repacked = repackedTempFile(context, relativePath)
             repackedDataCache = repacked
             repacked.parentFile?.mkdirs()
             jobContext.ensureActive()
@@ -830,7 +834,7 @@ internal suspend fun MainViewModel.processSingleJob(
                     }
                 }
                 val relativePath = "$hashedName/$fastHashDir/__data"
-                val repacked = File(context.cacheDir, "repacked/$relativePath")
+                val repacked = repackedTempFile(context, relativePath)
                 repackedDataCache = repacked
                 repacked.parentFile?.mkdirs()
                 jobContext.ensureActive()
@@ -838,7 +842,8 @@ internal suspend fun MainViewModel.processSingleJob(
                 fastCachedFile.inputStream().use { input ->
                     repacked.outputStream().use { output -> input.copyTo(output, FILE_COPY_BUFFER_BYTES) }
                 }
-                if (repacked.length() <= 0L) throw IOException("形态缓存读取为空：$hashedName")
+                val outBytes = repacked.length()
+                if (outBytes <= 0L) throw IOException("形态缓存读取为空：$hashedName")
                 jobContext.ensureActive()
                 stageConversionOutput(context, repacked, relativePath)
                 AppLog.i(
@@ -847,7 +852,7 @@ internal suspend fun MainViewModel.processSingleJob(
                     traceId = trace,
                     fields = mapOf(
                         "hashDir" to fastHashDir,
-                        "bytes" to repacked.length(),
+                        "bytes" to outBytes,
                         "costMs" to (System.currentTimeMillis() - jobStartMs),
                     ),
                 )
@@ -898,7 +903,7 @@ internal suspend fun MainViewModel.processSingleJob(
         // The local copy may live on external storage. Preserve only the bundle layout,
         // not its absolute cache location, in the exported target path.
         val relativePath = "$hashedName/$hash/__data"
-        val repacked = File(context.cacheDir, "repacked/$relativePath")
+        val repacked = repackedTempFile(context, relativePath)
         repackedDataCache = repacked
         repacked.parentFile?.mkdirs()
 
@@ -926,6 +931,7 @@ internal suspend fun MainViewModel.processSingleJob(
                 forRestore -> backupRestoredBundle(hashedName, hash, repacked, provenance)
                 else -> {
                     val clean = File(context.cacheDir, "original_restore_stage/$relativePath")
+                    restoredCleanBaseCache = clean
                     try {
                         pythonRepack.withPermit {
                             jobContext.ensureActive()
@@ -962,17 +968,18 @@ internal suspend fun MainViewModel.processSingleJob(
                 return
             }
         } else if (!forRestore) {
-            val (ok, message) = pythonRepack.withPermit {
-                jobContext.ensureActive()
-                updateJobStatus(installJob.jobId, JobStatus.Installing("正在解压 Mod 素材..."))
-                val assets = Files.createTempDirectory(context.cacheDir.toPath(), "mod_assets_").toFile()
-                try {
-                    val modsToExtract = installJob.job.modsToInstall
-                    for ((modIdx, mod) in modsToExtract.withIndex()) {
-                        jobContext.ensureActive()
-                        val targetDir = if (modsToExtract.size > 1) File(assets, "mod_$modIdx") else assets
-                        extractModInto(mod, context, targetDir)
-                    }
+            // 将 IO 密集型的 Mod 素材解压移出 pythonRepack 信号量，让多线程并行解压、不空占 Python 槽位
+            jobContext.ensureActive()
+            updateJobStatus(installJob.jobId, JobStatus.Installing("正在解压 Mod 素材..."))
+            val assets = Files.createTempDirectory(context.cacheDir.toPath(), "mod_assets_").toFile()
+            val (ok, message) = try {
+                val modsToExtract = installJob.job.modsToInstall
+                for ((modIdx, mod) in modsToExtract.withIndex()) {
+                    jobContext.ensureActive()
+                    val targetDir = if (modsToExtract.size > 1) File(assets, "mod_$modIdx") else assets
+                    extractModInto(mod, context, targetDir)
+                }
+                pythonRepack.withPermit {
                     jobContext.ensureActive()
                     updateJobStatus(installJob.jobId, JobStatus.Installing("正在重打包资源..."))
                     val repackStartMs = System.currentTimeMillis()
@@ -996,9 +1003,9 @@ internal suspend fun MainViewModel.processSingleJob(
                         ),
                     )
                     res
-                } finally {
-                    runCatching { assets.deleteRecursively() }
                 }
+            } finally {
+                runCatching { assets.deleteRecursively() }
             }
             if (!ok) throw IOException("重打包失败：$message")
             buildVariantCacheInput(hashedName, hash, installJob.job.modsToInstall)?.let { cacheInput ->
@@ -1008,6 +1015,7 @@ internal suspend fun MainViewModel.processSingleJob(
             }
         }
 
+        val outBytes = repacked.length()
         jobContext.ensureActive()
         stageConversionOutput(context, repacked, relativePath)
         AppLog.i(
@@ -1016,7 +1024,7 @@ internal suspend fun MainViewModel.processSingleJob(
             traceId = trace,
             fields = mapOf(
                 "relativePath" to relativePath,
-                "outBytes" to repacked.length(),
+                "outBytes" to outBytes,
                 "totalMs" to (System.currentTimeMillis() - jobStartMs),
             ),
         )
@@ -1032,6 +1040,7 @@ internal suspend fun MainViewModel.processSingleJob(
     } finally {
         // 逐一清理临时包，单项失败不掩盖其余清理
         originalDataCache?.takeIf { it.exists() }?.let { runCatching { it.delete() } }
+        restoredCleanBaseCache?.takeIf { it.exists() }?.let { runCatching { it.delete() } }
         repackedDataCache?.takeIf { it.exists() }?.let { runCatching { it.delete() } }
     }
 }
@@ -1368,39 +1377,55 @@ internal fun MainViewModel.journalTargetsForJobs(
     quality: String,
     astc: Boolean,
     installedAt: Long
-) : List<JournalTarget> = jobs.map { installJob ->
-    val hashedName = installJob.job.hashedName
-    val relative = (installJob.status as JobStatus.Finished).relativePath
-    val upserts = if (installJob.ledgerMirror) {
-        emptyList()
-    } else if (installJob.pcExclusive) {
-        val modUri = pcExclusiveUriFor(hashedName)
-        val label = installJob.pcExclusiveLabel?.takeIf { it.isNotBlank() } ?: "[PC独占] $hashedName"
-        listOf(
-            LedgerRecord(
-                modUri = modUri,
-                modName = label,
-                familyKey = "$PC_EXCLUSIVE_URI_PREFIX$hashedName",
-                snapshotTargetHash = hashedName,
-                quality = quality,
-                usedAstc = astc,
-                installedAt = installedAt,
+) : List<JournalTarget> {
+    fun buildTarget(installJob: InstallJob): JournalTarget {
+        val hashedName = installJob.job.hashedName
+        val relative = (installJob.status as JobStatus.Finished).relativePath
+        val upserts = if (installJob.ledgerMirror) {
+            emptyList()
+        } else if (installJob.pcExclusive) {
+            val modUri = pcExclusiveUriFor(hashedName)
+            val label = installJob.pcExclusiveLabel?.takeIf { it.isNotBlank() } ?: "[PC独占] $hashedName"
+            listOf(
+                LedgerRecord(
+                    modUri = modUri,
+                    modName = label,
+                    familyKey = "$PC_EXCLUSIVE_URI_PREFIX$hashedName",
+                    snapshotTargetHash = hashedName,
+                    quality = quality,
+                    usedAstc = astc,
+                    installedAt = installedAt,
+                )
             )
-        )
-    } else {
-        installJob.job.modsToInstall.map { mod ->
-            LedgerRecord(
-                modUri = mod.uri.toString(),
-                modName = mod.name,
-                familyKey = mod.resolvedFamilyKey ?: hashedName,
-                snapshotTargetHash = hashedName,
-                quality = quality,
-                usedAstc = astc,
-                installedAt = installedAt
-            )
+        } else {
+            installJob.job.modsToInstall.map { mod ->
+                LedgerRecord(
+                    modUri = mod.uri.toString(),
+                    modName = mod.name,
+                    familyKey = mod.resolvedFamilyKey ?: hashedName,
+                    snapshotTargetHash = hashedName,
+                    quality = quality,
+                    usedAstc = astc,
+                    installedAt = installedAt
+                )
+            }
         }
+        return JournalMoveFacts.target(downloadShared, hashedName, relative, upserts.map { it.modUri }, upserts)
     }
-    JournalMoveFacts.target(downloadShared, hashedName, relative, upserts.map { it.modUri }, upserts)
+    if (jobs.size <= 2) return jobs.map(::buildTarget)
+    val pool = Executors.newFixedThreadPool(minOf(4, jobs.size))
+    return try {
+        val futures = jobs.map { job -> pool.submit(Callable { buildTarget(job) }) }
+        futures.map { f ->
+            try {
+                f.get()
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            }
+        }
+    } finally {
+        pool.shutdownNow()
+    }
 }
 
 internal fun MainViewModel.resetMoveStateImpl() {

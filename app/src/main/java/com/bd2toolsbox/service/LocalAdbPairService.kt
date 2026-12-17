@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
@@ -28,6 +30,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 内置无线调试前台辅助服务（Android 11+ / API 30+）。
@@ -94,10 +97,30 @@ class LocalAdbPairService : Service() {
             }.getOrDefault(false)
         }
 
+        fun clearOngoingNotifications(context: Context) {
+            runCatching {
+                val nm = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return
+                nm.cancel(NOTIFICATION_ID_FG)
+                nm.cancel(NOTIFICATION_ID_INPUT)
+            }
+        }
+
+        private fun scheduleDelayedNotificationSweep(context: Context) {
+            val appCtx = context.applicationContext
+            runCatching {
+                Handler(Looper.getMainLooper()).postDelayed(
+                    { clearOngoingNotifications(appCtx) },
+                    350L
+                )
+            }
+        }
+
         fun stop(context: Context) {
+            clearOngoingNotifications(context)
             runCatching {
                 context.stopService(Intent(context, LocalAdbPairService::class.java))
             }
+            scheduleDelayedNotificationSweep(context)
         }
     }
 
@@ -107,6 +130,9 @@ class LocalAdbPairService : Service() {
     private val autoConnecting = AtomicBoolean(false)
     // 正在执行本服务自身发起的配对/自动重连流程时，阻止 onCreate 观察者抢先 stopSelf 吞掉完成通知。
     private val ownActionActive = AtomicBoolean(false)
+    private val serviceStopped = AtomicBoolean(false)
+    // 每次停止或重启 mDNS 监听递增代次，彻底阻断异步 NSD 回调在服务退出后把常驻通知重新顶回通知栏。
+    private val discoveryGeneration = AtomicInteger(0)
 
     @Volatile
     private var discoveredEndpoint: LocalAdbDiscovery.Endpoint? = null
@@ -118,15 +144,13 @@ class LocalAdbPairService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        serviceStopped.set(false)
         ensureChannels()
         // 若用户通过分屏/小窗在 App 内直接完成了连接，自动收尾并退出前台服务，不留多余通知。
         serviceScope.launch {
             GameFileAccess.router().localAdbController.status.collectLatest { status ->
                 if (status.phase == LocalAdbPhase.CONNECTED && !ownActionActive.get()) {
-                    stopAllDiscovery()
-                    cancelInputNotification()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    finishAndStopService(postReady = false)
                 }
             }
         }
@@ -142,33 +166,47 @@ class LocalAdbPairService : Service() {
 
         when (intent?.action) {
             ACTION_STOP -> {
-                stopAllDiscovery()
-                cancelInputNotification()
-                controller.updatePairingDiscovery(listening = false, pairingPort = null)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                finishAndStopService(postReady = false)
                 return START_NOT_STICKY
             }
 
             ACTION_SUBMIT_CODE -> {
+                if (controller.isConnected()) {
+                    finishAndStopService(postReady = false)
+                    return START_NOT_STICKY
+                }
                 val input = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_REMOTE_PAIR_CODE)?.toString()
                 handleSubmittedCode(input.orEmpty(), allowManualFallback = true)
                 return START_NOT_STICKY
             }
 
             ACTION_SUBMIT_MANUAL_PAIR -> {
+                if (controller.isConnected()) {
+                    finishAndStopService(postReady = false)
+                    return START_NOT_STICKY
+                }
                 val input = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_REMOTE_MANUAL_PAIR)?.toString()
                 handleSubmittedCode(input.orEmpty(), allowManualFallback = true, fromWaitingPrompt = true)
                 return START_NOT_STICKY
             }
 
             ACTION_START_AUTO_CONNECT -> {
+                if (controller.isConnected()) {
+                    finishAndStopService(postReady = false)
+                    return START_NOT_STICKY
+                }
+                serviceStopped.set(false)
                 promoteToForeground(buildAutoConnectWaitingNotification())
                 startAutoConnectDiscovery()
                 return START_NOT_STICKY
             }
 
             else -> {
+                if (controller.isConnected()) {
+                    finishAndStopService(postReady = false)
+                    return START_NOT_STICKY
+                }
+                serviceStopped.set(false)
                 promoteToForeground(buildWaitingNotification())
                 startPairingDiscovery()
                 return START_NOT_STICKY
@@ -177,11 +215,26 @@ class LocalAdbPairService : Service() {
     }
 
     override fun onDestroy() {
+        serviceStopped.set(true)
         stopAllDiscovery()
-        cancelInputNotification()
+        clearOngoingNotifications(applicationContext)
+        scheduleDelayedNotificationSweep(applicationContext)
         GameFileAccess.router().localAdbController.updatePairingDiscovery(listening = false, pairingPort = null)
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun finishAndStopService(postReady: Boolean, readyDetail: String? = null) {
+        serviceStopped.set(true)
+        stopAllDiscovery()
+        GameFileAccess.router().localAdbController.updatePairingDiscovery(listening = false, pairingPort = null)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        clearOngoingNotifications(applicationContext)
+        if (postReady && !readyDetail.isNullOrBlank()) {
+            postCompletionNotification(success = true, detail = readyDetail)
+        }
+        scheduleDelayedNotificationSweep(applicationContext)
+        stopSelf()
     }
 
     private fun promoteToForeground(notification: Notification) {
@@ -195,6 +248,7 @@ class LocalAdbPairService : Service() {
     private fun startPairingDiscovery() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         stopAllDiscovery()
+        val gen = discoveryGeneration.get()
         val controller = GameFileAccess.router().localAdbController
         controller.updatePairingDiscovery(
             listening = true,
@@ -205,6 +259,9 @@ class LocalAdbPairService : Service() {
             )
         )
         val discovery = LocalAdbDiscovery(applicationContext, LocalAdbDiscovery.TYPE_TLS_PAIRING) { endpoint ->
+            if (serviceStopped.get() || discoveryGeneration.get() != gen || controller.isConnected()) {
+                return@LocalAdbDiscovery
+            }
             discoveredEndpoint = endpoint
             val nm = getSystemService(NotificationManager::class.java) ?: return@LocalAdbDiscovery
             if (endpoint != null) {
@@ -219,6 +276,9 @@ class LocalAdbPairService : Service() {
                         "Pairing port ${endpoint.port} detected. Enter the 6-digit code in the notification."
                     )
                 )
+                if (serviceStopped.get() || discoveryGeneration.get() != gen || controller.isConnected()) {
+                    return@LocalAdbDiscovery
+                }
                 nm.notify(NOTIFICATION_ID_FG, buildWaitingNotification(detectedPort = endpoint.port))
                 if (isNewPort) {
                     // 先取消再发，确保重开系统配对弹窗换了新端口时再次弹出顶部悬浮横幅。
@@ -228,6 +288,9 @@ class LocalAdbPairService : Service() {
             } else {
                 lastAnnouncedPort = null
                 cancelInputNotification()
+                if (serviceStopped.get() || discoveryGeneration.get() != gen || controller.isConnected()) {
+                    return@LocalAdbDiscovery
+                }
                 controller.updatePairingDiscovery(
                     listening = true,
                     pairingPort = null,
@@ -246,11 +309,15 @@ class LocalAdbPairService : Service() {
     private fun startAutoConnectDiscovery() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         stopAllDiscovery()
+        val gen = discoveryGeneration.get()
         autoConnecting.set(false)
         val controller = GameFileAccess.router().localAdbController
         // 已配对等待重连时不切入 PAIRING_LISTENING，避免误触发配对码页面。
         controller.updatePairingDiscovery(listening = false, pairingPort = null)
         val discovery = LocalAdbDiscovery(applicationContext, LocalAdbDiscovery.TYPE_TLS_CONNECT) { endpoint ->
+            if (serviceStopped.get() || discoveryGeneration.get() != gen || controller.isConnected()) {
+                return@LocalAdbDiscovery
+            }
             if (endpoint == null) return@LocalAdbDiscovery
             if (!autoConnecting.compareAndSet(false, true)) return@LocalAdbDiscovery
             ownActionActive.set(true)
@@ -270,17 +337,14 @@ class LocalAdbPairService : Service() {
                         explicitPort = endpoint.port,
                     )
                     if (ok) {
-                        stopAllDiscovery()
-                        postCompletionNotification(
-                            success = true,
-                            detail = I18n.tr(
+                        finishAndStopService(
+                            postReady = true,
+                            readyDetail = I18n.tr(
                                 "连接已就绪，点击返回应用（此时可关闭无线调试）。",
                                 "Ready to install mods. Tap to return (Wireless debugging may be turned off)."
                             )
                         )
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
-                    } else {
+                    } else if (!serviceStopped.get() && !controller.isConnected()) {
                         autoConnecting.set(false)
                         nm?.notify(
                             NOTIFICATION_ID_FG,
@@ -297,6 +361,7 @@ class LocalAdbPairService : Service() {
     }
 
     private fun stopAllDiscovery() {
+        discoveryGeneration.incrementAndGet()
         pairingDiscovery?.stop()
         pairingDiscovery = null
         connectDiscovery?.stop()
@@ -376,7 +441,7 @@ class LocalAdbPairService : Service() {
             }
 
             ownActionActive.set(true)
-            clearRemoteInputNotification()
+            dismissRemoteInputOnSubmit()
             nm?.notify(
                 NOTIFICATION_ID_FG,
                 buildStatusNotification(
@@ -389,18 +454,14 @@ class LocalAdbPairService : Service() {
                 val controller = GameFileAccess.router().localAdbController
                 val (ok, message) = controller.pairAndConnect(targetHost, targetPort, targetCode)
                 if (ok) {
-                    stopAllDiscovery()
-                    clearRemoteInputNotification()
-                    postCompletionNotification(
-                        success = true,
-                        detail = I18n.tr(
+                    finishAndStopService(
+                        postReady = true,
+                        readyDetail = I18n.tr(
                             "连接已就绪，点击返回应用（此时可关闭无线调试）。",
                             "Connected. Tap to return to BD2 ToolsBox."
                         )
                     )
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                } else {
+                } else if (!serviceStopped.get() && !controller.isConnected()) {
                     val activePort = discoveredEndpoint?.port
                     if (activePort != null) {
                         nm?.notify(NOTIFICATION_ID_FG, buildWaitingNotification(detectedPort = activePort))
@@ -589,20 +650,28 @@ class LocalAdbPairService : Service() {
     }
 
     /**
-     * Android 11+ 在收到 RemoteInput 回复后，单独调用 `cancel()` 会被 SystemUI 保留回复气泡；
-     * 先用一条无 RemoteInput 的低优通知覆盖同 ID 再取消，可干净移除旧输入框通知。
+     * Android 11+ 收到 RemoteInput 回复后，若 0ms 连发 `notify + cancel`，HyperOS 等系统会吞掉 `cancel`
+     * 导致替换通知常驻；先用带 1.2s 自动超时的非 RemoteInput 通知结束回复态，再延迟 120ms 主动取消。
+     * 配对成功时只做 `cancel`，绝不再向 `NOTIFICATION_ID_INPUT` 重发通知。
      */
-    private fun clearRemoteInputNotification() {
+    private fun dismissRemoteInputOnSubmit() {
+        val appCtx = applicationContext
         runCatching {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            val cleared = NotificationCompat.Builder(this, CHANNEL_STATUS)
+            val nm = appCtx.getSystemService(NotificationManager::class.java) ?: return
+            val cleared = NotificationCompat.Builder(appCtx, CHANNEL_STATUS)
                 .setSmallIcon(R.drawable.ic_notif_wireless)
-                .setContentTitle(I18n.tr("正在配对…", "Pairing…"))
+                .setContentTitle(I18n.tr("已提交配对码", "Pairing code submitted"))
                 .setGroup("local_adb_input")
+                .setOngoing(false)
+                .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
+                .setTimeoutAfter(1_200L)
                 .build()
             nm.notify(NOTIFICATION_ID_INPUT, cleared)
-            nm.cancel(NOTIFICATION_ID_INPUT)
+            Handler(Looper.getMainLooper()).postDelayed(
+                { runCatching { nm.cancel(NOTIFICATION_ID_INPUT) } },
+                120L
+            )
         }
     }
 

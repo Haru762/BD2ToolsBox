@@ -51,7 +51,9 @@ private class PyObjectCell(private val value: PyObject?) : PyCell {
 
 class ChaquopyPyCaller : PyCaller {
     override fun call(function: String, args: Array<out Any?>): List<PyCell> {
-        val converted = args.map { if (it is Function1<*, *>) PyObject.fromJava(it) else it }.toTypedArray()
+        val converted = args.map {
+            if (it is Function1<*, *> || it is BundleRangeReader) PyObject.fromJava(it) else it
+        }.toTypedArray()
         val result = Python.getInstance().getModule("main_script").callAttrThrows(function, *converted)
         // asList alone also accepts Python strings and lists, masking a broken tuple protocol.
         if (result == null || result.type().get("__name__")?.toString() != "tuple") {
@@ -287,6 +289,18 @@ class ChaquopyModEngine(
         bundleName: String, bundleHash: String, tempDataPath: String, onProgress: (String) -> Unit,
     ): Triple<Boolean, Int, String> =
         callMain("scan_single_bundle", 3, bundleName, bundleHash, tempDataPath, Progress(onProgress),
+            onFailure = { Triple(false, 0, it.message.orEmpty()) }) { cells ->
+            Triple(cells[0].asBool(), cells[1].asInt(), cells[2].asText())
+        }
+
+    override fun scanSingleBundleRanges(
+        bundleName: String,
+        bundleHash: String,
+        fileSize: Long,
+        rangeReader: BundleRangeReader,
+        onProgress: (String) -> Unit,
+    ): Triple<Boolean, Int, String> =
+        callMain("scan_single_bundle_ranges", 3, bundleName, bundleHash, fileSize, rangeReader, Progress(onProgress),
             onFailure = { Triple(false, 0, it.message.orEmpty()) }) { cells ->
             Triple(cells[0].asBool(), cells[1].asInt(), cells[2].asText())
         }

@@ -120,6 +120,22 @@ class LocalAdbBridgeProtocolAndServerTest {
             assertArrayEquals(payload, streamedDest.readBytes())
             assertFalse(client.readFileToLocal("/etc/passwd", File(temp.root, "nope.bin")))
 
+            // Verify OP_READ_FILE_RANGE persistent session: prefetch hit + tail range + policy rejection
+            val opened = client.openRangeSession(remoteFile.absolutePath, initialPrefetchBytes = 32 * 1024)
+            assertTrue("Expected Opened, got $opened", opened is LocalAdbBridgeClient.RangeOpenResult.Opened)
+            (opened as LocalAdbBridgeClient.RangeOpenResult.Opened).session.use { session ->
+                assertEquals(payload.size.toLong(), session.fileSize)
+                assertArrayEquals(payload.copyOfRange(0, 4096), session.readRange(0, 4096))
+                assertArrayEquals(payload.copyOfRange(1024, 9216), session.readRange(1024, 8192))
+                val tailOff = payload.size - 1024
+                assertArrayEquals(payload.copyOfRange(tailOff, payload.size), session.readRange(tailOff.toLong(), 2048))
+                val midOff = 128 * 1024 + 7
+                assertArrayEquals(payload.copyOfRange(midOff, midOff + 5000), session.readRange(midOff.toLong(), 5000))
+            }
+            assertTrue(
+                client.openRangeSession("/etc/passwd") is LocalAdbBridgeClient.RangeOpenResult.Unavailable
+            )
+
             assertTrue(client.isPackageRunning(LocalAdbBridgePolicy.GAME_PACKAGE))
             assertFalse(client.forceStopPackage("com.android.settings"))
             assertTrue(client.forceStopPackage(LocalAdbBridgePolicy.GAME_PACKAGE))

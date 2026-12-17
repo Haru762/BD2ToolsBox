@@ -1,6 +1,7 @@
 package com.bd2toolsbox.core.fileaccess
 
 import android.util.Log
+import com.bd2toolsbox.core.engine.BundleRangeReader
 import com.bd2toolsbox.core.engine.ModEngine
 import com.bd2toolsbox.core.fileaccess.localadb.LocalAdbBridgeClient
 import com.bd2toolsbox.core.fileaccess.localadb.LocalAdbConnectionController
@@ -27,6 +28,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * [GameFileAccess] 的内置无线调试直连实现（无需安装外部 Shizuku 应用）。
@@ -334,18 +336,50 @@ internal class LocalAdbGameFileAccess(
             engine.finalizeScan(outputDir) { context.ensureActive() }
             return@withBridge Triple(true, 0, 0)
         }
-        val workDir = Files.createTempDirectory(File(cacheDir).toPath(), "scan_adb_").toFile()
+        val workDir = lazy {
+            Files.createTempDirectory(File(cacheDir).toPath(), "scan_adb_").toFile()
+        }
+        val rangeSupported = AtomicBoolean(true)
         try {
             onBundleProgress(0, total, "", "Scanning bundles...")
             val (scanned, failed) = scanBundlesConcurrently(
                 bundleNames = bundleNames,
                 scan = { name ->
                     val hash = checkResult.hashMap[name] ?: return@scanBundlesConcurrently null
-                    val bundleDir = Files.createTempDirectory(workDir.toPath(), "b_").toFile()
+                    val remotePath = "$GAME_SHARED_PATH/$name/$hash/__data"
+                    val workerCtx = currentCoroutineContext()
+                    workerCtx.ensureActive()
+
+                    if (rangeSupported.get()) {
+                        when (val opened = client.openRangeSession(remotePath)) {
+                            is LocalAdbBridgeClient.RangeOpenResult.Opened -> {
+                                val rangeResult = opened.session.use { session ->
+                                    if (session.fileSize <= 0L) null
+                                    else {
+                                        val reader = BundleRangeReader { offset, length ->
+                                            workerCtx.ensureActive()
+                                            session.readRange(offset, length)
+                                        }
+                                        engine.scanSingleBundleRanges(name, hash, session.fileSize, reader) {
+                                            workerCtx.ensureActive()
+                                        }
+                                    }
+                                }
+                                if (rangeResult != null && rangeResult.first) {
+                                    return@scanBundlesConcurrently true to "Scanned $name: ${rangeResult.second} assets"
+                                }
+                            }
+                            LocalAdbBridgeClient.RangeOpenResult.Unsupported -> {
+                                rangeSupported.set(false)
+                            }
+                            is LocalAdbBridgeClient.RangeOpenResult.Unavailable -> Unit
+                        }
+                    }
+
+                    workerCtx.ensureActive()
+                    val bundleDir = Files.createTempDirectory(workDir.value.toPath(), "b_").toFile()
                     try {
                         val target = File(bundleDir, "__data")
-                        val remotePath = "$GAME_SHARED_PATH/$name/$hash/__data"
-                        val workerCtx = currentCoroutineContext()
                         val copied = client.readFileToLocal(remotePath, target) { workerCtx.ensureActive() }
                         if (!copied) {
                             false to "Failed to read $name"
@@ -371,7 +405,7 @@ internal class LocalAdbGameFileAccess(
             }
             Triple(success, scanned, failed)
         } finally {
-            runCatching { workDir.deleteRecursively() }
+            if (workDir.isInitialized()) runCatching { workDir.value.deleteRecursively() }
         }
     } ?: Triple(false, 0, 0)
 

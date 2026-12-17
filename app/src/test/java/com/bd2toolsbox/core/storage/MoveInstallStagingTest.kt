@@ -203,4 +203,31 @@ class MoveInstallStagingTest {
         assertEquals(3L, snap.files.getValue("b/hash/__data").size)
         assertEquals(BoundStagingTree.snapshot(root.toPath()).dirs, snap.dirs)
     }
+
+    @Test fun parallelStagingOfThreeOrMoreTargetsPreservesOrderAndIntegrity() {
+        val shared = temp.newFolder("shared")
+        val names = listOf("alpha", "beta", "gamma", "delta", "epsilon")
+        val targets = names.mapIndexed { idx, name ->
+            data(shared, name, "payload-$idx-$name")
+            JournalMoveFacts.target(
+                shared,
+                name,
+                "$name/hash/__data",
+                listOf("uri:$name"),
+                listOf(LedgerRecord("uri:$name", name, "fam:$name", name, "HD", false, 10L + idx))
+            )
+        }
+        MoveInstallStaging(temp.newFolder("staging"), JvmTestStagingIdentity).prepare(shared, targets).use { prepared ->
+            assertEquals(names, prepared.targets.map { it.bundleName })
+            assertNull(prepared.verifyUnchanged())
+            for ((idx, name) in names.withIndex()) {
+                assertEquals("payload-$idx-$name", File(prepared.sourceDir, "$name/hash/__data").readText())
+                assertNull(prepared.verifyTarget(name))
+            }
+            assertTrue(prepared.cleanupSources().isEmpty())
+            for (name in names) {
+                assertFalse(File(shared, "$name/hash/__data").exists())
+            }
+        }
+    }
 }

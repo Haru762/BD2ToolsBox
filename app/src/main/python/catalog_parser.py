@@ -143,6 +143,72 @@ class Catalog:
     _catalog_content = None
 
 
+def parse_bundles_fast(content):
+    """快速抽取 catalog 里的 bundle 表：{bundle_name: {bundle_name, bundle_hash, bundle_size, download_key}}。
+
+    与完整构造 `Catalog(content)` 相比：跳过非 bundle 条目的 40 万个 dict 分配、
+    34 万个 bucket 依赖列表分配以及 34 万条无关 key 解码，仅解码 ~2,000 条
+    AssetBundleProvider 对应的 extra 与 primary_key，构建耗时从数秒降至 ~50-100ms。
+    """
+    if not content:
+        return {}
+    provider_ids = content.get('m_ProviderIds', [])
+    if BUNDLE_PROVIDER not in provider_ids:
+        return {}
+    bundle_provider_index = provider_ids.index(BUNDLE_PROVIDER)
+
+    entry = base64.b64decode(content['m_EntryDataString'])
+    if len(entry) < 4:
+        return {}
+    count = read_int32(entry, 0)
+    bundle_rows = []
+    needed_pks = set()
+    pos = 4
+    unpack_entry = struct.Struct('<7i').unpack_from
+    for _ in range(count):
+        _internal_id, provider, _dep, _dhash, data_index, primary_key, _rtype = unpack_entry(entry, pos)
+        pos += 28
+        if provider == bundle_provider_index and data_index >= 0:
+            bundle_rows.append((data_index, primary_key))
+            if primary_key >= 0:
+                needed_pks.add(primary_key)
+
+    if not bundle_rows:
+        return {}
+
+    bucket = base64.b64decode(content['m_BucketDataString'])
+    num_buckets = read_int32(bucket, 0) if len(bucket) >= 4 else 0
+    pk_key_offsets = {}
+    pos = 4
+    unpack_bucket_head = struct.Struct('<2i').unpack_from
+    for b in range(num_buckets):
+        key_off, dep_count = unpack_bucket_head(bucket, pos)
+        pos += 8 + 4 * dep_count
+        if b in needed_pks:
+            pk_key_offsets[b] = key_off
+
+    key_bytes = base64.b64decode(content['m_KeyDataString'])
+    extra_bytes = base64.b64decode(content['m_ExtraDataString'])
+
+    bundles_by_name = {}
+    for data_index, primary_key in bundle_rows:
+        info = read_serialized_object(extra_bytes, data_index)
+        if not isinstance(info, dict):
+            continue
+        bundle_name = info.get('m_BundleName')
+        if not bundle_name or bundle_name in bundles_by_name:
+            continue
+        key_off = pk_key_offsets.get(primary_key)
+        download_key = str(read_serialized_object(key_bytes, key_off)) if key_off is not None else ''
+        bundles_by_name[bundle_name] = {
+            'bundle_name': bundle_name,
+            'bundle_hash': info.get('m_Hash'),
+            'bundle_size': info.get('m_BundleSize'),
+            'download_key': download_key,
+        }
+    return bundles_by_name
+
+
 # ---- file_id 映射（character_scraper 用） --------------------------------
 
 # 兼容别名：local_bundle_indexer 等旧调用方仍引旧名（P1-5 重写时一并收编）

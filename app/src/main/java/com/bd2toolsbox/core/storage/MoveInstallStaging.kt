@@ -10,6 +10,9 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.Collections
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 
 /** One move owns only its selected bundle/hash/__data copies, never Download/Shared. */
 class MoveInstallStaging internal constructor(
@@ -65,7 +68,7 @@ class MoveInstallStaging internal constructor(
         try {
             val expected = LinkedHashMap<String, FileFact>()
             val expectedDirs = LinkedHashSet<String>()
-            for ((index, target) in frozen.withIndex()) {
+            fun copyOne(index: Int, target: JournalTarget): Pair<String, FileFact> {
                 val relative = paths[index]
                 val source = checkedSource(sharedReal, relative, target.dataBytes)
                 // Legacy restores have no journal digest to compare with the copied bytes.
@@ -79,8 +82,31 @@ class MoveInstallStaging internal constructor(
                 if (fact.size != target.dataBytes || fact.sha256 != expectedSha) {
                     throw IOException("源文件已改变，拒绝提交：$relative")
                 }
+                return relative to fact
+            }
+            val copiedResults: List<Pair<String, FileFact>> = if (frozen.size >= 3) {
+                val pool = Executors.newFixedThreadPool(minOf(4, frozen.size))
+                try {
+                    val futures = frozen.mapIndexed { index, target ->
+                        pool.submit(Callable { copyOne(index, target) })
+                    }
+                    futures.map { f ->
+                        try {
+                            f.get()
+                        } catch (e: ExecutionException) {
+                            throw e.cause ?: e
+                        }
+                    }
+                } finally {
+                    pool.shutdownNow()
+                }
+            } else {
+                frozen.mapIndexed { index, target -> copyOne(index, target) }
+            }
+            for ((index, pair) in copiedResults.withIndex()) {
+                val (relative, fact) = pair
                 expected[relative] = fact
-                expectedDirs.add(target.bundleName)
+                expectedDirs.add(frozen[index].bundleName)
                 expectedDirs.add(relative.substringBeforeLast('/'))
             }
             if (!lease.stillOwned()) throw IOException("暂存目录身份与冻结目标不一致")

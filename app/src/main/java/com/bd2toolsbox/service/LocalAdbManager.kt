@@ -112,10 +112,14 @@ object LocalAdbManager {
     /** 后台静默探测已有常驻桥接进程（应用冷启动或 onResume 时调用，零阻塞）。 */
     fun probeExistingBridgeAsync(context: Context, onAttached: (() -> Unit)? = null) {
         if (!isSupportedApi()) return
-        controller.initialize(context.applicationContext)
+        val app = context.applicationContext
+        controller.initialize(app)
         bgScope.launch {
             val attached = controller.tryAttachExistingBridge()
-            if (attached) onAttached?.invoke()
+            if (attached) {
+                LocalAdbPairService.stop(app)
+                onAttached?.invoke()
+            }
         }
     }
 
@@ -129,6 +133,7 @@ object LocalAdbManager {
         controller.initialize(app)
         bgScope.launch {
             if (controller.tryAttachExistingBridge()) {
+                LocalAdbPairService.stop(app)
                 onConnected?.invoke()
                 return@launch
             }
@@ -141,7 +146,10 @@ object LocalAdbManager {
             val prev = lastAutoReconnectMs.get()
             if (now - prev < 4_000L || !lastAutoReconnectMs.compareAndSet(prev, now)) return@launch
             val (ok, _) = controller.connectAndStartBridge()
-            if (ok) onConnected?.invoke()
+            if (ok) {
+                LocalAdbPairService.stop(app)
+                onConnected?.invoke()
+            }
         }
     }
 
@@ -168,13 +176,19 @@ object LocalAdbManager {
     }
 
     suspend fun pairManually(context: Context, host: String?, port: Int, code: String): Pair<Boolean, String> {
-        controller.initialize(context.applicationContext)
-        return controller.pairAndConnect(host, port, code)
+        val app = context.applicationContext
+        controller.initialize(app)
+        val result = controller.pairAndConnect(host, port, code)
+        if (result.first) LocalAdbPairService.stop(app)
+        return result
     }
 
     suspend fun connectNow(context: Context, explicitHost: String? = null, explicitPort: Int? = null): Pair<Boolean, String> {
-        controller.initialize(context.applicationContext)
-        return controller.connectAndStartBridge(explicitHost = explicitHost, explicitPort = explicitPort)
+        val app = context.applicationContext
+        controller.initialize(app)
+        val result = controller.connectAndStartBridge(explicitHost = explicitHost, explicitPort = explicitPort)
+        if (result.first) LocalAdbPairService.stop(app)
+        return result
     }
 
     suspend fun disconnect(context: Context) {

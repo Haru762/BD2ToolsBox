@@ -1,6 +1,11 @@
 package com.bd2toolsbox.core.fileaccess.localadb
 
+import android.app.NotificationManager
+import android.content.Context
 import com.bd2toolsbox.service.LocalAdbPairService
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -59,5 +64,18 @@ class LocalAdbDiscoveryAndPairingHelpersTest {
         assertNull(LocalAdbPairService.parseManualPortAndCode("70000 123456"))
         assertNull(LocalAdbPairService.parseManualPortAndCode("37281 12345"))
         assertNull(LocalAdbPairService.parseManualPortAndCode("37281 1234567"))
+    }
+
+    @Test
+    fun clearOngoingNotificationsCancelsBothForegroundAndInputIds() {
+        val nm = mockk<NotificationManager>(relaxed = true)
+        val appCtx = mockk<Context>(relaxed = true)
+        every { appCtx.applicationContext } returns appCtx
+        every { appCtx.getSystemService(NotificationManager::class.java) } returns nm
+
+        LocalAdbPairService.clearOngoingNotifications(appCtx)
+
+        verify(exactly = 1) { nm.cancel(4031) }
+        verify(exactly = 1) { nm.cancel(4033) }
     }
 }

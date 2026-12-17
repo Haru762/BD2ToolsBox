@@ -86,12 +86,112 @@ def _scan_bundle_file(file_path):
         return _scan_bundle_source(stream, path=os.path.dirname(file_path))
 
 
+class _RemoteRangeFile(io.RawIOBase):
+    """基于远端按区间读取回调的可 seek 只读流（内置跨 seek 头部+滑动窗口缓存），
+    配合 metadata_only_scan 实现无线调试零拷落盘扫描，避免 EndianBinaryReader.Length
+    反复 seek(0, 2) 冲刷 BufferedReader 造成重复拉取。"""
+
+    _WINDOW_BYTES = 256 * 1024
+
+    def __init__(self, range_reader, file_size: int):
+        super().__init__()
+        self._reader = range_reader
+        self._size = int(file_size)
+        self._pos = 0
+        self._head_data = None
+        self._win_offset = -1
+        self._win_data = b""
+        self.name = "__data"
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        if whence == io.SEEK_SET:
+            target = offset
+        elif whence == io.SEEK_CUR:
+            target = self._pos + offset
+        elif whence == io.SEEK_END:
+            target = self._size + offset
+        else:
+            raise ValueError(f"invalid whence: {whence}")
+        if target < 0:
+            raise ValueError("negative seek")
+        self._pos = min(target, self._size)
+        return self._pos
+
+    def tell(self):
+        return self._pos
+
+    def _serve_from_window(self, win_start: int, win_data: bytes, n: int):
+        if not win_data:
+            return None
+        win_end = win_start + len(win_data)
+        if win_start <= self._pos < win_end:
+            rel = self._pos - win_start
+            return win_data[rel : rel + n]
+        return None
+
+    def readinto(self, b):
+        remaining = self._size - self._pos
+        if remaining <= 0:
+            return 0
+        n = min(len(b), remaining)
+        data = None
+        if self._head_data is not None:
+            data = self._serve_from_window(0, self._head_data, n)
+        if data is None and self._win_offset >= 0:
+            data = self._serve_from_window(self._win_offset, self._win_data, n)
+        if data is None:
+            fetch_off = self._pos
+            fetch_len = min(max(n, self._WINDOW_BYTES), self._size - fetch_off)
+            chunk = self._reader.readRange(fetch_off, fetch_len)
+            if chunk is None:
+                raise OSError(f"Remote range read failed at offset={fetch_off} len={fetch_len}")
+            fetched = bytes(chunk)
+            if not fetched:
+                return 0
+            if fetch_off == 0 and self._head_data is None:
+                self._head_data = fetched
+            else:
+                self._win_offset = fetch_off
+                self._win_data = fetched
+            data = fetched[:n]
+        count = min(len(data), len(b))
+        memoryview(b)[:count] = data[:count]
+        self._pos += count
+        return count
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            size = self._size - self._pos
+        if size <= 0 or self._pos >= self._size:
+            return b""
+        target = min(size, self._size - self._pos)
+        out = bytearray(target)
+        mv = memoryview(out)
+        filled = 0
+        while filled < target:
+            n = self.readinto(mv[filled:])
+            if not n:
+                break
+            filled += n
+        return bytes(mv[:filled])
+
+
 def _scan_bundle_source(source, **load_options):
     """解开一个 bundle，返回其中全部资产名（小写、去重、排序）。
 
-    只遍历 SCAN_TYPES 里的对象类型，名字用快速读取。
+    只遍历 SCAN_TYPES 里的对象类型，名字用快速读取；启用 metadata_only_scan
+    跳过 .resS/.resource 像素流块的读盘与解压。
     """
-    env = _ensure_unitypy().load(source, **load_options)
+    unitypy = _ensure_unitypy()
+    from UnityPy.files.BundleFile import metadata_only_scan
+    with metadata_only_scan(True):
+        env = unitypy.load(source, **load_options)
     try:
         names = set()
         for obj in env.objects:
@@ -281,13 +381,31 @@ def scan_single_bundle(bundle_name, bundle_hash, temp_data_path, progress_callba
     Kotlin 持有 fd，直到这里返回。失败也记进状态（error 字段），
     但同一 bundle 的临时文件重试可覆盖这条记录。
     """
+    return _record_bundle_scan(
+        bundle_name,
+        bundle_hash,
+        lambda: _scan_bundle_file(temp_data_path),
+        progress_callback,
+    )
+
+
+def scan_single_bundle_ranges(bundle_name, bundle_hash, file_size, range_reader, progress_callback=None):
+    """Step 2 零拷远端变体：直接从按区间拉取的流扫描元数据块，无需整包落盘。"""
+    def _scan():
+        with _RemoteRangeFile(range_reader, file_size) as stream:
+            return _scan_bundle_source(stream)
+
+    return _record_bundle_scan(bundle_name, bundle_hash, _scan, progress_callback)
+
+
+def _record_bundle_scan(bundle_name, bundle_hash, scan_fn, progress_callback=None):
     with _scan_state_lock:
         state = _scan_state
     if state is None:
         return False, 0, "No scan in progress. Call check_scan_needed first."
 
     try:
-        assets = _scan_bundle_file(temp_data_path)
+        assets = scan_fn()
     except Exception as e:
         info = {"hash": bundle_hash, "assets": [], "error": str(e)}
         result = False, 0, str(e)

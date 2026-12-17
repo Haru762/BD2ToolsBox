@@ -42,6 +42,8 @@ import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 import com.bd2toolsbox.ui.viewmodel.MainViewModel.*
@@ -285,10 +287,39 @@ internal fun MainViewModel.renameOutdatedHashDir(
 internal fun MainViewModel.privateConversionSharedDir(context: Context = appContext) : File =
     File(context.getExternalFilesDir(null) ?: context.filesDir, "staged_shared")
 
-internal fun MainViewModel.saveFileToPrivateShared(context: Context, source: File, relativeDestPath: String) : Boolean = try {
+/** 与 [privateConversionSharedDir] 位于同一分区的临时重打包目录，便于零拷贝原子移入暂存。 */
+internal fun MainViewModel.repackedTempFile(context: Context, relativePath: String) : File =
+    File(privateConversionSharedDir(context).parentFile ?: context.cacheDir, "repacked_tmp/$relativePath")
+
+internal fun MainViewModel.saveFileToPrivateShared(
+    context: Context,
+    source: File,
+    relativeDestPath: String,
+    moveSource: Boolean = false,
+) : Boolean = try {
     val destination = File(privateConversionSharedDir(context), relativeDestPath)
-    AtomicFileWriter(canOverwriteInPlace = { false }).write(destination) { output ->
-        source.inputStream().use { it.copyTo(output, FILE_COPY_BUFFER_BYTES) }
+    destination.parentFile?.mkdirs()
+    var moved = false
+    if (moveSource && source.isFile) {
+        moved = runCatching {
+            Files.move(
+                source.toPath(),
+                destination.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+            true
+        }.getOrElse {
+            runCatching {
+                Files.move(source.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                true
+            }.getOrDefault(false)
+        }
+    }
+    if (!moved) {
+        AtomicFileWriter(canOverwriteInPlace = { false }).write(destination) { output ->
+            source.inputStream().use { it.copyTo(output, FILE_COPY_BUFFER_BYTES) }
+        }
     }
     true
 } catch (e: Exception) {
@@ -297,11 +328,12 @@ internal fun MainViewModel.saveFileToPrivateShared(context: Context, source: Fil
 }
 
 internal fun MainViewModel.stageConversionOutput(context: Context, source: File, relativePath: String) {
-    if (!saveFileToPrivateShared(context, source, relativePath)) {
-        throw IOException("无法写入应用暂存目录，请检查手机剩余存储空间")
-    }
-    if (!ShizukuManager.isAvailable() && saveFileToDownloads(context, source, relativePath, "Shared") == null) {
+    val needsDownloadsExport = !ShizukuManager.isAvailable()
+    if (needsDownloadsExport && saveFileToDownloads(context, source, relativePath, "Shared") == null) {
         throw IOException("无法写入系统 Download/Shared 目录，请检查存储空间或权限")
+    }
+    if (!saveFileToPrivateShared(context, source, relativePath, moveSource = true)) {
+        throw IOException("无法写入应用暂存目录，请检查手机剩余存储空间")
     }
 }
 

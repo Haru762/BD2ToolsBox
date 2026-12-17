@@ -10,10 +10,12 @@ import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.io.PrintStream
+import java.io.RandomAccessFile
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -165,16 +167,24 @@ object LocalAdbBridgeMain {
                 socket.soTimeout = 120_000
                 val input = DataInputStream(BufferedInputStream(socket.getInputStream(), LocalAdbBridgeProtocol.STREAM_BUFFER_BYTES))
                 val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), LocalAdbBridgeProtocol.STREAM_BUFFER_BYTES))
-                val req = LocalAdbBridgeProtocol.readRequest(input)
-                if (!LocalAdbBridgeProtocol.constantTimeTokenEquals(token, req.token)) {
-                    LocalAdbBridgeProtocol.writeResponse(
-                        output,
-                        LocalAdbBridgeProtocol.STATUS_AUTH_FAILED,
-                        "unauthorized".toByteArray(Charsets.UTF_8),
-                    )
-                    return
+                // 支持同一条回环 TCP 连接复用多次请求（短连接客户端发完关闭即优雅 EOF 退出）
+                while (running.get() && !socket.isClosed) {
+                    val req = try {
+                        LocalAdbBridgeProtocol.readRequest(input)
+                    } catch (_: EOFException) {
+                        break
+                    }
+                    if (!LocalAdbBridgeProtocol.constantTimeTokenEquals(token, req.token)) {
+                        LocalAdbBridgeProtocol.writeResponse(
+                            output,
+                            LocalAdbBridgeProtocol.STATUS_AUTH_FAILED,
+                            "unauthorized".toByteArray(Charsets.UTF_8),
+                        )
+                        return
+                    }
+                    val keepAlive = dispatch(req, output)
+                    if (!keepAlive) break
                 }
-                dispatch(req, output)
             } catch (_: Exception) {
                 // Connection closed or malformed request.
             } finally {
@@ -182,7 +192,7 @@ object LocalAdbBridgeMain {
             }
         }
 
-        private fun dispatch(req: LocalAdbBridgeProtocol.Request, output: DataOutputStream) {
+        private fun dispatch(req: LocalAdbBridgeProtocol.Request, output: DataOutputStream): Boolean {
             try {
                 when (req.opCode) {
                     LocalAdbBridgeProtocol.OP_PING -> {
@@ -218,7 +228,7 @@ object LocalAdbBridgeMain {
                         val dest = args.getOrNull(0)
                         if (!LocalAdbBridgePolicy.isAllowedPath(dest, extraAllowedRoots)) {
                             writeError(output, "path_not_allowed")
-                            return
+                            return true
                         }
                         val ok = ops.canWriteTarget(dest!!)
                         LocalAdbBridgeProtocol.writeResponse(output, LocalAdbBridgeProtocol.STATUS_OK, byteArrayOf(if (ok) 1 else 0))
@@ -232,7 +242,7 @@ object LocalAdbBridgeMain {
                             !LocalAdbBridgePolicy.isAllowedPath(dst, extraAllowedRoots)
                         ) {
                             writeError(output, "path_not_allowed")
-                            return
+                            return true
                         }
                         val ok = ops.copyFile(src!!, dst!!)
                         LocalAdbBridgeProtocol.writeResponse(output, LocalAdbBridgeProtocol.STATUS_OK, byteArrayOf(if (ok) 1 else 0))
@@ -246,7 +256,7 @@ object LocalAdbBridgeMain {
                             !LocalAdbBridgePolicy.isAllowedPath(dst, extraAllowedRoots)
                         ) {
                             writeError(output, "path_not_allowed")
-                            return
+                            return true
                         }
                         val ok = ops.copyDirectory(src!!, dst!!)
                         LocalAdbBridgeProtocol.writeResponse(output, LocalAdbBridgeProtocol.STATUS_OK, byteArrayOf(if (ok) 1 else 0))
@@ -259,7 +269,7 @@ object LocalAdbBridgeMain {
                         val limit = args.getOrNull(2)?.toIntOrNull() ?: 500
                         if (!LocalAdbBridgePolicy.isAllowedPath(dir, extraAllowedRoots)) {
                             writeError(output, "path_not_allowed")
-                            return
+                            return true
                         }
                         val json = ops.listBundleDirectoryPaged(dir!!, offset, limit)
                         LocalAdbBridgeProtocol.writeResponse(
@@ -274,7 +284,7 @@ object LocalAdbBridgeMain {
                         val dir = args.getOrNull(0)
                         if (!LocalAdbBridgePolicy.isAllowedPath(dir, extraAllowedRoots)) {
                             writeError(output, "path_not_allowed")
-                            return
+                            return true
                         }
                         val names = if (args.size > 1) args.subList(1, args.size).toTypedArray() else emptyArray()
                         val json = ops.statBundles(dir!!, names)
@@ -290,12 +300,12 @@ object LocalAdbBridgeMain {
                         val path = args.getOrNull(0)
                         if (!LocalAdbBridgePolicy.isAllowedPath(path, extraAllowedRoots)) {
                             writeError(output, "path_not_allowed")
-                            return
+                            return true
                         }
                         val file = File(path!!)
                         if (!file.isFile || !file.canRead()) {
                             writeError(output, "file_unavailable")
-                            return
+                            return true
                         }
                         val size = file.length()
                         output.writeByte(LocalAdbBridgeProtocol.STATUS_OK.toInt())
@@ -314,12 +324,59 @@ object LocalAdbBridgeMain {
                         output.flush()
                     }
 
+                    LocalAdbBridgeProtocol.OP_READ_FILE_RANGE -> {
+                        val args = LocalAdbBridgeProtocol.decodeStrings(req.payload)
+                        val path = args.getOrNull(0)
+                        val offset = args.getOrNull(1)?.toLongOrNull()
+                        val length = args.getOrNull(2)?.toIntOrNull()
+                        if (!LocalAdbBridgePolicy.isAllowedPath(path, extraAllowedRoots)) {
+                            writeError(output, "path_not_allowed")
+                            return true
+                        }
+                        if (offset == null || offset < 0L || length == null ||
+                            length !in 0..LocalAdbBridgeProtocol.MAX_RANGE_READ_BYTES
+                        ) {
+                            writeError(output, "invalid_range")
+                            return true
+                        }
+                        val file = File(path!!)
+                        if (!file.isFile || !file.canRead()) {
+                            writeError(output, "file_unavailable")
+                            return true
+                        }
+                        RandomAccessFile(file, "r").use { raf ->
+                            val fileSize = raf.length()
+                            val toRead = if (offset >= fileSize) 0 else minOf(length.toLong(), fileSize - offset).toInt()
+                            val buf = ByteArray(toRead)
+                            var filled = 0
+                            if (toRead > 0) {
+                                raf.seek(offset)
+                                while (filled < toRead) {
+                                    val n = raf.read(buf, filled, toRead - filled)
+                                    if (n < 0) break
+                                    filled += n
+                                }
+                            }
+                            val baos = ByteArrayOutputStream(12 + filled)
+                            val dos = DataOutputStream(baos)
+                            dos.writeLong(fileSize)
+                            dos.writeInt(filled)
+                            if (filled > 0) dos.write(buf, 0, filled)
+                            dos.flush()
+                            LocalAdbBridgeProtocol.writeResponse(
+                                output,
+                                LocalAdbBridgeProtocol.STATUS_OK,
+                                baos.toByteArray(),
+                            )
+                        }
+                    }
+
                     LocalAdbBridgeProtocol.OP_IS_PACKAGE_RUNNING -> {
                         val args = LocalAdbBridgeProtocol.decodeStrings(req.payload)
                         val pkg = args.getOrNull(0)
                         if (!LocalAdbBridgePolicy.isValidPackageName(pkg)) {
                             writeError(output, "invalid_package")
-                            return
+                            return true
                         }
                         val runningPkg = ops.isPackageRunning(pkg!!)
                         LocalAdbBridgeProtocol.writeResponse(
@@ -334,7 +391,7 @@ object LocalAdbBridgeMain {
                         val pkg = args.getOrNull(0)
                         if (!LocalAdbBridgePolicy.isAllowedForceStopPackage(pkg)) {
                             writeError(output, "package_not_allowed")
-                            return
+                            return true
                         }
                         val stopped = ops.forceStopPackage(pkg!!)
                         LocalAdbBridgeProtocol.writeResponse(
@@ -347,12 +404,15 @@ object LocalAdbBridgeMain {
                     LocalAdbBridgeProtocol.OP_SHUTDOWN -> {
                         LocalAdbBridgeProtocol.writeResponse(output, LocalAdbBridgeProtocol.STATUS_OK, byteArrayOf(1))
                         stop()
+                        return false
                     }
 
                     else -> writeError(output, "unknown_op_${req.opCode}")
                 }
+                return true
             } catch (e: Exception) {
                 writeError(output, "${e.javaClass.simpleName}: ${e.message ?: "error"}")
+                return true
             }
         }
 

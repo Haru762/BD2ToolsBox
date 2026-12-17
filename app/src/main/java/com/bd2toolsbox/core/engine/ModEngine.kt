@@ -26,6 +26,11 @@ import org.json.JSONObject
  * Python 解释器由 [com.bd2toolsbox.core.python.PythonRuntime.ensureStarted] 按使用懒启动、
  * 全进程一次；本引擎不负责启动，只在解释器就绪后取模块调用。
  */
+/** 远端按区间只读回调，供无线调试零拷贝元数据扫描桥接至 Python。 */
+fun interface BundleRangeReader {
+    fun readRange(offset: Long, length: Int): ByteArray?
+}
+
 interface ModEngine {
 
     // ---------------------------------------------------------------- 下载与转换
@@ -102,6 +107,14 @@ interface ModEngine {
     fun scanSingleBundle(
         bundleName: String, bundleHash: String, tempDataPath: String, onProgress: (String) -> Unit,
     ): Triple<Boolean, Int, String>
+
+    fun scanSingleBundleRanges(
+        bundleName: String,
+        bundleHash: String,
+        fileSize: Long,
+        rangeReader: BundleRangeReader,
+        onProgress: (String) -> Unit,
+    ): Triple<Boolean, Int, String> = Triple(false, 0, "Range scan unsupported")
 
     fun checkpointScan(outputDir: String): Pair<Boolean, String>
 

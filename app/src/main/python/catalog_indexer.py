@@ -21,7 +21,7 @@ import os
 import re
 from pathlib import Path
 
-from catalog_parser import Catalog, read_int32
+from catalog_parser import Catalog, parse_bundles_fast, read_int32
 
 # bundle_meta 缓存的结构版本号；布局变了就 bump，老缓存自动作废重建
 BUNDLE_META_SCHEMA_VERSION = 1
@@ -33,8 +33,7 @@ BUNDLE_HINTS_SCHEMA_VERSION = 1
 def build_bundle_meta(catalog_content):
     """catalog → {bundle 名: [原版字节数, 内容哈希]}。"""
     meta = {}
-    catalog = Catalog(catalog_content)
-    for info in catalog.bundles.values():
+    for info in parse_bundles_fast(catalog_content).values():
         name = info.get('bundle_name')
         size = info.get('bundle_size')
         bhash = info.get('bundle_hash')
@@ -190,8 +189,7 @@ def build_bundle_hints(catalog_content):
     该过场包同时收了别的角色素材，文件名给的角色号仍然是对的。
     """
     hints = {}
-    catalog = Catalog(catalog_content)
-    for info in catalog.bundles.values():
+    for info in parse_bundles_fast(catalog_content).values():
         name = info.get('bundle_name')
         match = _CUTSCENE_IN_DOWNLOAD_KEY.match(info.get('download_key') or '')
         if name and match:
