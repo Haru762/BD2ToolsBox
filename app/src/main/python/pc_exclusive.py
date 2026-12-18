@@ -605,6 +605,32 @@ def apply_pc_exclusive_bundle(original_bundle_path, output_path, progress_callba
         report(f"处理 PC 独占资源包异常: {err}")
         return False, err
     finally:
+        _close_unity_env(env)
         if env is not None:
             del env
         gc.collect()
+
+
+def _close_unity_env(env):
+    """显式关闭 UnityPy 大包溢出临时文件，避免 GC 时产生 ResourceWarning 或延迟释放 fd。"""
+    if env is None:
+        return
+    seen = set()
+    candidates = []
+    top_file = getattr(env, "file", None)
+    if top_file is not None:
+        candidates.append(top_file)
+    files_map = getattr(env, "files", None)
+    if isinstance(files_map, dict):
+        candidates.extend(files_map.values())
+    for item in candidates:
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        spill = getattr(item, "_spill_file", None)
+        if spill is not None:
+            try:
+                spill.close()
+            except Exception:
+                pass
+            item._spill_file = None

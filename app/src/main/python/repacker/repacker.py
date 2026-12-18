@@ -1031,6 +1031,7 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
                 raise
             except BaseException as cb_exc:
                 raise _CallbackCancelled() from cb_exc
+    env = None
     try:
         working_dir = modded_assets_folder
         report(f"Using mod directory: {working_dir}")
@@ -1497,3 +1498,30 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
         error_message = traceback.format_exc()
         report(f"Error processing bundle: {error_message}")
         return False, error_message
+    finally:
+        _close_repack_env(env)
+
+
+def _close_repack_env(env):
+    """显式关闭 UnityPy 大包溢出临时文件，避免残留 fd 或 ResourceWarning。"""
+    if env is None:
+        return
+    seen = set()
+    candidates = []
+    top_file = getattr(env, "file", None)
+    if top_file is not None:
+        candidates.append(top_file)
+    files_map = getattr(env, "files", None)
+    if isinstance(files_map, dict):
+        candidates.extend(files_map.values())
+    for item in candidates:
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        spill = getattr(item, "_spill_file", None)
+        if spill is not None:
+            try:
+                spill.close()
+            except Exception:
+                pass
+            item._spill_file = None

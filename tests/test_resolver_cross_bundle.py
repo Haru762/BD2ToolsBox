@@ -229,6 +229,28 @@ class LocalPackTitleCatalogFanoutTest(unittest.TestCase):
         self.assertIn(result["targetHash"], bundle_names)
         self.assertEqual("pack5_title1.png", result["resolvedTargets"][0]["resolvedAssetKey"])
 
+    def test_cutscene_spine_mod_with_extra_textures_subdir_resolves_to_cutscene_bundle(self):
+        local = {
+            "assetToBundles": {
+                "cutscene_char060706.skel": ["bundle_cutscene_rafina"],
+                "cutscene_char060706.atlas": ["bundle_cutscene_rafina"],
+                "cutscene_char060706.png": ["bundle_cutscene_rafina"],
+            },
+            "catalogAssetToBundle": {},
+        }
+        result = resolver.resolve_mod_folder(
+            [
+                "cutscene_char060706.atlas",
+                "cutscene_char060706.json",
+                "cutscene_char060706.png",
+                "textures/char060706_back1 new.png",
+            ],
+            local,
+        )
+        self.assertEqual("KNOWN", result["resolutionState"])
+        self.assertEqual("bundle_cutscene_rafina", result["targetHash"])
+        self.assertEqual(["char060706_back1 new.png"], result["unresolvedFiles"])
+
 
 if __name__ == "__main__":
     unittest.main()

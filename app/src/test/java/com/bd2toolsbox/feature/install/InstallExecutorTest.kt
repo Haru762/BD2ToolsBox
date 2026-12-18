@@ -157,6 +157,40 @@ class InstallExecutorTest {
         assertFalse(connected)
     }
 
+    @Test fun parallelPreflightHandlesLargeBatchAndSkipsOnlyUnwritableTargets() = runTest {
+        val names = (1..12).map { "bundle-${it.toString().padStart(2, '0')}" }
+        val unwritable = setOf("bundle-03", "bundle-08", "bundle-12")
+        val targets = names.map { target(it) }
+        val checked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val preflightAccess = object : GameFileAccess by access, TargetWritePreflight {
+            override suspend fun canWriteGameBundleTarget(bundleName: String, hashDir: String?): Boolean {
+                assertTrue(connected)
+                assertEquals("hash", hashDir)
+                checked.add(bundleName)
+                return bundleName !in unwritable
+            }
+        }
+        val result = InstallExecutor(repository, preflightAccess).move(
+            OperationId("task-parallel"), shared, staging, targets, emptySet(),
+        )
+
+        assertEquals(names.toSet(), checked)
+        assertTrue(result.submission.message, result.submission.completedSuccessfully)
+        assertTrue(result.submission.filesReplaced)
+        assertFalse(result.submission.requiresReconciliation)
+        assertTrue(result.submission.message.contains("3 个游戏内尚未缓存的资源已自动跳过"))
+        for (name in names) {
+            if (name in unwritable) {
+                assertFalse(File(game, name).exists())
+                assertTrue(File(shared, "$name/hash/__data").isFile)
+            } else {
+                assertEquals("new $name", File(game, "$name/hash/__data").readText())
+                assertFalse(File(shared, "$name/hash/__data").exists())
+            }
+        }
+        assertFalse(connected)
+    }
+
     @Test fun ledgerFailureAfterCopyIsNotReportedAsSuccessfulInstall() = runTest {
         val selected = target("selected")
         // 故障在文件边界产生：复制完成前占用账本的文件名，不替换仓储/提交算法。

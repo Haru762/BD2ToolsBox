@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.bd2toolsbox.MainActivity
 import com.bd2toolsbox.core.i18n.I18n
+import com.bd2toolsbox.core.log.AppLog
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
 import com.bd2toolsbox.data.repository.ConvertedSubmitResult
@@ -448,6 +449,7 @@ class InstallService : Service() {
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "提交执行失败", e)
+                AppLog.e(TAG, "提交执行失败", e, traceId = request.id)
                 MoveCommitResult(request.id, null, emptyList(), e.message ?: e.javaClass.simpleName)
             }
             if (activeRun === pending) {

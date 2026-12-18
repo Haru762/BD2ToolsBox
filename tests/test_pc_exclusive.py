@@ -664,6 +664,24 @@ class PcExclusiveEngineTest(unittest.TestCase):
                 self.assertEqual(b"bundle", f.read())
             env.file.save.assert_called_once()
 
+    def test_apply_pc_exclusive_bundle_closes_unity_spill_file_in_finally(self):
+        spill = tempfile.TemporaryFile()
+        env = SimpleNamespace(
+            objects=[],
+            file=SimpleNamespace(_spill_file=spill),
+            files={},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            original = os.path.join(tmp, "original.bundle")
+            output = os.path.join(tmp, "out", "__data")
+            with open(original, "wb") as f:
+                f.write(b"original")
+            with mock.patch.object(pc_exclusive.UnityPy, "load", return_value=env):
+                ok, summary = pc_exclusive.apply_pc_exclusive_bundle(original, output)
+            self.assertTrue(ok)
+            self.assertEqual("NOOP", summary)
+            self.assertTrue(spill.closed)
+
 
 if __name__ == "__main__":
     unittest.main()

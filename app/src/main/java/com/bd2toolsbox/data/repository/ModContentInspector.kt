@@ -365,3 +365,20 @@ internal fun buildModfileResolverFileNames(
     return if (hasSpecialIllustTexture) assetFileNames
     else assetFileNames + modfileStems.map { "$it.png" }
 }
+
+/**
+ * Combine top-level mod asset files with files under `textures/` for a directory mod that has
+ * both `.modfile` and a `textures/` subdirectory (e.g. Spine cutscene mods carrying extra
+ * background PNGs in `textures/`, as well as `.modfile` + `textures/` wallpaper/affection mods).
+ */
+internal fun buildFolderModfileAssetNames(
+    ownFileNames: List<String>,
+    texturesDirName: String,
+    textureFileNames: List<String>,
+    isModAsset: (String) -> Boolean,
+    isNonAssetAuxiliary: (String) -> Boolean,
+): List<String> {
+    val topAssets = ownFileNames.filter { isModAsset(it) && !isNonAssetAuxiliary(it) }
+    val texAssets = textureFileNames.map { "$texturesDirName/$it" }
+    return topAssets + texAssets
+}

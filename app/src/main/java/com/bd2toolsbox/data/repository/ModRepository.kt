@@ -332,8 +332,15 @@ class ModRepository(
                 val texFiles = texChildren.filter { !it.isDirectory && !shouldIgnoreModEntry(it.name) && isModAssetFile(it.name) }
                 if (texFiles.isNotEmpty()) {
                     val texNames = texFiles.map { it.name }
-                    val existingFileId = texNames.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
-                    val combinedNames = buildModfileResolverFileNames(texNames, modfileStems, existingFileId)
+                    val combinedAssets = buildFolderModfileAssetNames(
+                        ownFileNames = ownFileNames,
+                        texturesDirName = texturesDir.name,
+                        textureFileNames = texNames,
+                        isModAsset = ::isModAssetFile,
+                        isNonAssetAuxiliary = ::isNonAssetPluginAuxiliaryFile,
+                    )
+                    val existingFileId = combinedAssets.firstNotNullOfOrNull { characterRepository.extractFileId(it) }
+                    val combinedNames = buildModfileResolverFileNames(combinedAssets, modfileStems, existingFileId)
                     found.add(
                         DiscoveredMod(
                             uri = DocumentsContract.buildDocumentUriUsingTree(treeRootUri, docId),
@@ -343,7 +350,8 @@ class ModRepository(
                             fileNames = ownFileNames + texNames.map { "${texturesDir.name}/$it" },
                             sourceSignature = sourceSignature(files + texFiles),
                             hasModfile = true,
-                            resolverFileNames = combinedNames
+                            resolverFileNames = combinedNames,
+                            hasPcPluginDll = hasDllInTree
                         )
                     )
                     return
