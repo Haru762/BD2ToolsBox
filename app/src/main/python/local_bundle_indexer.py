@@ -188,6 +188,8 @@ def _scan_bundle_source(source, **load_options):
     只遍历 SCAN_TYPES 里的对象类型，名字用快速读取；启用 metadata_only_scan
     跳过 .resS/.resource 像素流块的读盘与解压。
     """
+    from mod_diagnostics import ensure_python_tempdir
+    ensure_python_tempdir()
     unitypy = _ensure_unitypy()
     from UnityPy.files.BundleFile import metadata_only_scan
     with metadata_only_scan(True):

@@ -37,6 +37,7 @@ from PIL import Image
 
 from .astc_runtime import AstcRuntime, astc_thread_limit
 from .json_to_skel import json_to_skel, transcode_skel_bytes
+from mod_diagnostics import ensure_python_tempdir
 from resolver import SPECIAL_ILLUST_ADDRESS_TO_ASSET, asset_name_candidates
 from utils.atlas_operations import (
     _shift_bounds, atlas_page_indices, page_header_lines, page_pma, parse_atlas_file,
@@ -850,6 +851,7 @@ def _replace_text_assets(items, asset_map, report, edited):
             objects = _asset_objects(asset_map, target_name, "TextAsset")
             if is_json:
                 converted = {}
+                ensure_python_tempdir()
                 with tempfile.TemporaryDirectory(prefix='bd2-skel-') as tmp:
                     temp_path = os.path.join(tmp, 'converted.skel')
                     for obj in objects:
@@ -1035,6 +1037,9 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
     try:
         working_dir = modded_assets_folder
         report(f"Using mod directory: {working_dir}")
+
+        out_dir = os.path.dirname(os.path.abspath(output_path))
+        ensure_python_tempdir(out_dir)
 
         report("Loading original game file...")
         env = UnityPy.load(original_bundle_path)
@@ -1463,6 +1468,7 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
         report("Saving modified game file...")
         output_path = os.path.abspath(output_path)
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        ensure_python_tempdir(os.path.dirname(output_path))
         # 先写 .part 临时文件并自校验，通过后才 os.replace 原子覆盖到最终路径：
         # 直接覆盖写中途被杀会留半个 __data，游戏加载即闪退。
         part_path = None

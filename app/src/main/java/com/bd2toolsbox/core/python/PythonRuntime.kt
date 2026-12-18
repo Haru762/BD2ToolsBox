@@ -88,6 +88,8 @@ def _bd2_apply_hotfix(overlay_dir, hotfix_root, force_purge_loaded):
             }
         ).ensureStarted { context.applicationInfo.nativeLibraryDir }
 
+        val appContext = context.applicationContext ?: context
+        runCatching { File(appContext.cacheDir, "chaquopy/tmp").mkdirs() }
         applyActiveHotfix(context, forceReload = false)
     }
 
@@ -99,6 +101,7 @@ def _bd2_apply_hotfix(overlay_dir, hotfix_root, force_purge_loaded):
     fun applyActiveHotfix(context: Context, forceReload: Boolean = true) {
         if (!Python.isStarted()) return
         val appContext = context.applicationContext ?: context
+        runCatching { File(appContext.cacheDir, "chaquopy/tmp").mkdirs() }
         val filesDir = appContext.filesDir ?: return
         val versionCode = currentVersionCode(appContext)
         if (versionCode <= 0L) return

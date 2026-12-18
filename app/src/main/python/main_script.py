@@ -19,7 +19,25 @@ import sys
 import threading
 from pathlib import Path
 
-sys.path.append(os.path.join(os.path.dirname(__file__), "vendor"))
+def _ensure_vendor_on_sys_path(module_file):
+    import importlib.util
+    if importlib.util.find_spec("UnityPy") is not None:
+        return
+    candidates = [os.path.dirname(os.path.abspath(module_file))]
+    for entry in list(sys.path):
+        if isinstance(entry, str) and entry and entry not in candidates:
+            candidates.append(entry)
+    for base in candidates:
+        vendor = os.path.join(base, "vendor")
+        if vendor in sys.path:
+            continue
+        if os.path.isdir(vendor) or base.replace("\\", "/").rstrip("/").endswith("AssetFinder/app"):
+            sys.path.append(vendor)
+            if importlib.util.find_spec("UnityPy") is not None:
+                return
+
+
+_ensure_vendor_on_sys_path(__file__)
 
 import UnityPy
 
@@ -633,10 +651,13 @@ def restore_bundle(original_bundle_path, output_path, progress_callback=None):
     """
     try:
         import UnityPy
+        out_dir = os.path.dirname(os.path.abspath(output_path))
+        mod_diagnostics.ensure_python_tempdir(out_dir)
         if progress_callback:
             progress_callback("正在读取官方原版...")
         env = UnityPy.load(original_bundle_path)
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)
+        mod_diagnostics.ensure_python_tempdir(out_dir)
         if progress_callback:
             progress_callback("正在转换为游戏缓存格式...")
         with open(output_path, "wb") as f:
@@ -871,6 +892,7 @@ def validate_bundle(bundle_path: str):
             if not ok:
                 return False, reason
             stream.seek(0)
+            mod_diagnostics.ensure_python_tempdir()
             env = UnityPy.load(stream)
             phase = "对象表解析"
             object_count = len(env.objects)

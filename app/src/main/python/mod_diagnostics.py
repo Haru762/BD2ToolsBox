@@ -9,6 +9,8 @@
 import json
 import os
 import re
+import tempfile
+import threading
 import time
 from PIL import Image
 
@@ -18,6 +20,46 @@ from utils.spine_binary import _Cursor
 _BYTE_OFFSET_RE = re.compile(r"at byte (\d+)", re.IGNORECASE)
 _MAX_FILES_LISTED = 80
 _MAX_OBJECTS_LISTED = 80
+_TEMPDIR_LOCK = threading.Lock()
+
+
+def ensure_python_tempdir(fallback_dir=None):
+    """确保 Python tempfile 使用的临时目录在磁盘上真实存在且可写。
+
+    Android / ROM 后台缓存清理或用户手动清缓存会删除 Chaquopy 启动时创建的
+    `<cacheDir>/chaquopy/tmp` 空目录；已保活进程内的 `tempfile.tempdir` 仍缓存
+    旧路径且不会自动重建，导致 UnityPy 读写溢出/压缩临时文件时持续抛出
+    FileNotFoundError。每次进入 UnityPy 读写或 tempfile 调用前先自愈目录。
+    """
+    with _TEMPDIR_LOCK:
+        candidates = []
+        cached = tempfile.tempdir
+        if cached:
+            candidates.append(cached)
+        env_tmp = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP")
+        if env_tmp and env_tmp not in candidates:
+            candidates.append(env_tmp)
+        if fallback_dir:
+            try:
+                fb = os.path.join(os.path.abspath(fallback_dir), ".bd2_tmp")
+                if fb not in candidates:
+                    candidates.append(fb)
+            except Exception:
+                pass
+
+        for cand in candidates:
+            try:
+                os.makedirs(cand, exist_ok=True)
+                if os.path.isdir(cand) and os.access(cand, os.W_OK | os.X_OK):
+                    tempfile.tempdir = cand
+                    return cand
+            except OSError:
+                continue
+
+        tempfile.tempdir = None
+        resolved = tempfile.gettempdir()
+        os.makedirs(resolved, exist_ok=True)
+        return resolved
 
 
 def classify_magic_bytes(head):
@@ -291,6 +333,7 @@ def inspect_unity_bundle_anatomy(bundle_path):
             "bundleFile=%s size=%dB magic=%s headHex=%s"
             % (os.path.basename(bundle_path), fsize, classify_magic_bytes(head[:16]), head[:24].hex())
         )
+        ensure_python_tempdir()
         import UnityPy
         env = UnityPy.load(bundle_path)
         objs = list(env.objects)

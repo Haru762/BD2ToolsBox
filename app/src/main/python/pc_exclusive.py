@@ -27,6 +27,7 @@ UnityPy.config.FALLBACK_UNITY_VERSION = "2022.3.22f1"
 
 from catalog_parser import Catalog
 import catalog_indexer
+from mod_diagnostics import ensure_python_tempdir
 from repacker.repacker import _validate_unityfs_header, _try_remove
 from utils.spine_binary import (
     animation_name_spans, animation_record_spans, find_skel_after_slots_offset,
@@ -560,6 +561,9 @@ def apply_pc_exclusive_bundle(original_bundle_path, output_path, progress_callba
         if not os.path.isfile(original_bundle_path):
             return False, f"原版 bundle 文件不存在: {original_bundle_path}"
 
+        out_dir = os.path.dirname(os.path.abspath(output_path))
+        ensure_python_tempdir(out_dir)
+
         report("正在解析原版资源包...")
         env = UnityPy.load(original_bundle_path)
 
@@ -572,7 +576,8 @@ def apply_pc_exclusive_bundle(original_bundle_path, output_path, progress_callba
             report("该资源包无需转换，已跳过")
             return True, "NOOP"
 
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)
+        ensure_python_tempdir(out_dir)
         part_path = output_path + ".part"
         report("正在重打包为游戏缓存格式...")
         try:

@@ -14,11 +14,30 @@ import gc
 import os
 import sys
 
+from mod_diagnostics import ensure_python_tempdir
 from utils.atlas_operations import atlas_page_indices
 
-# 加载 vendored UnityPy
-vendor_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor")
-sys.path.insert(0, vendor_path)
+# 加载 vendored UnityPy（兼容热补丁 overlay 目录与 Chaquopy AssetFinder 虚拟根）
+def _ensure_vendor_on_sys_path(module_file):
+    import importlib.util
+    if importlib.util.find_spec("UnityPy") is not None:
+        return os.path.join(os.path.dirname(os.path.abspath(module_file)), "vendor")
+    candidates = [os.path.dirname(os.path.abspath(module_file))]
+    for entry in list(sys.path):
+        if isinstance(entry, str) and entry and entry not in candidates:
+            candidates.append(entry)
+    for base in candidates:
+        vendor = os.path.join(base, "vendor")
+        if vendor in sys.path:
+            continue
+        if os.path.isdir(vendor) or base.replace("\\", "/").rstrip("/").endswith("AssetFinder/app"):
+            sys.path.insert(0, vendor)
+            if importlib.util.find_spec("UnityPy") is not None:
+                return vendor
+    return os.path.join(os.path.dirname(os.path.abspath(module_file)), "vendor")
+
+
+vendor_path = _ensure_vendor_on_sys_path(__file__)
 
 # 解码失败要点名：ASTC 解码发生在 vendored UnityPy 内部，那里拿不到当前
 # 资源名与 UI 进度回调，只能靠遍历时记在这两个模块级变量里。
@@ -271,6 +290,7 @@ def unpack_bundle(bundle_path, output_dir, progress_callback=print, fast=False):
         return False, f"Bundle file not found at '{bundle_path}'"
 
     os.makedirs(output_dir, exist_ok=True)
+    ensure_python_tempdir(output_dir)
     progress_callback(f"Output directory '{output_dir}' is ready.")
 
     TypeTreeHelper.read_typetree_boost = False
