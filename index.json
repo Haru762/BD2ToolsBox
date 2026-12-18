@@ -1,4 +1,25 @@
 {
   "schemaVersion": 1,
-  "patches": []
+  "patches": [
+    {
+      "targetVersionCode": 48,
+      "revision": 1,
+      "name": "BD2-ToolsBox-pypatch-vc48-r1.zip",
+      "url": "patches/BD2-ToolsBox-pypatch-vc48-r1.zip",
+      "size": 64637,
+      "sha256": "922020306d7487344b2aefebb469c29b27d0dc49b67f7eeb4003bd11f01f1b9d",
+      "note": "修复系统清缓存导致转换/重打包临时目录丢失报错",
+      "updatedAt": "2026-12-18T19:05:27Z"
+    },
+    {
+      "targetVersionCode": 52,
+      "revision": 1,
+      "name": "BD2-ToolsBox-pypatch-vc52-r1.zip",
+      "url": "patches/BD2-ToolsBox-pypatch-vc52-r1.zip",
+      "size": 66454,
+      "sha256": "854fa3240e539b668fc851bdf9d07e3d01a8b69cb7f6d8409d6474cf34447a51",
+      "note": "修复系统清缓存导致转换/重打包临时目录丢失报错",
+      "updatedAt": "2026-12-18T19:05:25Z"
+    }
+  ]
 }
