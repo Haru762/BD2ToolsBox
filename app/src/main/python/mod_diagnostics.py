@@ -21,6 +21,38 @@ _BYTE_OFFSET_RE = re.compile(r"at byte (\d+)", re.IGNORECASE)
 _MAX_FILES_LISTED = 80
 _MAX_OBJECTS_LISTED = 80
 _TEMPDIR_LOCK = threading.Lock()
+_FAST_LZ4_LOCK = threading.Lock()
+_FAST_LZ4_INSTALLED = False
+
+
+def enable_fast_lz4_packer():
+    """将 UnityPy 默认的 LZ4HC-9 块压缩切换为标准快速 LZ4。
+
+    UnityFS 的 LZ4 / LZ4HC 解压端使用同一套 LZ4 block 格式，标准模式与
+    LZ4HC-9 在游戏客户端加载表现完全一致，但大包重打包压缩耗时可降低约 3 倍。
+    """
+    global _FAST_LZ4_INSTALLED
+    if _FAST_LZ4_INSTALLED:
+        return True
+    with _FAST_LZ4_LOCK:
+        if _FAST_LZ4_INSTALLED:
+            return True
+        try:
+            import lz4.block
+            from UnityPy.enums import CompressionFlags
+            from UnityPy.helpers import CompressionHelper
+
+            def _fast_compress_lz4(data):
+                return lz4.block.compress(data, mode="default", store_size=False)
+
+            _fast_compress_lz4._bd2_fast_lz4 = True
+            CompressionHelper.compress_lz4 = _fast_compress_lz4
+            CompressionHelper.COMPRESSION_MAP[CompressionFlags.LZ4] = _fast_compress_lz4
+            CompressionHelper.COMPRESSION_MAP[CompressionFlags.LZ4HC] = _fast_compress_lz4
+            _FAST_LZ4_INSTALLED = True
+            return True
+        except Exception:
+            return False
 
 
 def ensure_python_tempdir(fallback_dir=None):

@@ -658,6 +658,7 @@ def restore_bundle(original_bundle_path, output_path, progress_callback=None):
         env = UnityPy.load(original_bundle_path)
         os.makedirs(out_dir, exist_ok=True)
         mod_diagnostics.ensure_python_tempdir(out_dir)
+        mod_diagnostics.enable_fast_lz4_packer()
         if progress_callback:
             progress_callback("正在转换为游戏缓存格式...")
         with open(output_path, "wb") as f:

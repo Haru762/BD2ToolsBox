@@ -186,6 +186,42 @@ print('HOT_OK')
         out2 = subprocess.check_output([sys.executable, "-c", probe_hot], text=True)
         self.assertIn("HOT_OK", out2)
 
+    def test_enable_fast_lz4_packer_switches_compression_helper_idempotently(self):
+        from UnityPy.enums import CompressionFlags
+        from UnityPy.helpers import CompressionHelper
+
+        self.assertTrue(mod_diagnostics.enable_fast_lz4_packer())
+        self.assertTrue(mod_diagnostics.enable_fast_lz4_packer())
+        self.assertTrue(getattr(CompressionHelper.compress_lz4, "_bd2_fast_lz4", False))
+        self.assertIs(CompressionHelper.compress_lz4, CompressionHelper.COMPRESSION_MAP[CompressionFlags.LZ4])
+        self.assertIs(CompressionHelper.compress_lz4, CompressionHelper.COMPRESSION_MAP[CompressionFlags.LZ4HC])
+
+        payload = b"BD2-FAST-LZ4-TEST-" * 2048
+        compressed = CompressionHelper.compress_lz4(payload)
+        decompressed = CompressionHelper.decompress_lz4(compressed, len(payload))
+        self.assertEqual(payload, decompressed)
+
+    def test_pc_exclusive_skips_gc_for_small_bundle_and_runs_for_large(self):
+        small_src = os.path.join(self._work, "small.bundle")
+        Path(small_src).write_bytes(b"x" * 1024)
+        out_path = os.path.join(self._work, "out", "__data")
+        fake_env = mock.MagicMock(objects=[], files={}, file=None)
+
+        with mock.patch.object(pc_exclusive.UnityPy, "load", return_value=fake_env), \
+             mock.patch.object(pc_exclusive.gc, "collect") as gc_mock:
+            ok, msg = pc_exclusive.apply_pc_exclusive_bundle(small_src, out_path)
+            self.assertTrue(ok)
+            self.assertEqual("NOOP", msg)
+            gc_mock.assert_not_called()
+
+        with mock.patch.object(pc_exclusive.UnityPy, "load", return_value=fake_env), \
+             mock.patch.object(pc_exclusive.os.path, "getsize", return_value=12 * 1024 * 1024), \
+             mock.patch.object(pc_exclusive.gc, "collect") as gc_mock:
+            ok2, msg2 = pc_exclusive.apply_pc_exclusive_bundle(small_src, out_path)
+            self.assertTrue(ok2)
+            self.assertEqual("NOOP", msg2)
+            gc_mock.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
