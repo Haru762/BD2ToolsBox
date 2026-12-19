@@ -12,6 +12,16 @@
       "updatedAt": "2026-12-18T19:05:27Z"
     },
     {
+      "targetVersionCode": 48,
+      "revision": 2,
+      "name": "BD2-ToolsBox-pypatch-vc48-r2.zip",
+      "url": "patches/BD2-ToolsBox-pypatch-vc48-r2.zip",
+      "size": 64803,
+      "sha256": "814d4a8305f026a7bbe847ce767a4f28c63a24442fb357a13a355fa3359d46b3",
+      "note": "补齐 illust_dating24_1/2 PC 独占目标并过滤无效站立项（含 r1 临时目录自愈修复）",
+      "updatedAt": "2026-12-19T07:49:27Z"
+    },
+    {
       "targetVersionCode": 52,
       "revision": 1,
       "name": "BD2-ToolsBox-pypatch-vc52-r1.zip",
@@ -20,6 +30,16 @@
       "sha256": "854fa3240e539b668fc851bdf9d07e3d01a8b69cb7f6d8409d6474cf34447a51",
       "note": "修复系统清缓存导致转换/重打包临时目录丢失报错",
       "updatedAt": "2026-12-18T19:05:25Z"
+    },
+    {
+      "targetVersionCode": 52,
+      "revision": 2,
+      "name": "BD2-ToolsBox-pypatch-vc52-r2.zip",
+      "url": "patches/BD2-ToolsBox-pypatch-vc52-r2.zip",
+      "size": 66751,
+      "sha256": "a307f109b2b712c8fc12bd30fcad6fd0f44617d2bd861f65c250d53db4668ac0",
+      "note": "补齐 illust_dating24_1/2 PC 独占目标并过滤无效站立项（含 r1 临时目录自愈修复）",
+      "updatedAt": "2026-12-19T07:49:26Z"
     }
   ]
 }
