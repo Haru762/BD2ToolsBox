@@ -35,6 +35,7 @@ from utils.spine_binary import (
 )
 
 PC_EXCLUSIVE_SCHEMA_VERSION = 1
+PC_EXCLUSIVE_RULES_REVISION = 2
 PC_EXCLUSIVE_CACHE_PREFIX = "pc_exclusive_targets_"
 
 # catalog 地址中不带 _v3 后缀、但 .skel 内部实际含有 _v3 动画的静默骨骼词干种子
@@ -44,11 +45,15 @@ _SILENT_V3_SKEL_SEEDS = (
     ("illust_dating21", "dating"),
     ("illust_dating23_1", "dating"),
     ("illust_dating23_2", "dating"),
+    ("illust_dating24_1", "dating"),
+    ("illust_dating24_2", "dating"),
 )
 
 # 已知虽有同角色过场 _v3、但站立立绘 .skel 自身不含 _v3 动画的词干（避免无意义的下载与 NOOP）
 _KNOWN_NO_V3_SKEL_STEMS = frozenset({
+    "char004292",
     "char065193",
+    "char068092",
 })
 
 _CHAR_ID_RE = re.compile(r"char(\d{6})", re.IGNORECASE)
@@ -174,6 +179,7 @@ def discover_targets_from_catalog(catalog_content):
             has_same_bundle_base = (
                 f"{base_prefix}.{ext}" in lower_set
                 or f"{base_prefix}_v1.{ext}" in lower_set
+                or f"{base_prefix}_v2.{ext}" in lower_set
                 or ("gachapickupgui/" in base_prefix and ext == "png")
             )
             if has_same_bundle_base:
@@ -255,12 +261,26 @@ def load_cached_pc_exclusive_targets(output_dir, quality, version):
     )
     if cached is None:
         return None
+    if cached.get("rulesRevision") != PC_EXCLUSIVE_RULES_REVISION:
+        return None
     items = cached.get("items")
     return items if isinstance(items, list) else None
 
 
 def load_or_build_pc_exclusive_targets(output_dir, quality, version, catalog_content):
-    """带版本化磁盘缓存的 [discover_targets_from_catalog]。"""
+    """带版本化磁盘缓存的 [discover_targets_from_catalog]。
+
+    保持外层 schemaVersion=1 以兼容已发布 APK 的 Kotlin 端 LocalCatalogCacheReader，
+    同时通过 targetsMap.rulesRevision 在热更调整筛选规则后自动淘汰旧缓存。
+    """
+    cached_items = load_cached_pc_exclusive_targets(output_dir, quality, version)
+    if cached_items is not None:
+        return cached_items
+    stale_path = os.path.join(
+        output_dir,
+        catalog_indexer.cache_file_name(PC_EXCLUSIVE_CACHE_PREFIX, quality, version),
+    )
+    _try_remove(stale_path)
     payload = catalog_indexer._load_or_build_cached(
         output_dir,
         quality,
@@ -268,7 +288,10 @@ def load_or_build_pc_exclusive_targets(output_dir, quality, version, catalog_con
         PC_EXCLUSIVE_CACHE_PREFIX,
         "targetsMap",
         PC_EXCLUSIVE_SCHEMA_VERSION,
-        lambda: {"items": discover_targets_from_catalog(catalog_content)},
+        lambda: {
+            "rulesRevision": PC_EXCLUSIVE_RULES_REVISION,
+            "items": discover_targets_from_catalog(catalog_content),
+        },
     )
     items = payload.get("items") if isinstance(payload, dict) else None
     return items if isinstance(items, list) else []

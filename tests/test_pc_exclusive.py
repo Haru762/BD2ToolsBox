@@ -682,6 +682,34 @@ class PcExclusiveEngineTest(unittest.TestCase):
             self.assertEqual("NOOP", summary)
             self.assertTrue(spill.closed)
 
+    def test_rules_revision_invalidates_stale_cache_while_keeping_schema_v1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = os.path.join(tmp, "pc_exclusive_targets_HD_20261218114851.json")
+            # 模拟旧版无 rulesRevision 的缓存文件
+            with open(cache_file, "w", encoding="utf-8") as f:
+                json.dump({"schemaVersion": 1, "targetsMap": {"items": [{"bundleName": "old"}]}}, f)
+
+            self.assertIsNone(pc_exclusive.load_cached_pc_exclusive_targets(tmp, "HD", "20261218114851"))
+
+            fresh_items = [{"bundleName": "00d12b35a39f", "fileId": "illust_dating24_1", "category": "dating"}]
+            with mock.patch.object(pc_exclusive, "discover_targets_from_catalog", return_value=fresh_items):
+                rebuilt = pc_exclusive.load_or_build_pc_exclusive_targets(tmp, "HD", "20261218114851", {})
+
+            self.assertEqual(fresh_items, rebuilt)
+            # 验证磁盘缓存仍保持 schemaVersion=1 兼容 Kotlin 端，且带上最新 rulesRevision
+            with open(cache_file, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            self.assertEqual(1, saved["schemaVersion"])
+            self.assertEqual(pc_exclusive.PC_EXCLUSIVE_RULES_REVISION, saved["targetsMap"]["rulesRevision"])
+            self.assertEqual(fresh_items, pc_exclusive.load_cached_pc_exclusive_targets(tmp, "HD", "20261218114851"))
+
+    def test_silent_seeds_and_known_no_v3_stems_include_dating24_and_exclude_noop_standing(self):
+        seeds = dict(pc_exclusive._SILENT_V3_SKEL_SEEDS)
+        self.assertEqual("dating", seeds.get("illust_dating24_1"))
+        self.assertEqual("dating", seeds.get("illust_dating24_2"))
+        self.assertIn("char004292", pc_exclusive._KNOWN_NO_V3_SKEL_STEMS)
+        self.assertIn("char068092", pc_exclusive._KNOWN_NO_V3_SKEL_STEMS)
+
 
 if __name__ == "__main__":
     unittest.main()
