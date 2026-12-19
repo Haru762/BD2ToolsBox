@@ -22,6 +22,16 @@
       "updatedAt": "2026-12-19T07:49:27Z"
     },
     {
+      "targetVersionCode": 48,
+      "revision": 3,
+      "name": "BD2-ToolsBox-pypatch-vc48-r3.zip",
+      "url": "patches/BD2-ToolsBox-pypatch-vc48-r3.zip",
+      "size": 65716,
+      "sha256": "bc4b44a9affa69074b85c3869b7b1066ec3bdcae60fcbd197e4b39fb734ead53",
+      "note": "切换标准快速 LZ4 压缩并优化小包 GC，显著提升重打包与 PC 独占转换速度",
+      "updatedAt": "2026-12-19T08:28:12Z"
+    },
+    {
       "targetVersionCode": 52,
       "revision": 1,
       "name": "BD2-ToolsBox-pypatch-vc52-r1.zip",
@@ -40,6 +50,16 @@
       "sha256": "a307f109b2b712c8fc12bd30fcad6fd0f44617d2bd861f65c250d53db4668ac0",
       "note": "补齐 illust_dating24_1/2 PC 独占目标并过滤无效站立项（含 r1 临时目录自愈修复）",
       "updatedAt": "2026-12-19T07:49:26Z"
+    },
+    {
+      "targetVersionCode": 52,
+      "revision": 3,
+      "name": "BD2-ToolsBox-pypatch-vc52-r3.zip",
+      "url": "patches/BD2-ToolsBox-pypatch-vc52-r3.zip",
+      "size": 67271,
+      "sha256": "4a860306d7fb92a131181e72b5a0eb868874f42f895274ce049f75dd502728ad",
+      "note": "切换标准快速 LZ4 压缩并优化小包 GC，显著提升重打包与 PC 独占转换速度",
+      "updatedAt": "2026-12-19T08:28:11Z"
     }
   ]
 }
