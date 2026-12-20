@@ -32,6 +32,16 @@
       "updatedAt": "2026-12-19T08:28:12Z"
     },
     {
+      "targetVersionCode": 48,
+      "revision": 4,
+      "name": "BD2-ToolsBox-pypatch-vc48-r4.zip",
+      "url": "patches/BD2-ToolsBox-pypatch-vc48-r4.zip",
+      "size": 67736,
+      "sha256": "94cae67366f87c8369999b20db6b2aeb8ef37776f541fe76f5bd819dd6daed13",
+      "note": "过滤官方资源包中未被原版图集引用的孤儿贴图槽位，修复合图后贴图丢失（含 r1-r3 全部修复与提速）",
+      "updatedAt": "2026-12-20T10:49:10Z"
+    },
+    {
       "targetVersionCode": 52,
       "revision": 1,
       "name": "BD2-ToolsBox-pypatch-vc52-r1.zip",
@@ -60,6 +70,16 @@
       "sha256": "4a860306d7fb92a131181e72b5a0eb868874f42f895274ce049f75dd502728ad",
       "note": "切换标准快速 LZ4 压缩并优化小包 GC，显著提升重打包与 PC 独占转换速度",
       "updatedAt": "2026-12-19T08:28:11Z"
+    },
+    {
+      "targetVersionCode": 52,
+      "revision": 4,
+      "name": "BD2-ToolsBox-pypatch-vc52-r4.zip",
+      "url": "patches/BD2-ToolsBox-pypatch-vc52-r4.zip",
+      "size": 67736,
+      "sha256": "09209afbcb9326def83eb4808a96af446a0e88c204f6f6d5ce81fb44ac1cc234",
+      "note": "过滤官方资源包中未被原版图集引用的孤儿贴图槽位，修复合图后贴图丢失（含 r1-r3 全部修复与提速）",
+      "updatedAt": "2026-12-20T10:49:10Z"
     }
   ]
 }
