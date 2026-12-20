@@ -978,5 +978,56 @@ class AstcParallelTest(unittest.TestCase):
         self.assertEqual(2, self.lib.astcenc_context_alloc.call_count)
 
 
+class OrphanTextureMergeTests(unittest.TestCase):
+    def test_official_atlas_filters_orphan_texture_slots(self):
+        class FakeType:
+            def __init__(self, name):
+                self.name = name
+
+        class FakeTextAsset:
+            def __init__(self, script):
+                self.m_Script = script
+
+        class FakeObj:
+            def __init__(self, type_name, payload=None):
+                self.type = FakeType(type_name)
+                self._payload = payload
+
+            def read(self):
+                return self._payload
+
+        official_atlas = (
+            "cutscene_char004202.png\n"
+            "size:2048,2048\n"
+            "filter:Linear,Linear\n"
+            "A_Body\n"
+            "bounds:0,0,10,10\n\n"
+            "cutscene_char004202_2.png\n"
+            "size:2048,2048\n"
+            "filter:Linear,Linear\n"
+            "A_Head\n"
+            "bounds:0,0,10,10\n\n"
+            "cutscene_char004202_3.png\n"
+            "size:2048,2048\n"
+            "filter:Linear,Linear\n"
+            "A_Hair\n"
+            "bounds:0,0,10,10\n"
+        )
+        asset_map = {
+            "cutscene_char004202": [FakeObj("Texture2D")],
+            "cutscene_char004202_2": [FakeObj("Texture2D")],
+            "cutscene_char004202_3": [FakeObj("Texture2D")],
+            "cutscene_char004202_4": [FakeObj("Texture2D")],  # orphan texture not in .atlas
+            "cutscene_char004202.atlas": [FakeObj("TextAsset", FakeTextAsset(official_atlas))],
+        }
+        pages = repacker._official_atlas_page_stems(
+            asset_map, "cutscene_char004202", "cutscene_char004202"
+        )
+        self.assertEqual(
+            {"cutscene_char004202", "cutscene_char004202_2", "cutscene_char004202_3"},
+            pages,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

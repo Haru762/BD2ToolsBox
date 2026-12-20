@@ -330,6 +330,40 @@ def _normalize_atlas_page_headers(script: str, asset_map=None) -> str:
     return ''.join(lines)
 
 
+def _official_atlas_page_stems(asset_map, stem, target_stem):
+    """Return lower-cased texture stems actually referenced by the original bundle's .atlas."""
+    candidates = []
+    for base in (target_stem, stem):
+        if not base:
+            continue
+        low = base.lower()
+        for suffix in ('.atlas', '.atlas.txt'):
+            key = f'{low}{suffix}'
+            if key not in candidates:
+                candidates.append(key)
+    pages = set()
+    for key in candidates:
+        for obj in asset_map.get(key, ()):
+            if obj.type.name != 'TextAsset':
+                continue
+            try:
+                script = getattr(obj.read(), 'm_Script', None)
+            except Exception:
+                continue
+            if isinstance(script, bytes):
+                text = script.decode('utf-8', errors='replace')
+            elif isinstance(script, str):
+                text = script
+            else:
+                continue
+            lines = text.splitlines()
+            for idx in atlas_page_indices(lines):
+                page_name = _atlas_page_name(lines[idx])
+                if page_name:
+                    pages.add(page_name[:-4] if page_name.endswith('.png') else page_name)
+    return pages
+
+
 def _find_texture_target(asset_map, stem):
     for name in asset_name_candidates(stem):
         for candidate in (name, name + '.png'):
@@ -1096,12 +1130,24 @@ def _repack_bundle_inner(original_bundle_path, modded_assets_folder, output_path
                 if target_stem.endswith('.png'):
                     target_stem = target_stem[:-4]
                 name_pattern = re.compile(rf'^{re.escape(target_stem)}{_PAGE_NUMBER}$')
-                original_pages = len({
+                original_tex_names = {
                     name
                     for key, objects in asset_map.items()
                     for name in (key[:-4] if key.endswith('.png') else key,)
                     if name_pattern.fullmatch(name) and any(o.type.name == 'Texture2D' for o in objects)
-                })
+                }
+                official_atlas_pages = _official_atlas_page_stems(asset_map, stem, target_stem)
+                active_original_pages = original_tex_names & official_atlas_pages
+                if active_original_pages:
+                    orphan_pages = sorted(original_tex_names - active_original_pages)
+                    if orphan_pages:
+                        report(
+                            f"Ignored {len(orphan_pages)} orphan texture(s) not referenced by official atlas "
+                            f"for {stem}: {', '.join(orphan_pages)}"
+                        )
+                    original_pages = len(active_original_pages)
+                else:
+                    original_pages = len(original_tex_names)
                 atlas_path = _atlas_in_dir(mod_dir, stem)
                 mod_png_pattern = re.compile(rf'^{re.escape(stem)}{_PAGE_NUMBER}\.png$', re.IGNORECASE)
                 pre_atlas_names = set()
