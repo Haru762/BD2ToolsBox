@@ -42,6 +42,16 @@
       "updatedAt": "2026-12-20T10:49:10Z"
     },
     {
+      "targetVersionCode": 48,
+      "revision": 5,
+      "name": "BD2-ToolsBox-pypatch-vc48-r5.zip",
+      "url": "patches/BD2-ToolsBox-pypatch-vc48-r5.zip",
+      "size": 80112,
+      "sha256": "740cf5c592d33df55b786fb742e5112b9bc84ed26ab147cad2f38afb892f6a9c",
+      "note": "自动补齐骨骼引用与图集仅差 .png 后缀或大小写的区域别名，修复部分 Mod 互动黑屏（含 r1-r4 全部修复与提速）",
+      "updatedAt": "2026-12-20T18:20:25Z"
+    },
+    {
       "targetVersionCode": 52,
       "revision": 1,
       "name": "BD2-ToolsBox-pypatch-vc52-r1.zip",
@@ -80,6 +90,16 @@
       "sha256": "09209afbcb9326def83eb4808a96af446a0e88c204f6f6d5ce81fb44ac1cc234",
       "note": "过滤官方资源包中未被原版图集引用的孤儿贴图槽位，修复合图后贴图丢失（含 r1-r3 全部修复与提速）",
       "updatedAt": "2026-12-20T10:49:10Z"
+    },
+    {
+      "targetVersionCode": 52,
+      "revision": 5,
+      "name": "BD2-ToolsBox-pypatch-vc52-r5.zip",
+      "url": "patches/BD2-ToolsBox-pypatch-vc52-r5.zip",
+      "size": 81681,
+      "sha256": "616765bfbc7ba77bfb4b6b339aece85de7b3a21942bab4407406de268006ddce",
+      "note": "自动补齐骨骼引用与图集仅差 .png 后缀或大小写的区域别名，修复部分 Mod 互动黑屏（含 r1-r4 全部修复与提速）",
+      "updatedAt": "2026-12-20T18:20:25Z"
     }
   ]
 }
