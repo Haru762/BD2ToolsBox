@@ -1028,6 +1028,32 @@ class OrphanTextureMergeTests(unittest.TestCase):
             pages,
         )
 
+    def test_ensure_atlas_region_aliases_adds_png_suffix_and_case_aliases(self):
+        atlas = (
+            "illust_dating23_2.png\n"
+            "size:2800,2800\n"
+            "filter:Linear,Linear\n"
+            "ID_S_up_body\n"
+            "bounds:2,705,604,537\n"
+            "ZEndins\n"
+            "bounds:1311,356,701,458\n"
+            "offsets:115,77,926,614\n"
+            "rotate:90\n"
+        )
+        logs = []
+        patched = repacker._ensure_atlas_region_aliases(
+            atlas,
+            {"ID_S_up_body", "ZEndins.png", "id_s_up_body"},
+            report=logs.append,
+        )
+        # Page count must remain 1 (no blank lines inserted before ZEndins.png)
+        from utils.atlas_operations import atlas_page_indices
+        self.assertEqual([0], list(atlas_page_indices(patched.splitlines())))
+        self.assertIn("ZEndins.png\nbounds:1311,356,701,458\noffsets:115,77,926,614\nrotate:90\n", patched)
+        self.assertIn("id_s_up_body\nbounds:2,705,604,537\n", patched)
+        self.assertEqual(1, len(logs))
+        self.assertIn("ZEndins.png -> ZEndins", logs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

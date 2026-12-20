@@ -36,7 +36,7 @@ from contextlib import closing
 from PIL import Image
 
 from .astc_runtime import AstcRuntime, astc_thread_limit
-from .json_to_skel import json_to_skel, transcode_skel_bytes
+from .json_to_skel import json_to_skel, skel_referenced_regions, transcode_skel_bytes
 from mod_diagnostics import enable_fast_lz4_packer, ensure_python_tempdir
 from resolver import SPECIAL_ILLUST_ADDRESS_TO_ASSET, asset_name_candidates
 from utils.atlas_operations import (
@@ -328,6 +328,143 @@ def _normalize_atlas_page_headers(script: str, asset_map=None) -> str:
         ending = line[len(line.rstrip('\r\n')):]
         lines[index] = name + ending
     return ''.join(lines)
+
+
+def _collect_skeleton_region_refs(atlas_filepath):
+    """Collect atlas region names referenced by the sibling .skel or .json skeleton."""
+    directory = os.path.dirname(atlas_filepath)
+    if not directory or not os.path.isdir(directory):
+        return set()
+    base = os.path.basename(atlas_filepath)
+    low = base.lower()
+    if low.endswith('.atlas.txt'):
+        stem = low[:-10]
+    elif low.endswith('.atlas'):
+        stem = low[:-6]
+    else:
+        return set()
+    candidates = {name.lower(): os.path.join(directory, name)
+                  for name in os.listdir(directory)
+                  if os.path.isfile(os.path.join(directory, name))}
+    for ext in ('.skel', '.skel.bytes'):
+        skel_path = candidates.get(stem + ext)
+        if skel_path:
+            try:
+                with open(skel_path, 'rb') as f:
+                    return skel_referenced_regions(f.read())
+            except Exception:
+                return set()
+    json_path = candidates.get(stem + '.json')
+    if json_path:
+        try:
+            with open(json_path, 'r', encoding='utf-8-sig') as f:
+                data = json.load(f)
+            refs = set()
+            skins = data.get('skins')
+            skin_list = skins if isinstance(skins, list) else (
+                [{'attachments': v} for v in skins.values()] if isinstance(skins, dict) else ()
+            )
+            for skin in skin_list:
+                if not isinstance(skin, dict):
+                    continue
+                for atts in (skin.get('attachments') or {}).values():
+                    if not isinstance(atts, dict):
+                        continue
+                    for att_name, att in atts.items():
+                        if not isinstance(att, dict):
+                            continue
+                        kind = att.get('type', 'region')
+                        if kind in ('region', 'mesh') and not att.get('sequence'):
+                            ref = att.get('path') or att_name
+                            if isinstance(ref, str) and ref:
+                                refs.add(ref)
+            return refs
+        except Exception:
+            return set()
+    return set()
+
+
+def _normalize_region_key(name):
+    low = name.strip().lower()
+    return low[:-4] if low.endswith('.png') else low
+
+
+def _ensure_atlas_region_aliases(atlas_text, referenced_regions, report=None):
+    """Clone atlas region entries for skeleton refs that only differ by .png suffix or case.
+
+    PC BrownDustX falls back to stripping '.png' when looking up atlas regions, whereas native
+    Android Spine-Unity AtlasAttachmentLoader throws 'Region not found in atlas' and black-screens.
+    """
+    if not atlas_text or not referenced_regions:
+        return atlas_text
+    lines = atlas_text.splitlines(True)
+    if not lines:
+        return atlas_text
+    default_eol = '\r\n' if '\r\n' in atlas_text else '\n'
+    starts = list(atlas_page_indices(lines))
+    if not starts:
+        return atlas_text
+
+    exact_regions = set()
+    norm_regions = {}  # norm_key -> (insert_after_line_idx, attr_lines, canonical_name)
+    for start, end in zip(starts, starts[1:] + [len(lines)]):
+        idx = start + 1
+        while idx < end and ':' in lines[idx]:
+            idx += 1
+        while idx < end:
+            stripped = lines[idx].strip()
+            if not stripped:
+                idx += 1
+                continue
+            region_name = stripped
+            attr_start = idx + 1
+            attr_end = attr_start
+            while attr_end < end and lines[attr_end].strip() and ':' in lines[attr_end]:
+                attr_end += 1
+            exact_regions.add(region_name)
+            norm_key = _normalize_region_key(region_name)
+            if norm_key and norm_key not in norm_regions:
+                attr_lines = []
+                for ln in lines[attr_start:attr_end]:
+                    attr_lines.append(ln if ln.endswith(('\n', '\r')) else ln + default_eol)
+                norm_regions[norm_key] = (attr_end, attr_lines, region_name)
+            idx = attr_end
+
+    missing = sorted(r for r in referenced_regions if r not in exact_regions)
+    if not missing:
+        return atlas_text
+
+    inserts = {}  # line_idx -> list[str]
+    added = []
+    for ref in missing:
+        hit = norm_regions.get(_normalize_region_key(ref))
+        if not hit:
+            continue
+        insert_at, attr_lines, canonical = hit
+        block = [ref + default_eol, *attr_lines]
+        inserts.setdefault(insert_at, []).extend(block)
+        added.append(f"{ref} -> {canonical}")
+
+    if not inserts:
+        return atlas_text
+
+    # Ensure line immediately preceding an insertion ends with a newline.
+    out = []
+    for i, ln in enumerate(lines):
+        if i in inserts:
+            if out and not out[-1].endswith(('\n', '\r')):
+                out[-1] = out[-1] + default_eol
+            out.extend(inserts[i])
+        out.append(ln)
+    if len(lines) in inserts:
+        if out and not out[-1].endswith(('\n', '\r')):
+            out[-1] = out[-1] + default_eol
+        out.extend(inserts[len(lines)])
+
+    if report:
+        preview = ", ".join(added[:5]) + ("..." if len(added) > 5 else "")
+        report(f"Added {len(added)} atlas region alias(es) to match skeleton references: {preview}")
+    return ''.join(out)
 
 
 def _official_atlas_page_stems(asset_map, stem, target_stem):
@@ -923,6 +1060,9 @@ def _replace_text_assets(items, asset_map, report, edited):
                     script = f.read().decode("utf-8", "surrogateescape")
                 if target_name.endswith((".atlas", ".atlas.txt")):
                     script = _normalize_atlas_page_headers(script, asset_map)
+                    refs = _collect_skeleton_region_refs(mod_filepath)
+                    if refs:
+                        script = _ensure_atlas_region_aliases(script, refs, report=report)
                 for obj in objects:
                     _write_text_asset(obj, script)
             succeeded += len(objects)

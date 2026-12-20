@@ -78,6 +78,27 @@ def skel_to_dict(raw: bytes) -> dict:
     return data
 
 
+def skel_referenced_regions(raw: bytes) -> set:
+    """Fast-parse only up to skins (skipping animations) and return referenced atlas region names."""
+    reader = _Reader(raw)
+    try:
+        data = reader.skeleton(read_animations=False)
+    except (IndexError, KeyError) as e:
+        raise ValueError(f"Invalid .skel index at byte {reader.pos}") from e
+    refs = set()
+    for skin in data.get('skins') or ():
+        for atts in (skin.get('attachments') or {}).values():
+            for att_name, att in atts.items():
+                if not isinstance(att, dict):
+                    continue
+                kind = att.get('type', 'region')
+                if kind in ('region', 'mesh') and not att.get('sequence'):
+                    ref = att.get('path') or att_name
+                    if isinstance(ref, str) and ref:
+                        refs.add(ref)
+    return refs
+
+
 def transcode_skel_bytes(raw: bytes, target_version: str, bake_skin=None) -> bytes:
     """Re-encode a binary skeleton in the requested Spine version (optionally baking a named skin into default)."""
     data = skel_to_dict(raw)
@@ -843,7 +864,7 @@ class _Reader(_Cursor):
     def names(self, entries):
         return [self.indexed_name(entries) for _ in range(self.varint())]
 
-    def skeleton(self):
+    def skeleton(self, read_animations=True):
         version = self.version()
         self.is_42 = version.startswith('4.2')
         meta = {'spine': version, '_raw_hash': self.raw[:8]}
@@ -905,6 +926,10 @@ class _Reader(_Cursor):
         # A linked mesh can refer to a skin that appears later in the table.
         for item, index in self.linked_meshes:
             item['skin'] = self.skins[index]['name']
+
+        if not read_animations:
+            return {'skeleton': meta, 'bones': self.bones, 'slots': self.slots, **self.constraints,
+                    'skins': self.skins, 'events': {}, 'animations': {}}
 
         self.events = {}
         for _ in range(self.varint()):
