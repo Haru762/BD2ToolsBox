@@ -39,6 +39,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.core.model.ConvertedOverwritePlan
+import com.bd2toolsbox.core.model.AstcAdvisor
+import com.bd2toolsbox.core.model.AstcRecommendationWarning
 import com.bd2toolsbox.core.model.GameRunningWarning
 import com.bd2toolsbox.core.model.PrepackPlan
 import com.bd2toolsbox.data.model.*
@@ -1123,6 +1125,104 @@ fun GameRunningWarningDialog(
                     ) {
                         Text(
                             tr("仍要继续", "Continue"),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+fun AstcRecommendationDialog(
+    warning: AstcRecommendationWarning?,
+    onEnableAndProceed: () -> Unit,
+    onKeepOffAndProceed: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (warning == null) return
+    val colors = MaterialTheme.colorScheme
+    val ramLabel = AstcAdvisor.formatRamGb(warning.totalRamBytes)
+    GlassAlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            InstallDialogIcon(
+                Icons.Default.Memory,
+                contentDescription = tr("低内存建议", "Low-RAM recommendation"),
+            )
+        },
+        title = { Text(tr("建议开启 ASTC 贴图压缩", "Enable ASTC Compression?")) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    tr(
+                        "检测到当前设备运存较小（约 $ramLabel），且本次包含多张高清贴图。",
+                        "Detected lower device RAM (~$ramLabel) with multiple high-resolution textures in this batch."
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                InstallPanel(
+                    tint = colors.primaryContainer,
+                    contentColor = colors.onPrimaryContainer,
+                ) {
+                    Text(
+                        tr(
+                            "开启 ASTC 压缩可降低显存占用、减少游戏闪退，转换耗时略有增加。后续可在设置中随时更改。",
+                            "ASTC compression lowers VRAM usage and reduces crashes on low-RAM devices, with slightly longer conversion time. You can change this anytime in Settings."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlassPrimaryButton(
+                    onClick = onEnableAndProceed,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        tr("开启并继续", "Enable & Continue"),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassSecondaryButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            tr("取消", "Cancel"),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    GlassSecondaryButton(
+                        onClick = onKeepOffAndProceed,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            tr("暂不开启", "Keep Off"),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,

@@ -29,7 +29,8 @@ data class VariantCacheKeyInput(
     val officialHashDir: String,
     val quality: String,
     val useAstc: Boolean,
-    val mods: List<ModVariantFingerprint>
+    val mods: List<ModVariantFingerprint>,
+    val engineStamp: String = "",
 ) {
     fun cacheId(): String {
         val canonical = buildString {
@@ -38,6 +39,10 @@ data class VariantCacheKeyInput(
             append(officialHashDir.trim()).append('|')
             append(if (quality.equals("SD", ignoreCase = true)) "SD" else "HD").append('|')
             append(if (useAstc) "astc1" else "astc0").append('|')
+            val trimmedStamp = engineStamp.trim()
+            if (trimmedStamp.isNotEmpty()) {
+                append("engine:").append(trimmedStamp).append('|')
+            }
             for (mod in mods) {
                 append(mod.modUri.length).append(':').append(mod.modUri).append(';')
                 append(mod.sourceSignature.length).append(':').append(mod.sourceSignature).append(';')

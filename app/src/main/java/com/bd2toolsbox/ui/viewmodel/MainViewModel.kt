@@ -15,6 +15,7 @@ import com.bd2toolsbox.core.fileaccess.DirectoryCopyEntry
 import com.bd2toolsbox.core.fileaccess.DirectoryCopySource
 import com.bd2toolsbox.core.fileaccess.decideBackupGate
 import com.bd2toolsbox.core.model.ConvertedOverwritePlan
+import com.bd2toolsbox.core.model.AstcRecommendationWarning
 import com.bd2toolsbox.core.model.GameRunningWarning
 import com.bd2toolsbox.core.model.HashRenameResult
 import com.bd2toolsbox.core.model.ModScanProgress
@@ -414,6 +415,11 @@ class MainViewModel @Inject constructor(
     internal val _gameRunningWarning = MutableStateFlow<GameRunningWarning?>(null)
     val gameRunningWarning: StateFlow<GameRunningWarning?> = _gameRunningWarning.asStateFlow()
     internal var pendingGameGuardAction: (() -> Unit)? = null
+
+    /** 低运存设备（< 8 GiB）首次转换含多张高清贴图的普通 PC Mod 时弹出的 ASTC 压缩建议。 */
+    internal val _astcRecommendationWarning = MutableStateFlow<AstcRecommendationWarning?>(null)
+    val astcRecommendationWarning: StateFlow<AstcRecommendationWarning?> = _astcRecommendationWarning.asStateFlow()
+    internal var pendingAstcGuardAction: (() -> Unit)? = null
 
     internal val _showVersionMismatchWarning = MutableStateFlow(false)
     val showVersionMismatchWarning: StateFlow<Boolean> = _showVersionMismatchWarning.asStateFlow()
@@ -976,6 +982,9 @@ class MainViewModel @Inject constructor(
     fun dismissGameRunningWarning() = dismissGameRunningWarningImpl()
     fun proceedDespiteGameRunning() = proceedDespiteGameRunningImpl()
     fun forceStopGameAndProceed(context: Context) = forceStopGameAndProceedImpl(context)
+    fun enableAstcAndProceed() = enableAstcAndProceedImpl()
+    fun keepAstcOffAndProceed() = keepAstcOffAndProceedImpl()
+    fun dismissAstcRecommendation() = dismissAstcRecommendationImpl()
     fun installConvertedBundles(context: Context, mods: List<ModInfo>) = installConvertedBundlesImpl(context, mods)
     private fun doInstallConvertedBundles(context: Context, targets: List<ModInfo>) = bridged_doInstallConvertedBundles(context, targets)
     private fun resolveRealPath(uri: Uri) : String? = resolveRealPathImpl(uri)

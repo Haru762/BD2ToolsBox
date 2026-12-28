@@ -952,6 +952,14 @@ fun AppRoot(
                     onDismiss = { viewModel.dismissGameRunningWarning() }
                 )
 
+                val astcRecommendationWarning by viewModel.astcRecommendationWarning.collectAsStateWithLifecycle()
+                AstcRecommendationDialog(
+                    warning = astcRecommendationWarning,
+                    onEnableAndProceed = { viewModel.enableAstcAndProceed() },
+                    onKeepOffAndProceed = { viewModel.keepAstcOffAndProceed() },
+                    onDismiss = { viewModel.dismissAstcRecommendation() }
+                )
+
                 BundleScanDialog(
                     state = if (showTaskCenter || (bundleScanHidden && bundleScanState is BundleScanState.Scanning)) {
                         BundleScanState.Idle

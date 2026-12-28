@@ -57,6 +57,28 @@ class VariantArtifactCacheTest {
     }
 
     @Test
+    fun cacheInvalidatesWhenEngineOrHotfixRevisionChanges() {
+        val cache = VariantArtifactCache(tempFolder.newFolder("hotfix_stamp_cache"), maxEntries = 4)
+        val src = tempFolder.newFile("bundle_r4.bin")
+        writeValidUnityFs(src, "r4-payload")
+
+        val keyR4 = VariantCacheKeyInput(
+            bundleName = "88f0bfe521a48ea71bdf9515c25009de",
+            officialHashDir = "official_hash",
+            quality = "HD",
+            useAstc = false,
+            mods = listOf(ModVariantFingerprint("content://mods/luvencia_part2", "sig", "")),
+            engineStamp = "vc52:r4",
+        )
+        assertTrue(cache.put(keyR4, src))
+        assertTrue(cache.hasCached(keyR4))
+
+        // 热补丁升级 r4 -> r5 或 APK 升级 vc52 -> vc53 时，旧缓存必须自动 miss
+        assertFalse(cache.hasCached(keyR4.copy(engineStamp = "vc52:r5")))
+        assertFalse(cache.hasCached(keyR4.copy(engineStamp = "vc53:r0")))
+    }
+
+    @Test
     fun cacheEvictsLeastRecentlyUsedEntriesBeyondMaxLimit() {
         val cache = VariantArtifactCache(tempFolder.newFolder("lru_cache"), maxEntries = 2)
         val files = (1..3).map { idx ->

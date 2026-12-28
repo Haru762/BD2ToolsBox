@@ -7,10 +7,12 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.util.Log
 import android.widget.Toast
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.viewModelScope
 import com.bd2toolsbox.core.model.ModScanProgress
 import com.bd2toolsbox.core.model.OperationError
 import com.bd2toolsbox.core.model.OperationErrorKind
+import com.bd2toolsbox.core.python.PythonHotfixManager
 import com.bd2toolsbox.core.storage.LedgerWrite
 import com.bd2toolsbox.core.storage.SafMediaExclusion
 import com.bd2toolsbox.core.storage.ModVariantFingerprint
@@ -72,6 +74,7 @@ internal fun MainViewModel.buildVariantCacheInput(
     mods: List<ModInfo>
 ) : VariantCacheKeyInput? {
     if (mods.isEmpty() || mods.any { it.kind != ModKind.PC_SOURCE }) return null
+    val engineStamp = currentEngineCacheStamp()
     return VariantCacheKeyInput(
         bundleName = bundleName,
         officialHashDir = officialHashDir,
@@ -83,8 +86,23 @@ internal fun MainViewModel.buildVariantCacheInput(
                 sourceSignature = mod.sourceSignature.orEmpty(),
                 bakedSkin = mod.bakedSpineSkin.orEmpty()
             )
-        }
+        },
+        engineStamp = engineStamp,
     )
+}
+
+private fun MainViewModel.currentEngineCacheStamp(): String {
+    val filesDir = runCatching { appContext.filesDir }.getOrNull()
+    val vc = runCatching {
+        val pm = appContext.packageManager ?: return@runCatching 0L
+        val pkg = appContext.packageName?.takeIf { it.isNotBlank() } ?: return@runCatching 0L
+        PackageInfoCompat.getLongVersionCode(pm.getPackageInfo(pkg, 0))
+    }.getOrDefault(0L)
+    if (vc > 0L) {
+        val rev = if (filesDir != null) PythonHotfixManager.activeRevision(filesDir, vc) else 0
+        return "vc$vc:r$rev"
+    }
+    return filesDir?.let { PythonHotfixManager.activeStamp(it) }.orEmpty()
 }
 
 /**

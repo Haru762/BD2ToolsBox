@@ -373,7 +373,7 @@ fun WorkbenchSheet(
                     title = tr("ASTC 贴图压缩", "ASTC Texture Compression"),
                     icon = Icons.Default.GridOn,
                     accent = SettingsAccent.TEAL,
-                    subtitle = tr("减小产物体积", "Reduces repacked bundle size"),
+                    subtitle = tr("减小显存与体积，低内存防闪退", "Reduces VRAM & size on low-RAM devices"),
                     checked = useAstc,
                     onCheckedChange = viewModel::setUseAstc,
                 )

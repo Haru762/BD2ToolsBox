@@ -523,6 +523,7 @@ internal fun MainViewModel.supplementShizukuInitialization() {
 internal fun MainViewModel.setUseAstcImpl(useAstc: Boolean) {
     _useAstc.value = useAstc
     settingsRepository.setUseAstc(useAstc)
+    settingsRepository.setAstcPromptDecided(true)
 }
 
 internal fun MainViewModel.setBackupOriginalsImpl(enabled: Boolean) {

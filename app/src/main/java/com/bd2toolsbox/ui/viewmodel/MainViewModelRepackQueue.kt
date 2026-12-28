@@ -1,16 +1,20 @@
 package com.bd2toolsbox.ui.viewmodel
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.util.Log
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bd2toolsbox.core.python.PythonRuntime
 import com.bd2toolsbox.core.fileaccess.FILE_COPY_BUFFER_BYTES
 import com.bd2toolsbox.core.fileaccess.decideBackupGate
 import com.bd2toolsbox.core.log.AppLog
+import com.bd2toolsbox.core.model.AstcAdvisor
+import com.bd2toolsbox.core.model.AstcRecommendationWarning
 import com.bd2toolsbox.core.model.GameRunningWarning
 import com.bd2toolsbox.core.model.InstalledModRef
 import com.bd2toolsbox.core.model.LocalizedBundleSiblings
@@ -412,9 +416,202 @@ internal fun MainViewModel.startRepackFor(context: Context, mods: List<ModInfo>,
     val initialJobs = buildInstallJobsForSelection(valid)
     if (initialJobs.isEmpty()) return
     runWithGameClosedGuard(context, isRestore = false, bundleCount = initialJobs.size) {
-        processInstallJobs(context, initialJobs, showModal = false, allowLiveAppend = true)
-        toast(context, "已加入后台转换队列（共 ${initialJobs.size} 项），可继续添加")
+        runWithAstcGuard(context, initialJobs) {
+            processInstallJobs(context, initialJobs, showModal = false, allowLiveAppend = true)
+            toast(context, "已加入后台转换队列（共 ${initialJobs.size} 项），可继续添加")
+        }
     }
+}
+
+internal fun MainViewModel.runWithAstcGuard(
+    context: Context,
+    jobs: List<InstallJob>,
+    action: () -> Unit,
+) {
+    if (_useAstc.value || settingsRepository.astcPromptDecided()) {
+        action()
+        return
+    }
+    val pcMods = jobs.asSequence()
+        .flatMap { it.job.modsToInstall.asSequence() }
+        .filter { it.kind == ModKind.PC_SOURCE && !isPcExclusiveModUri(it.uri.toString()) }
+        .distinctBy { it.uri }
+        .toList()
+    if (pcMods.isEmpty()) {
+        action()
+        return
+    }
+    val totalRamBytes = queryDeviceTotalRamBytes(context)
+    if (totalRamBytes <= 0L || totalRamBytes >= AstcAdvisor.LOW_RAM_THRESHOLD_BYTES) {
+        action()
+        return
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+        val highResCount = countHighResModPngs(context, pcMods, limit = AstcAdvisor.MIN_HIGH_RES_TEXTURES)
+        kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+            if (AstcAdvisor.shouldSuggestAstc(
+                    totalRamBytes = totalRamBytes,
+                    useAstcEnabled = _useAstc.value,
+                    userAlreadyDecided = settingsRepository.astcPromptDecided(),
+                    highResTextureCount = highResCount,
+                )
+            ) {
+                pendingAstcGuardAction = action
+                _astcRecommendationWarning.value = AstcRecommendationWarning(
+                    id = System.nanoTime(),
+                    totalRamBytes = totalRamBytes,
+                    highResTextureCount = highResCount,
+                )
+            } else {
+                action()
+            }
+        }
+    }
+}
+
+internal fun MainViewModel.enableAstcAndProceedImpl() {
+    setUseAstcImpl(true)
+    val action = pendingAstcGuardAction
+    pendingAstcGuardAction = null
+    _astcRecommendationWarning.value = null
+    action?.invoke()
+}
+
+internal fun MainViewModel.keepAstcOffAndProceedImpl() {
+    settingsRepository.setAstcPromptDecided(true)
+    val action = pendingAstcGuardAction
+    pendingAstcGuardAction = null
+    _astcRecommendationWarning.value = null
+    action?.invoke()
+}
+
+internal fun MainViewModel.dismissAstcRecommendationImpl() {
+    pendingAstcGuardAction = null
+    _astcRecommendationWarning.value = null
+}
+
+private fun queryDeviceTotalRamBytes(context: Context): Long = runCatching {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return 0L
+    val info = ActivityManager.MemoryInfo()
+    am.getMemoryInfo(info)
+    info.totalMem
+}.getOrDefault(0L)
+
+private fun countHighResModPngs(context: Context, mods: List<ModInfo>, limit: Int): Int {
+    var count = 0
+    val header = ByteArray(24)
+
+    fun readExact24(stream: java.io.InputStream): Boolean {
+        var total = 0
+        while (total < 24) {
+            val n = stream.read(header, total, 24 - total)
+            if (n <= 0) break
+            total += n
+        }
+        return total == 24 && AstcAdvisor.isHighResPng(header, 24)
+    }
+
+    fun scanFileTree(dir: File, depth: Int) {
+        if (count >= limit || depth > 4) return
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            if (count >= limit) return
+            if (child.isDirectory) {
+                scanFileTree(child, depth + 1)
+            } else if (child.isFile && child.name.endsWith(".png", ignoreCase = true)) {
+                val hit = runCatching { child.inputStream().use(::readExact24) }.getOrDefault(false)
+                if (hit) count++
+            }
+        }
+    }
+
+    fun scanDocumentTree(doc: DocumentFile, depth: Int) {
+        if (count >= limit || depth > 4) return
+        val children = runCatching { doc.listFiles() }.getOrNull() ?: return
+        for (child in children) {
+            if (count >= limit) return
+            if (child.isDirectory) {
+                scanDocumentTree(child, depth + 1)
+            } else if (child.isFile && (child.name?.endsWith(".png", ignoreCase = true) == true)) {
+                val hit = runCatching {
+                    context.contentResolver.openInputStream(child.uri)?.use(::readExact24) == true
+                }.getOrDefault(false)
+                if (hit) count++
+            }
+        }
+    }
+
+    fun scanZipStream(stream: java.io.InputStream, variantPrefix: String?) {
+        java.util.zip.ZipInputStream(java.io.BufferedInputStream(stream)).use { zis ->
+            while (count < limit) {
+                val entry = zis.nextEntry ?: break
+                val normName = entry.name.replace('\\', '/').trimStart('/')
+                val inScope = variantPrefix == null ||
+                    normName.equals(variantPrefix, ignoreCase = true) ||
+                    normName.startsWith("$variantPrefix/", ignoreCase = true)
+                if (!entry.isDirectory && inScope && normName.endsWith(".png", ignoreCase = true)) {
+                    if (readExact24(zis)) count++
+                }
+                zis.closeEntry()
+            }
+        }
+    }
+
+    fun resolveSubFile(root: File, relPath: String?): File? {
+        if (relPath.isNullOrEmpty()) return root
+        var cur = root
+        for (seg in relPath.split('/').filter { it.isNotEmpty() }) {
+            val next = cur.listFiles()?.firstOrNull { it.name.equals(seg, ignoreCase = true) } ?: return null
+            cur = next
+        }
+        return cur
+    }
+
+    fun resolveSubDoc(root: DocumentFile, relPath: String?): DocumentFile? {
+        if (relPath.isNullOrEmpty()) return root
+        var cur = root
+        for (seg in relPath.split('/').filter { it.isNotEmpty() }) {
+            val next = runCatching { cur.listFiles() }.getOrNull()
+                ?.firstOrNull { it.name?.equals(seg, ignoreCase = true) == true } ?: return null
+            cur = next
+        }
+        return cur
+    }
+
+    for (mod in mods) {
+        if (count >= limit) break
+        val rawUri = ModVariantUri.baseUri(mod.uri)
+        val variantPrefix = (mod.variantId ?: ModVariantUri.extractVariantId(mod.uri))
+            ?.replace('\\', '/')
+            ?.trim('/')
+            ?.takeIf { it.isNotEmpty() }
+        if (rawUri.scheme == "file") {
+            val f = rawUri.path?.let(::File) ?: continue
+            if (f.isDirectory) {
+                val scoped = resolveSubFile(f, variantPrefix)
+                if (scoped != null && scoped.isDirectory) scanFileTree(scoped, 0)
+            } else if (f.isFile && f.name.endsWith(".zip", ignoreCase = true)) {
+                runCatching { f.inputStream().use { scanZipStream(it, variantPrefix) } }
+            }
+            continue
+        }
+        val rawStr = rawUri.toString().lowercase(java.util.Locale.ROOT)
+        val nameHint = mod.name.lowercase(java.util.Locale.ROOT)
+        if (!mod.isDirectory || nameHint.endsWith(".zip") || rawStr.endsWith(".zip")) {
+            runCatching {
+                context.contentResolver.openInputStream(rawUri)?.use { scanZipStream(it, variantPrefix) }
+            }
+        } else {
+            val doc = runCatching {
+                DocumentFile.fromTreeUri(context, rawUri) ?: DocumentFile.fromSingleUri(context, rawUri)
+            }.getOrNull()
+            val scoped = if (doc != null && doc.isDirectory) resolveSubDoc(doc, variantPrefix) else null
+            if (scoped != null && scoped.isDirectory) {
+                scanDocumentTree(scoped, 0)
+            }
+        }
+    }
+    return count
 }
 
 internal fun MainViewModel.showInstallBatch(jobs: List<InstallJob>, showModal: Boolean = false) {

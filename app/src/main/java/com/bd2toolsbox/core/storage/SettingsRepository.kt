@@ -24,6 +24,7 @@ class SettingsRepository(
 ) {
     companion object {
         const val KEY_USE_ASTC = "use_astc"
+        const val KEY_ASTC_PROMPT_DECIDED = "astc_prompt_decided"
         const val KEY_BACKUP_ORIGINALS = "backup_originals"
         const val KEY_DYNAMIC_COLOR = "dynamic_color"
         const val KEY_SELECTED_QUALITY = "selected_quality"
@@ -75,6 +76,10 @@ class SettingsRepository(
 
     fun useAstc(): Boolean = store.all()[KEY_USE_ASTC] as? Boolean ?: false
     fun setUseAstc(enabled: Boolean): Boolean = store.put(mapOf(KEY_USE_ASTC to enabled))
+
+    fun astcPromptDecided(): Boolean = store.all()[KEY_ASTC_PROMPT_DECIDED] as? Boolean ?: false
+    fun setAstcPromptDecided(decided: Boolean): Boolean =
+        store.put(mapOf(KEY_ASTC_PROMPT_DECIDED to decided))
 
     fun onboardingDone(): Boolean = store.all()[KEY_ONBOARDING_DONE] as? Boolean ?: false
     fun setOnboardingDone(done: Boolean): Boolean = store.put(mapOf(KEY_ONBOARDING_DONE to done))
