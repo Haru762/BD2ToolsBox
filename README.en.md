@@ -24,7 +24,7 @@
 *   **On-Device Repacking**: Reads folders and `.zip` archives directly on Android, handling texture conversion, multi-page atlas merging, and bundle repacking locally.
 *   **Multi-Variant & Live Preview**: Manage multiple variants per costume with cached fast switching, and preview Spine animations or static illustrations before installing.
 *   **Official PC Assets (`_v3`)**: Apply or restore official PC-exclusive cutscenes and assets in one tap via the built-in catalog.
-*   **Rootless Install via Shizuku**: Verifies and atomically installs bundles into the game directory, backs up originals automatically, and restores them anytime.
+*   **Rootless Install**: Built-in Wireless ADB direct access (Android 11+, no Shizuku app needed) plus Shizuku support, with automatic original backups and one-tap restore.
 *   **Wiki & Coupon Redemption**: Built-in GameKee wiki reader (with offline cache and lineup rendering) and one-tap multi-account coupon redemption.
 *   **Bilingual & Updates**: Chinese / English UI switching, colour themes, custom wallpaper, and in-app Stable / Beta updates.
 
@@ -32,14 +32,14 @@
 
 ## Getting Started
 
-1.  **Requirements**: Android 10 (API 29)+, the official *BrownDust 2* app, and [Shizuku](https://shizuku.rikka.app/).
+1.  **Requirements**: Android 10 (API 29)+ and the official *BrownDust 2* app (Android 11+ can use built-in Wireless debugging directly; [Shizuku](https://shizuku.rikka.app/) is supported for Android 10 or Root).
 2.  **Install**: Download the matching APK from [Releases](https://github.com/Haru762/BD2ToolsBox/releases) — **`arm64-v8a`** for phones/tablets, **`x86_64`** for PC Android emulators.
 3.  **Initial Setup**:
-    *   Start and authorize Shizuku following the in-app guide;
+    *   Pair built-in Wireless debugging (or authorize Shizuku) via the in-app guide;
     *   Add your mod folder (a dedicated folder is recommended; nested subfolders and archives are scanned automatically);
-    *   On first use or after a major game update, run **"Build File Index"** in Settings once so story, dating, and newly added costume mods can be recognized.
+    *   On first use or after a major game update, run **"Rebuild Bundle Index"** in Settings once so story, dating, and newly added costume mods can be recognized.
 
-> For detailed Shizuku setup tips, mod folder conventions, and troubleshooting FAQs, visit the **[Project Wiki](https://github.com/Haru762/BD2ToolsBox/wiki/Home-(EN))**.
+> For Wireless debugging / Shizuku setup tips, mod folder conventions, and troubleshooting FAQs, visit the **[Project Wiki](https://github.com/Haru762/BD2ToolsBox/wiki/Home-(EN))**.
 
 ---
 
