@@ -865,6 +865,71 @@ class PcExclusiveInstallWiringTest {
         val noCloud = missingPlan.copy(includeCensorCloud = false, skipModdedBundles = false)
         assertEquals(listOf("b_stand"), noCloud.missingInGameTargets.map { it.bundleName })
         assertEquals(listOf("b_conflict"), noCloud.effectiveTargets.map { it.bundleName })
+
+        // 已生效（isInstalled=true）的项仍属于 effectiveTargets，但从 pendingTargets、缓存复用数与预计下载体积中自动排除
+        val installedStanding = tStanding.copy(isInstalled = true)
+        val incrementalPlan = readyDefault.copy(
+            targets = listOf(installedStanding, tConflict, tCloud),
+            activeInstalledBundles = setOf("b_stand"),
+        )
+        assertEquals(listOf("b_stand", "b_cloud"), incrementalPlan.effectiveTargets.map { it.bundleName })
+        assertEquals(listOf("b_cloud"), incrementalPlan.pendingTargets.map { it.bundleName })
+        assertEquals(0, incrementalPlan.locallyCachedCount)
+        assertEquals(500L, incrementalPlan.estimatedDownloadBytes)
+
+        val allActivePlan = readyDefault.copy(
+            targets = listOf(installedStanding, tConflict, tCloud.copy(isInstalled = true)),
+            activeInstalledBundles = setOf("b_stand", "b_cloud"),
+        )
+        assertTrue(allActivePlan.pendingTargets.isEmpty())
+        assertEquals(0, allActivePlan.locallyCachedCount)
+        assertEquals(0L, allActivePlan.estimatedDownloadBytes)
+    }
+
+    @Test
+    fun incrementalInstallSkipsActiveBundlesAndReappliesGameResetOrNewlyAddedBundles() = runTest(dispatcher) {
+        mockkStatic(PythonRuntime::class)
+        every { PythonRuntime.ensureStarted(context) } just Runs
+        mockkObject(InstallService.Companion)
+        every { InstallService.start(context, any()) } returns false
+        every { ShizukuManager.isAvailable() } returns false
+        every { access.isAvailable() } returns true
+
+        val activeTarget = PcExclusiveTarget("b_active", "h1", 100L, PcExclusiveCategory.STANDING, "char000101", "a.skel.bytes")
+        val resetByGameTarget = PcExclusiveTarget("b_reset", "h2", 200L, PcExclusiveCategory.CUTSCENE, "char000201", "b_v3.asset")
+        val newCatalogTarget = PcExclusiveTarget("b_new", "h3", 300L, PcExclusiveCategory.GACHA, "gacha", "g_v3.png")
+        val allTargets = listOf(activeTarget, resetByGameTarget, newCatalogTarget)
+        every { engine.listPcExclusiveTargets(any(), "HD", true, any()) } returns
+            (true to PcExclusiveCatalogResult("v2", false, allTargets))
+
+        // 账本里曾记录过 b_active 和 b_reset
+        assertEquals(
+            LedgerWrite.Written,
+            repo.putAll(
+                listOf(
+                    InstalledModRecord(pcExclusiveUriFor("b_active"), "PC A", pcExclusiveUriFor("b_active"), "b_active", "HD", true, 1L),
+                    InstalledModRecord(pcExclusiveUriFor("b_reset"), "PC B", pcExclusiveUriFor("b_reset"), "b_reset", "HD", true, 1L),
+                )
+            ),
+        )
+        // 游戏目录实际状态：b_active 仍为修改态（42L != 100L），b_reset 被游戏更新重置回原版（200L == 200L），b_new 为原版未装（300L == 300L）
+        coEvery { ShizukuManager.statGameBundles(allTargets.map { it.bundleName }) } returns mapOf(
+            "b_active" to ("h1" to 42L),
+            "b_reset" to ("h2" to 200L),
+            "b_new" to ("h3" to 300L),
+        )
+
+        vm.openPcExclusiveDialog()
+        val ready = awaitPcExclusiveReady()
+        assertEquals(setOf("b_active"), ready.activeInstalledBundles)
+        assertEquals(listOf("b_reset", "b_new"), ready.pendingTargets.map { it.bundleName })
+        assertEquals(500L, ready.estimatedDownloadBytes)
+
+        // 点击应用：只入队 b_reset（需补装）和 b_new（新增），绝不重装 b_active
+        vm.startInstallPcExclusive(context)
+        joinMove()
+        assertEquals(listOf("b_reset", "b_new"), vm.installJobs.value.map { it.job.hashedName })
+        assertTrue(vm.installJobs.value.all { it.pcExclusive })
     }
 
     @Test

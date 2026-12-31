@@ -215,17 +215,17 @@ private fun PcExclusiveSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val effective = remember(state) { state.effectiveTargets }
+    val pending = remember(state) { state.pendingTargets }
     val conflicts = remember(state) { state.conflictingTargets }
     val avatarNames = rememberPcExclusiveAvatarNames(state.targets)
     var filter by rememberSaveable { mutableStateOf(PcExclusiveFilter.ALL) }
     var actionsHeightPx by remember { mutableIntStateOf(0) }
     val actionsHeightDp = with(LocalDensity.current) { actionsHeightPx.toDp() }
-    // 分类仅筛选预览；应用、下载体积和本地复用仍按完整的有效计划计算。
+    // 分类仅筛选预览；未装入的待应用项置顶，方便一眼查看本次增量补装内容。
     val visible = remember(state.targets, state.includeCensorCloud) {
         state.targets
             .filter { state.includeCensorCloud || it.category != PcExclusiveCategory.CENSOR_CLOUD }
-            .sortedBy { it.category.ordinal }
+            .sortedWith(compareBy<PcExclusiveTarget> { it.isInstalled }.thenBy { it.category.ordinal })
     }
     val counts = remember(visible) {
         visible.groupingBy { PcExclusiveFilter.forCategory(it.category) }.eachCount()
@@ -287,7 +287,7 @@ private fun PcExclusiveSheet(
                                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     PcExclusiveHeader(state, onRefresh = onRefresh, onDismiss = onDismiss)
                                     PcExclusiveOverview(
-                                        availableCount = effective.size,
+                                        pendingCount = pending.size,
                                         installedCount = state.activeInstalledBundles.size,
                                         protectedCount = if (state.skipModdedBundles) conflicts.size else 0,
                                         degraded = state.degraded,
@@ -354,7 +354,7 @@ private fun PcExclusiveSheet(
                 },
                 floatingHeader = {
                     PcExclusiveActions(
-                        effectiveCount = effective.size,
+                        pendingCount = pending.size,
                         canRestore = state.activeInstalledBundles.isNotEmpty(),
                         onInstall = onInstall,
                         onRestore = onRestore,
@@ -439,7 +439,7 @@ private fun PcExclusiveHeader(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PcExclusiveOverview(
-    availableCount: Int,
+    pendingCount: Int,
     installedCount: Int,
     protectedCount: Int,
     degraded: Boolean,
@@ -454,9 +454,9 @@ private fun PcExclusiveOverview(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val tile = Modifier.weight(1f).fillMaxRowHeight()
-            PcExclusiveMetric(tr("可装入", "Ready"), "$availableCount", Icons.Default.Download, colors.primary, tile)
+            PcExclusiveMetric(tr("待装入", "Pending"), "$pendingCount", Icons.Default.Download, colors.primary, tile)
             PcExclusiveMetric(tr("已生效", "Active"), "$installedCount", Icons.Default.CheckCircle, colors.tertiary, tile)
-            PcExclusiveMetric(tr("受保护", "Protected"), "$protectedCount", Icons.Default.Shield, colors.secondary, tile)
+            PcExclusiveMetric(tr("受保护", "Kept"), "$protectedCount", Icons.Default.Shield, colors.secondary, tile)
             PcExclusiveMetric(
                 label = tr("异常", "Issues"),
                 value = if (degraded) tr("离线", "Offline") else tr("无", "None"),
@@ -482,7 +482,7 @@ private fun PcExclusiveMetric(label: String, value: String, icon: ImageVector, a
             )
         )
         Column(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
@@ -490,13 +490,22 @@ private fun PcExclusiveMetric(label: String, value: String, icon: ImageVector, a
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp), tint = accent)
-                Text(label, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Text(
                 value,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = accent,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -742,7 +751,7 @@ private fun PcExclusiveTargetAvatar(category: PcExclusiveCategory, characterName
 
 @Composable
 private fun PcExclusiveActions(
-    effectiveCount: Int,
+    pendingCount: Int,
     canRestore: Boolean,
     onInstall: () -> Unit,
     onRestore: () -> Unit,
@@ -751,6 +760,11 @@ private fun PcExclusiveActions(
 ) {
     val colors = MaterialTheme.colorScheme
     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+    val applyLabel = when {
+        pendingCount == 0 && canRestore -> tr("全部已生效", "All Active")
+        canRestore -> tr("增量应用 ($pendingCount)", "Apply New ($pendingCount)")
+        else -> tr("一键应用 ($pendingCount)", "Apply All ($pendingCount)")
+    }
     LiquidGlassCard(
         modifier = modifier
             .widthIn(max = pcExclusiveContentMaxWidth)
@@ -774,15 +788,25 @@ private fun PcExclusiveActions(
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     contentPadding = buttonPadding,
                 ) {
-                    Text(if (canRestore) tr("还原原版", "Restore Mobile") else tr("取消", "Cancel"), textAlign = TextAlign.Center)
+                    Text(
+                        if (canRestore) tr("还原原版", "Restore Mobile") else tr("取消", "Cancel"),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
                 GlassPrimaryButton(
                     onClick = onInstall,
-                    enabled = effectiveCount > 0,
+                    enabled = pendingCount > 0,
                     modifier = Modifier.weight(1.65f).heightIn(min = 48.dp),
                     contentPadding = buttonPadding,
                 ) {
-                    Text(tr("一键应用 ($effectiveCount)", "Apply All ($effectiveCount)"), textAlign = TextAlign.Center)
+                    Text(
+                        applyLabel,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }

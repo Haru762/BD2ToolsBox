@@ -65,6 +65,10 @@ sealed class PcExclusivePlanState {
                     (!skipModdedBundles || target.conflictingModNames.isEmpty())
             }
 
+        /** 增量待装入目标：从有效目标中排除已在游戏中生效（[PcExclusiveTarget.isInstalled]）的项。 */
+        val pendingTargets: List<PcExclusiveTarget>
+            get() = effectiveTargets.filterNot { it.isInstalled }
+
         val missingInGameTargets: List<PcExclusiveTarget>
             get() = targets.filter {
                 (includeCensorCloud || it.category != PcExclusiveCategory.CENSOR_CLOUD) && it.requiresGameDownload
@@ -77,10 +81,10 @@ sealed class PcExclusivePlanState {
             }
 
         val locallyCachedCount: Int
-            get() = effectiveTargets.count { it.isLocallyCached }
+            get() = pendingTargets.count { it.isLocallyCached }
 
         val estimatedDownloadBytes: Long
-            get() = effectiveTargets.filterNot { it.isLocallyCached }.sumOf { it.sizeBytes }
+            get() = pendingTargets.filterNot { it.isLocallyCached }.sumOf { it.sizeBytes }
     }
 
     data class Failed(val error: String) : PcExclusivePlanState()

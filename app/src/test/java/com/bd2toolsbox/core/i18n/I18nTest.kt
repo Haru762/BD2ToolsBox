@@ -152,5 +152,12 @@ class I18nTest {
                 EffectiveLanguage.EN
             )
         )
+        assertEquals(
+            "All applicable PC-exclusive assets are already active",
+            I18n.localizeRuntimeNonNull(
+                "所有可应用的 PC 独占资源均已生效，无需重复装入",
+                EffectiveLanguage.EN
+            )
+        )
     }
 }

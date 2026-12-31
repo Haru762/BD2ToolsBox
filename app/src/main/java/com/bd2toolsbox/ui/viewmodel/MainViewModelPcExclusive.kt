@@ -333,11 +333,15 @@ internal fun MainViewModel.setPcExclusiveSkipModdedBundlesImpl(enabled: Boolean)
 internal fun MainViewModel.startInstallPcExclusiveImpl(context: Context) {
     if (rejectActiveInstall(context)) return
     val ready = _pcExclusiveState.value as? PcExclusivePlanState.Ready ?: return
-    val targets = ready.effectiveTargets
+    val targets = ready.pendingTargets
     if (targets.isEmpty()) {
-        toast(context, if (ready.missingInGameTargets.isNotEmpty()) {
-            "游戏目录尚未下载对应资源包，请先进入游戏下载完整资源或查看对应角色后再应用"
-        } else "当前没有可装入的目标项")
+        val msg = when {
+            ready.effectiveTargets.isNotEmpty() -> "所有可应用的 PC 独占资源均已生效，无需重复装入"
+            ready.missingInGameTargets.isNotEmpty() ->
+                "游戏目录尚未下载对应资源包，请先进入游戏下载完整资源或查看对应角色后再应用"
+            else -> "当前没有可装入的目标项"
+        }
+        toast(context, msg)
         return
     }
     dismissPcExclusiveDialog()
