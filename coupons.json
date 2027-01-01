@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": 1798772628,
+  "items": [
+    {
+      "code": "2027HNYMASTER",
+      "reward": "抽抽乐券×10",
+      "rewardEn": "10 Draw Tickets",
+      "endAt": 1799074799,
+      "sources": [
+        "gamewith",
+        "official"
+      ]
+    },
+    {
+      "code": "2701BD2TYR",
+      "reward": "抽抽乐券 ×3",
+      "rewardEn": "Draw Ticket x3",
+      "endAt": 1801407599,
+      "sources": [
+        "gamewith",
+        "official"
+      ]
+    },
+    {
+      "code": "BD2RADIOSANTA",
+      "reward": "3抽",
+      "rewardEn": "3 Draw Tickets",
+      "endAt": 1801411199,
+      "sources": [
+        "bd2db",
+        "browndust2meta",
+        "browndust2wiki",
+        "gamekee",
+        "gamewith"
+      ]
+    },
+    {
+      "code": "BD2025SUMMER",
+      "reward": "5星招募券1张",
+      "rewardEn": "5-star Recruitment Contract",
+      "endAt": 0,
+      "sources": [
+        "browndust2meta",
+        "browndust2wiki",
+        "gamekee",
+        "gamewith"
+      ]
+    },
+    {
+      "code": "BD22026SUMMER",
+      "reward": "10w精炼粉末",
+      "rewardEn": "100,000 Refining Powder",
+      "endAt": 0,
+      "sources": [
+        "browndust2meta",
+        "browndust2wiki",
+        "gamekee",
+        "gamewith"
+      ]
+    },
+    {
+      "code": "COFFEEWITHMASTER",
+      "reward": "咖啡车感谢劵，600钻+装饰（在商品邮箱里）",
+      "rewardEn": "600 Diamonds and Coffee & Churros",
+      "endAt": 0,
+      "sources": [
+        "browndust2meta",
+        "browndust2wiki",
+        "gamekee",
+        "gamewith"
+      ]
+    },
+    {
+      "code": "SQUARE1000DEKO",
+      "reward": "1000装饰币",
+      "rewardEn": "1,000 Decoration Coins",
+      "endAt": 0,
+      "sources": [
+        "browndust2meta",
+        "browndust2wiki",
+        "gamekee",
+        "gamewith"
+      ]
+    },
+    {
+      "code": "WAITING4LEGEND",
+      "reward": "一个UR3的毒蛇之手",
+      "rewardEn": "UR III Venomous Touch",
+      "endAt": 0,
+      "sources": [
+        "browndust2meta",
+        "browndust2wiki",
+        "gamekee",
+        "gamewith"
+      ]
+    },
+    {
+      "code": "BD2RADIOWOLF",
+      "reward": "3抽",
+      "rewardEn": "3 Draw Tickets",
+      "endAt": 1798732799,
+      "sources": [
+        "bd2db",
+        "browndust2meta",
+        "browndust2wiki",
+        "gamekee"
+      ]
+    },
+    {
+      "code": "BURAJORADILABO26",
+      "reward": "3抽",
+      "rewardEn": "JP Burajo Radio Labo coupon added 27 Dec; about 3 Draw Tickets",
+      "endAt": 1798646399,
+      "sources": [
+        "browndust2wiki",
+        "gamekee"
+      ]
+    }
+  ]
+}
