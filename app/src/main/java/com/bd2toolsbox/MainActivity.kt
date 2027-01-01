@@ -250,6 +250,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         updateViewModel.refreshAfterResume()
+        cdkViewModel.refreshAndAutoRedeemIfStale()
         connectShizuku(allowAutoPrompt = true)
         LocalAdbManager.probeOrAutoReconnectAsync(this) {
             runOnUiThread {

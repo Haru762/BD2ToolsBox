@@ -3,6 +3,8 @@ package com.bd2toolsbox.di
 import android.content.Context
 import com.bd2toolsbox.data.repository.BundleBackupRepository
 import com.bd2toolsbox.data.repository.CharacterRepository
+import com.bd2toolsbox.data.repository.CouponLoader
+import com.bd2toolsbox.data.repository.CouponRepository
 import com.bd2toolsbox.data.repository.InstalledModRepository
 import com.bd2toolsbox.data.repository.ModRepository
 import com.bd2toolsbox.data.repository.PreviewCacheRepository
@@ -92,4 +94,8 @@ object RepositoryModule {
     @Singleton
     fun providePreviewCacheRepository(@ApplicationContext context: Context): PreviewCacheRepository =
         PreviewCacheRepository(context)
+
+    @Provides
+    @Singleton
+    fun provideCouponLoader(repository: CouponRepository): CouponLoader = repository
 }

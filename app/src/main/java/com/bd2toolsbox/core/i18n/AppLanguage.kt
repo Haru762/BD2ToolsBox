@@ -254,6 +254,7 @@ object I18n {
         "游戏目录尚未下载对应资源包，请先进入游戏下载完整资源或查看对应角色后再应用" to
             "Target assets are not yet downloaded by the game. Download full assets in-game or view the character first.",
         "所有可应用的 PC 独占资源均已生效，无需重复装入" to "All applicable PC-exclusive assets are already active",
+        "无法获取兑换码列表，请检查网络后重试" to "Unable to fetch coupon list. Check your network and retry.",
         "当前没有可装入的目标项" to "No applicable targets available to install",
         "当前没有已装入的 PC 独占资源需要还原" to "No active PC-exclusive assets to restore",
         "日志已保存到 Download，可直接分享" to "Diagnostic log saved to Download",

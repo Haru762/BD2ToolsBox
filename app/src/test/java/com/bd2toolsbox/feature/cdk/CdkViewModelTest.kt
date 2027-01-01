@@ -268,4 +268,44 @@ class CdkViewModelTest {
         assertEquals(results, vm.redeemManualCodes(raw))
         assertEquals(results, vm.ui.value.lastBatch)
     }
+
+    @Test fun staleTtlTriggersAutoRefreshAndSilentBackgroundRedemption() = runTest(dispatcher) {
+        val repo = repo()
+        var now = 1_000_000L
+        var fetchCalls = 0
+        val firstBatch = listOf(item("CODE_1"))
+        val secondBatch = listOf(item("CODE_1"), item("CODE_NEW"))
+        every { repo.savedUserIds() } returns listOf("alice")
+        coEvery { repo.autoRedeem(any()) } answers {
+            val codes = firstArg<List<CdkItem>>()
+            if (codes.any { it.code == "CODE_NEW" }) {
+                listOf("alice" to RedeemOutcome("CODE_NEW", true, "ok"))
+            } else {
+                emptyList()
+            }
+        }
+
+        val vm = CdkViewModel(
+            repo = repo,
+            couponLoader = com.bd2toolsbox.data.repository.CouponLoader {
+                fetchCalls++
+                if (fetchCalls == 1) firstBatch else secondBatch
+            },
+            io = dispatcher,
+        ).also { it.clockMillis = { now } }
+
+        assertTrue(vm.shouldAutoRefresh(now))
+        assertTrue(vm.loadItems().isSuccess)
+        assertEquals(1, fetchCalls)
+        assertFalse(vm.shouldAutoRefresh(now + 5 * 60_000L))
+        assertTrue(vm.shouldAutoRefresh(now + CdkViewModel.AUTO_REFRESH_TTL_MS))
+
+        // 驻留后台满 30 分钟后回到前台，自动静默拉取新码并兑换
+        now += CdkViewModel.BACKGROUND_REDEEM_TTL_MS
+        vm.refreshAndAutoRedeemIfStale()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(2, fetchCalls)
+        assertEquals(listOf("CODE_1", "CODE_NEW"), vm.ui.value.items?.map { it.code })
+        assertEquals("已自动兑换 1 个新兑换码", vm.startupRedeemNotice.value)
+    }
 }

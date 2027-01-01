@@ -6,7 +6,9 @@ import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.model.CdkItem
 import com.bd2toolsbox.data.model.RedeemCodeSettlement
 import com.bd2toolsbox.data.model.RedeemRecord
+import com.bd2toolsbox.data.model.RedeemSummary
 import com.bd2toolsbox.data.repository.Bd2RedeemRepository
+import com.bd2toolsbox.data.repository.CouponLoader
 import com.bd2toolsbox.data.repository.GamekeeRepository
 import com.bd2toolsbox.di.IoDispatcher
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -27,9 +29,27 @@ import kotlinx.coroutines.withContext
 @HiltViewModel
 class CdkViewModel @Inject constructor(
     private val repo: Bd2RedeemRepository,
-    private val gamekee: GamekeeRepository,
+    private val couponLoader: CouponLoader,
     @IoDispatcher private val io: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
+
+    constructor(
+        repo: Bd2RedeemRepository,
+        gamekee: GamekeeRepository,
+        io: CoroutineDispatcher = Dispatchers.IO,
+    ) : this(repo, CouponLoader { gamekee.loadCdk() }, io)
+
+    companion object {
+        /** 进入兑换码页时，距上次成功拉取超过此阈值则自动重拉多源码表。 */
+        const val AUTO_REFRESH_TTL_MS = 10 * 60_000L
+
+        /** 进程长期驻留后台后回到前台时，距上次拉取超过此阈值则在后台静默刷新并补领新码。 */
+        const val BACKGROUND_REDEEM_TTL_MS = 30 * 60_000L
+    }
+
+    internal var clockMillis: () -> Long = System::currentTimeMillis
+    @Volatile private var lastLoadedAtMs: Long = 0L
+
     private val _ui = MutableStateFlow(CdkUiState())
     val ui: StateFlow<CdkUiState> = _ui.asStateFlow()
 
@@ -44,12 +64,33 @@ class CdkViewModel @Inject constructor(
         silentAutoRedeemOnStartup()
     }
 
+    fun shouldAutoRefresh(nowMs: Long = clockMillis()): Boolean =
+        _ui.value.items == null || lastLoadedAtMs <= 0L || (nowMs - lastLoadedAtMs) >= AUTO_REFRESH_TTL_MS
+
     fun silentAutoRedeemOnStartup() {
         if (!repo.tryStartStartupRedemption()) return
+        runSilentAutoRedeem(forceReload = false)
+    }
+
+    fun refreshAndAutoRedeemIfStale() {
+        val now = clockMillis()
+        if (lastLoadedAtMs <= 0L || (now - lastLoadedAtMs) < BACKGROUND_REDEEM_TTL_MS) return
+        if (_ui.value.busy) return
+        runSilentAutoRedeem(forceReload = true)
+    }
+
+    private fun runSilentAutoRedeem(forceReload: Boolean) {
         viewModelScope.launch {
             try {
                 if (withContext(io) { repo.savedUserIds().isEmpty() }) return@launch
-                val items = listMutex.withLock { _ui.value.items ?: gamekee.loadCdk() }
+                val items = listMutex.withLock {
+                    val existing = _ui.value.items
+                    if (!forceReload && existing != null) {
+                        existing
+                    } else {
+                        couponLoader.loadCoupons().also { lastLoadedAtMs = clockMillis() }
+                    }
+                }
                 _ui.update { it.copy(items = items) }
                 if (items.none { !it.expired }) return@launch
                 submitMutex.withLock {
@@ -67,7 +108,7 @@ class CdkViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Startup must not replace the tab's foreground error or show a notification.
+                // Startup/background refresh must not replace the tab's foreground error or show a notification.
             }
         }
     }
@@ -108,7 +149,8 @@ class CdkViewModel @Inject constructor(
     suspend fun loadItems(): Result<List<CdkItem>> = listMutex.withLock {
         _ui.update { it.copy(loading = true, error = null) }
         try {
-            val items = gamekee.loadCdk()
+            val items = couponLoader.loadCoupons()
+            lastLoadedAtMs = clockMillis()
             val local = readLocalState()
             _ui.update { local.applyTo(it.copy(items = items)) }
             Result.success(items)

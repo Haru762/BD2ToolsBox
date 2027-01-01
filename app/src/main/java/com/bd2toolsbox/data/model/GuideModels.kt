@@ -56,7 +56,8 @@ data class CdkItem(
     val code: String,
     val reward: String,
     val endAt: Long,
-    val expired: Boolean
+    val expired: Boolean,
+    val rewardEn: String = "",
 )
 
 /** 文章评论区的一条留言。[replyTo] 非空表示这是对某人的回复（「回复 @xx」）。 */

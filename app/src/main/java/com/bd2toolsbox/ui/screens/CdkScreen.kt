@@ -39,6 +39,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bd2toolsbox.core.i18n.I18n
 import com.bd2toolsbox.data.model.CdkItem
@@ -112,12 +115,22 @@ fun CdkScreen(viewModel: CdkViewModel) {
         if (pending.isNotEmpty()) redeemListed(pending, silent)
     }
 
-    LaunchedEffect(Unit) {
-        if (viewModel.ui.value.items == null) {
-            viewModel.refreshAccounts()
-            if (viewModel.loadItems().isFailure) return@LaunchedEffect
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    if (viewModel.ui.value.busy || manualRedeeming) return@launch
+                    if (viewModel.shouldAutoRefresh()) {
+                        viewModel.refreshAccounts()
+                        if (viewModel.loadItems().isFailure) return@launch
+                    }
+                    redeemPending(silent = true)
+                }
+            }
         }
-        redeemPending(silent = true)
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun refresh() {
@@ -709,7 +722,7 @@ private fun CdkTicket(
     val settled = status == CdkCodeStatus.REDEEMED || status == CdkCodeStatus.TERMINAL_FAILURE
     val dimmed = settled || cdk.expired
     val accent = if (dimmed) scheme.surfaceContainerHigh else scheme.primaryContainer
-    val rewardDisplay = localizeRewardText(cdk.reward, isEn)
+    val rewardDisplay = if (isEn && cdk.rewardEn.isNotBlank()) cdk.rewardEn else localizeRewardText(cdk.reward, isEn)
     CdkCard(cornerRadius = 16.dp, tint = accent.copy(alpha = if (dimmed) 0.1f else 0.24f)) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 9.dp),
